@@ -131,7 +131,8 @@ typedef struct faam_io {
  * of the audio track's timescale (for HE-AAC the core rate: one frame is 1024).
  * Progressive muxer: when total_samples is 0 and a delay or padding is set, finalize
  * derives it as the track's total sample duration minus delay and padding; if that is
- * not positive no edit list is written. The edit list needs encoder_delay > 0. It is
+ * not positive the programme is empty and the edit list gets a zero segment length, as
+ * master's writer does. The edit list needs encoder_delay > 0. It is
  * written, identical, into every audio track. A fragmented muxer writes it only when
  * total_samples is given at init. The demuxer fills this from iTunSMPB, else from the
  * edit list of the first audio track that has one (media time, segment length and the
@@ -298,8 +299,8 @@ typedef struct faam_muxer_config {
                                           * stores the 1904 epoch, so from 2040 on the version-1 (64-bit)
                                           * header boxes are used instead of wrapping */
     bool                constant_rate;  /* esds maxBitrate equals avgBitrate */
-    bool                is_m4b;          /* True to write M4B brand headers (audio-only files; files with a
-                                          * video track get the isom brand) */
+    bool                is_m4b;          /* True to write M4B brand headers (progressive audio-only files;
+                                          * video and fragmented files get the isom brand) */
     faam_gapless_info   gapless;         /* Priming/padding metadata for iTunSMPB and the edit list */
     const faam_metadata *metadata;       /* Borrowed, may be populated until finalize */
     const faam_chapter *chapters;        /* Chapters list to inject; every title must be non-NULL */
@@ -380,7 +381,8 @@ FAAMAPI faam_status faam_muxer_open(const faam_muxer_config *cfg, const faam_io 
 FAAMAPI void faam_muxer_close(faam_muxer **m);
 
 /* Preserve the source PCM sample-size field used by the faac container writer.
- * AAC defaults to 16; this informational field does not alter encoded audio. */
+ * AAC defaults to 16; this informational field does not alter encoded audio. Returns
+ * FAAM_ERR_UNSUPPORTED on a fragmented muxer, whose moov is already written. */
 FAAMAPI faam_status faam_muxer_set_audio_sample_size(faam_muxer *m, uint32_t track_id, uint16_t bits);
 
 /* Querying Muxer Statistics */
