@@ -38,6 +38,7 @@
 
 #include "faam.h"
 #include "charset.h"
+#include "help.h"
 #include "endian.h"
 #include "asc_codec.h"
 
@@ -59,38 +60,127 @@ static uint64_t file_tell_cb(void *user_data) {
 
 #define HAS(s) ((s) && (s)[0])
 
-static void print_usage(void)
+enum {
+    HELP_COMMANDS = 1,
+    HELP_MUX,
+    HELP_INSPECT,
+    HELP_TAG,
+    HELP_CHAPTER
+};
+
+static const help_t help_commands[] = {
+    {"-i <file> ... -o <out>",
+     "Mux elementary streams into an MP4 (no subcommand word)", NULL},
+    {"info <file>",
+     "Print container, track, tag, chapter and gapless summaries", NULL},
+    {"dump <file>",
+     "Print the MP4 atom tree", NULL},
+    {"demux <file>",
+     "Extract one track's elementary stream", NULL},
+    {"tag <file>",
+     "Edit iTunes metadata tags in place", NULL},
+    {"chapter import|export <file>",
+     "Edit or list chapters of an audiobook", NULL},
+    {NULL, NULL, NULL}
+};
+
+static const help_t help_mux[] = {
+    {"-i, --input <file>",
+     "Elementary stream to mux: ADTS AAC, or Annex-B H.264 or H.265 (video needs a build with -Dmuxer-video). Repeat for more tracks (max 8)", NULL},
+    {"-o, --output <file>",
+     "Output MP4 file (required)", NULL},
+    {"--codec:N <codec>",
+     "Codec of the Nth -i, counting from 0: aac, h264 or h265 (default: from the file extension, "
+     ".264/.h264 or .265/.hevc, else aac)", NULL},
+    {"--brand <name>",
+     "m4b writes an audiobook brand; other values are ignored", NULL},
+    {"--width <pixels>",
+     "Video width (default: 1920); the stream is not parsed for it", NULL},
+    {"--height <pixels>",
+     "Video height (default: 1080)", NULL},
+    {"--encoder-delay <samples>",
+     "Leading priming samples, for gapless playback of audio", NULL},
+    {"--padding-delay <samples>",
+     "Trailing padding samples, for gapless playback of audio", NULL},
+    {"--sbr-signaling <mode>",
+     "How the AAC track announces SBR/PS, which ADTS cannot say: none (default, decoder detects), "
+     "compatible, explicit, ps or ps-explicit", NULL},
+    {NULL, NULL, NULL}
+};
+
+static const help_t help_inspect[] = {
+    {"-o, --output <file>",
+     "demux: output file (default: output.raw). A name containing .aac or .adts gets ADTS headers; "
+     "video is written as Annex-B", NULL},
+    {"-t, --track <id>",
+     "demux: track ID to extract (default: the first track)", NULL},
+    {"--export-asc <file>",
+     "demux: also write the track's codec configuration (AudioSpecificConfig, avcC or hvcC)", NULL},
+    {NULL, NULL, NULL}
+};
+
+static const help_t help_tag[] = {
+    {"--title <text>", "Title", NULL},
+    {"--artist <text>", "Artist", NULL},
+    {"--album <text>", "Album", NULL},
+    {"--albumartist <text>", "Album artist", NULL},
+    {"--composer <text>", "Composer", NULL},
+    {"--artistsort <text>", "Artist sort name", NULL},
+    {"--albumsort <text>", "Album sort name", NULL},
+    {"--albumartistsort <text>", "Album artist sort name", NULL},
+    {"--composersort <text>", "Composer sort name", NULL},
+    {"--year <text>", "Year", NULL},
+    {"--comment <text>", "Comment", NULL},
+    {"--genre <value>",
+     "ID3v1 genre number (0-255) or name; anything else is stored as free text", NULL},
+    {"--compilation", "Mark as part of a compilation", NULL},
+    {"--track <n[/total]>", "Track number", NULL},
+    {"--disc <n[/total]>", "Disc number", NULL},
+    {"--cover-art <file>", "Cover image, PNG or JPEG", NULL},
+    {"--tag <name,value>", "Custom tag; repeat for more (max 16)", NULL},
+    {"--remove <field>",
+     "Remove a field before the other options apply: title, artist, artistsort, album, albumsort, "
+     "albumartist, albumartistsort, composer, composersort, year, comment, genre, compilation, "
+     "track, disc, cover-art or custom. Repeatable", NULL},
+    {"--clear",
+     "Remove every existing tag before the other options apply", NULL},
+    {NULL, NULL, NULL}
+};
+
+static const help_t help_chapter[] = {
+    {"import <file>",
+     "Replace the chapters of an MP4 with those of the --chapters file", NULL},
+    {"export <file>",
+     "Write the chapters of an MP4 to the -o file", NULL},
+    {"--chapters <file>",
+     "Chapter list to import: one \"HH:MM:SS.mmm<TAB>Title\" line per chapter (max 64)", NULL},
+    {"-o, --output <file>",
+     "Chapter list to write, in the same format", NULL},
+    {NULL, NULL, NULL}
+};
+
+static const help_group_t g_help[] = {
+    {HELP_COMMANDS, "Subcommands", "--help-commands", help_commands, 1},
+    {HELP_MUX, "Mux options", "--help-mux", help_mux, 1},
+    {HELP_INSPECT, "Inspect and extract options (info, dump, demux)", "--help-inspect", help_inspect, 1},
+    {HELP_TAG, "Tag options", "--help-tag", help_tag, 1},
+    {HELP_CHAPTER, "Chapter options", "--help-chapter", help_chapter, 1},
+    {0, NULL, NULL, NULL, 0}
+};
+
+static void print_usage(int mode)
 {
+    faam_library_info info;
+    info.struct_size = sizeof(info);
+    if (faam_get_library_info(&info) != FAAM_OK)
+        info.version = "1.0.0";
+
     char version_buf[128];
-    char version[32];
-    snprintf(version, sizeof(version), "%d.%d.%d",
-             FAAM_VERSION_MAJOR, FAAM_VERSION_MINOR, FAAM_VERSION_PATCH);
-    printf("FAAM %s\n",
-           cli_version_string(version_buf, sizeof(version_buf), version));
-    printf("Usage: faam <subcommand> [options]\n\n");
-    printf("Subcommands:\n");
-    printf("  info <file.mp4>             Print container and track summaries (Video/Audio)\n");
-    printf("  dump <file.mp4>             Dump MP4 atom tree hierarchy\n");
-    printf("  demux <input.mp4> -o <out>  Extract elementary track streams from container\n");
-    printf("  tag <input.mp4> [options]   Apply iTunes metadata tags\n");
-    printf("  chapter <subcommand> ...    Manage chapter / bookmark tracks\n\n");
-    printf("  -i <input> [-i <input>...] -o <out.mp4>\n");
-    printf("                               Mux elementary streams (H.264, H.265, AAC) into MP4\n");
-    printf("                               (no subcommand word; ffmpeg-style -i/-o)\n");
-    printf("                               --codec:N <h264|h265|aac>  Codec for the Nth -i (0-based)\n\n");
-    printf("Options:\n\n");
-    printf("  --license                    Display copyright and license information\n\n");
-    printf("Tag options (faam tag <input.mp4> ...):\n");
-    printf("  --title/--artist/--album/--albumartist/--composer <text>\n");
-    printf("  --titlesort is not supported; --artistsort/--albumsort/--albumartistsort/--composersort <text>\n");
-    printf("  --year/--comment <text>       --genre <0-255, ID3 name or free text>\n");
-    printf("  --compilation                 --track <n[/total]>   --disc <n[/total]>\n");
-    printf("  --cover-art <file.png/.jpg>   --tag <name,value> (repeatable, up to 16)\n");
-    printf("  --remove <field>              --clear (wipes all tags before other flags apply)\n\n");
-    printf("Chapter options:\n");
-    printf("  chapter import <in.m4b> --chapters <file.txt>\n");
-    printf("  chapter export <in.m4b> -o <file.txt>\n");
-    printf("  Chapter file format: one \"HH:MM:SS.mmm<TAB>Title\" line per chapter.\n\n");
+    show_help_usage("faam", mode,
+                    cli_version_string(version_buf, sizeof(version_buf), info.version),
+                    "faam -i <input> [-i <input>...] -o <out.mp4> [options]\n"
+                    "       faam <info|dump|demux|tag|chapter> [options] <file>",
+                    g_help);
 }
 
 enum {
@@ -139,13 +229,16 @@ static int cmd_info(int argc, char **argv)
     };
     int opt;
     optind = 1;
-    while ((opt = getopt_long(argc, argv, "h", long_options, NULL)) != -1) {
-        if (opt == 'h') { print_usage(); return 0; }
+    while ((opt = getopt_long(argc, argv, "hH", long_options, NULL)) != -1) {
+        if (opt == 'h') { print_usage(HELP_COMMANDS); return 0; }
+        if (opt == 'H') { print_usage('H'); return 0; }
+        print_usage('h');
+        return 1;
     }
     if (optind < argc) filepath = argv[optind];
 
     if (!filepath) {
-        fprintf(stderr, "Error: Missing input file.\nUsage: faam info <input.mp4>\n");
+        print_usage(HELP_COMMANDS);
         return 1;
     }
 
@@ -313,13 +406,16 @@ static int cmd_dump(int argc, char **argv)
     };
     int opt;
     optind = 1;
-    while ((opt = getopt_long(argc, argv, "h", long_options, NULL)) != -1) {
-        if (opt == 'h') { print_usage(); return 0; }
+    while ((opt = getopt_long(argc, argv, "hH", long_options, NULL)) != -1) {
+        if (opt == 'h') { print_usage(HELP_COMMANDS); return 0; }
+        if (opt == 'H') { print_usage('H'); return 0; }
+        print_usage('h');
+        return 1;
     }
     if (optind < argc) filepath = argv[optind];
 
     if (!filepath) {
-        fprintf(stderr, "Error: Missing input file.\nUsage: faam dump <input.mp4>\n");
+        print_usage(HELP_COMMANDS);
         return 1;
     }
 
@@ -581,7 +677,7 @@ static int cmd_mux(int argc, char **argv)
 
     int opt;
     optind = 1;
-    while ((opt = getopt_long(fargc, filtered, "i:o:h", long_options, NULL)) != -1) {
+    while ((opt = getopt_long(fargc, filtered, "i:o:hH", long_options, NULL)) != -1) {
         switch (opt) {
         case 'i':
             if (num_inputs >= FAAM_MUX_MAX_TRACKS) {
@@ -598,19 +694,19 @@ static int cmd_mux(int argc, char **argv)
         case OPT_ENCODER_DELAY: delay = (uint32_t)atoi(optarg); break;
         case OPT_PADDING_DELAY: padding = (uint32_t)atoi(optarg); break;
         case OPT_SBR_SIGNALING: sbr_signaling = optarg; break;
-        case 'h': print_usage(); free(filtered); return 0;
-        default: break;
+        case 'h': print_usage(HELP_MUX); free(filtered); return 0;
+        case 'H': print_usage('H'); free(filtered); return 0;
+        default: print_usage('h'); free(filtered); return 1;
         }
     }
     free(filtered);
 
     if (num_inputs == 0) {
-        fprintf(stderr, "Error: at least one -i <input> is required.\n"
-                        "Usage: faam -i <input> [-i <input>...] -o <out.mp4> [--codec:N <codec>]\n");
+        print_usage(HELP_MUX);
         return 1;
     }
     if (!output_file) {
-        fprintf(stderr, "Error: -o <out.mp4> is required.\n");
+        fprintf(stderr, "Error: -o <out.mp4> is required\n");
         return 1;
     }
 
@@ -954,20 +1050,21 @@ static int cmd_demux(int argc, char **argv)
 
     int opt;
     optind = 1;
-    while ((opt = getopt_long(argc, argv, "o:t:h", long_options, NULL)) != -1) {
+    while ((opt = getopt_long(argc, argv, "o:t:hH", long_options, NULL)) != -1) {
         switch (opt) {
         case 'o': output_file = optarg; break;
         case 't': selected_track_id = (uint32_t)atoi(optarg); break;
         case OPT_EXPORT_ASC: export_asc = optarg; break;
-        case 'h': print_usage(); return 0;
-        default: break;
+        case 'h': print_usage(HELP_INSPECT); return 0;
+        case 'H': print_usage('H'); return 0;
+        default: print_usage('h'); return 1;
         }
     }
 
     if (optind < argc) input_file = argv[optind];
 
     if (!input_file) {
-        fprintf(stderr, "Error: Missing input file.\nUsage: faam demux <input.mp4> -o <out.raw> [--track <id>]\n");
+        print_usage(HELP_INSPECT);
         return 1;
     }
 
@@ -1242,7 +1339,9 @@ static int cmd_tag(int argc, char **argv)
         int saved_opterr = opterr;
         opterr = 0;
         optind = 1;
-        while ((opt = getopt_long(argc, argv, "h", long_options, NULL)) != -1) {
+        while ((opt = getopt_long(argc, argv, "hH", long_options, NULL)) != -1) {
+            if (opt == 'h') { print_usage(HELP_TAG); return 0; }
+            if (opt == 'H') { print_usage('H'); return 0; }
             if (opt == OPT_CLEAR) {
                 want_clear = true;
             } else if (opt == OPT_REMOVE) {
@@ -1260,7 +1359,7 @@ static int cmd_tag(int argc, char **argv)
     /* optind above reflects pass 1's scan; re-derive it after pass 2 below. */
 
     if (!filepath) {
-        fprintf(stderr, "Error: Missing input file.\nUsage: faam tag <input.mp4> [options]\n");
+        print_usage(HELP_TAG);
         return 1;
     }
 
@@ -1296,7 +1395,8 @@ static int cmd_tag(int argc, char **argv)
     const char *err_msg = NULL;
     int opt;
     optind = 1;
-    while ((opt = getopt_long(argc, argv, "h", long_options, NULL)) != -1) {
+    bool bad_option = false;
+    while ((opt = getopt_long(argc, argv, "hH", long_options, NULL)) != -1) {
         switch (opt) {
         case OPT_TITLE: meta.title = own_utf8(&owned, optarg); break;
         case OPT_ARTIST: meta.artist = own_utf8(&owned, optarg); break;
@@ -1377,14 +1477,17 @@ static int cmd_tag(int argc, char **argv)
         case OPT_REMOVE: /* handled in pass 1 */
         case OPT_CLEAR:  /* handled in pass 1 */
             break;
-        case 'h': print_usage(); free(cover_buf); owned_free(&owned); faam_demuxer_close(&d); free(dmem); fclose(f); return 0;
-        default: break;
+        case 'h': /* handled in pass 1 */
+        case 'H':
+            break;
+        default: bad_option = true; break;
         }
-        if (err_msg) break;
+        if (err_msg || bad_option) break;
     }
 
-    if (err_msg) {
-        fprintf(stderr, "Error: %s\n", err_msg);
+    if (err_msg || bad_option) {
+        if (err_msg) fprintf(stderr, "Error: %s\n", err_msg);
+        else print_usage('h');
         free(cover_buf);
         owned_free(&owned);
         faam_demuxer_close(&d);
@@ -1553,12 +1656,13 @@ static int cmd_chapter(int argc, char **argv)
      * literally "chapter" (mirroring how cmd_info/cmd_tag/etc. get their own
      * name in argv[0]); the real subcommand is argv[1]. */
     if (argc < 2) {
-        printf("Usage: faam chapter import <audiobook.m4b> --chapters <chapters.txt>\n");
-        printf("       faam chapter export <audiobook.m4b> -o <chapters.txt>\n");
+        print_usage(HELP_CHAPTER);
         return 1;
     }
 
     const char *subcmd = argv[1];
+    if (!strcmp(subcmd, "-h") || !strcmp(subcmd, "--help")) { print_usage(HELP_CHAPTER); return 0; }
+    if (!strcmp(subcmd, "-H")) { print_usage('H'); return 0; }
     int sub_argc = argc - 1;
     char **sub_argv = argv + 1; /* sub_argv[0] == subcmd, skipped by getopt like a program name */
 
@@ -1575,31 +1679,33 @@ static int cmd_chapter(int argc, char **argv)
 
     int opt;
     optind = 1;
-    while ((opt = getopt_long(sub_argc, sub_argv, "o:h", long_options, NULL)) != -1) {
+    while ((opt = getopt_long(sub_argc, sub_argv, "o:hH", long_options, NULL)) != -1) {
         switch (opt) {
         case OPT_CHAPTERS: chapters_path = optarg; break;
         case 'o': output_path = optarg; break;
-        case 'h': print_usage(); return 0;
-        default: break;
+        case 'h': print_usage(HELP_CHAPTER); return 0;
+        case 'H': print_usage('H'); return 0;
+        default: print_usage('h'); return 1;
         }
     }
     if (optind < sub_argc) filepath = sub_argv[optind];
 
     if (!strcmp(subcmd, "import")) {
         if (!filepath || !chapters_path) {
-            fprintf(stderr, "Usage: faam chapter import <audiobook.m4b> --chapters <chapters.txt>\n");
+            print_usage(HELP_CHAPTER);
             return 1;
         }
         return cmd_chapter_import(filepath, chapters_path);
     } else if (!strcmp(subcmd, "export")) {
         if (!filepath || !output_path) {
-            fprintf(stderr, "Usage: faam chapter export <audiobook.m4b> -o <chapters.txt>\n");
+            print_usage(HELP_CHAPTER);
             return 1;
         }
         return cmd_chapter_export(filepath, output_path);
     }
 
-    fprintf(stderr, "Unknown subcommand: %s\n", subcmd);
+    fprintf(stderr, "Unknown chapter subcommand: %s\n", subcmd);
+    print_usage(HELP_CHAPTER);
     return 1;
 }
 
@@ -1621,18 +1727,27 @@ int main(int argc, char **argv)
 #endif
 
     if (argc < 2) {
-        print_usage();
+        print_usage('h');
         return 1;
     }
 
     int ret = 0;
+    int help_mode = 0;
     const char *cmd = argv[1];
-    if (strcmp(cmd, "--license") == 0) {
+    for (int g = 0; g_help[g].id; g++)
+        if (strcmp(cmd, g_help[g].option) == 0) help_mode = g_help[g].id;
+    if (strcmp(cmd, "-h") == 0 || strcmp(cmd, "--help") == 0) help_mode = 'h';
+    if (strcmp(cmd, "-H") == 0) help_mode = 'H';
+
+    if (help_mode) {
+        print_usage(help_mode);
+        ret = 0;
+    } else if (strcmp(cmd, "--license") == 0) {
         faam_library_info info = { .struct_size = sizeof(info) };
         fprintf(stderr, "FAAM - Freeware Advanced Audio/Video Muxer\n");
         if (faam_get_library_info(&info) == FAAM_OK && info.copyright)
             fprintf(stderr, "%s\n", info.copyright);
-        fprintf(stderr, "\n");
+        cli_print_patent_notice(stderr);
         cli_print_lgpl_notice(stderr, "library");
         ret = 0;
     } else if (strcmp(cmd, "info") == 0) {
@@ -1645,9 +1760,6 @@ int main(int argc, char **argv)
         ret = cmd_tag(argc - 1, argv + 1);
     } else if (strcmp(cmd, "chapter") == 0) {
         ret = cmd_chapter(argc - 1, argv + 1);
-    } else if (strcmp(cmd, "-h") == 0 || strcmp(cmd, "--help") == 0) {
-        print_usage();
-        ret = 0;
     } else if (cmd[0] == '-') {
         /* Verb-less mux invocation (faam -i a -i b -o out.mp4): there is no
          * verb word occupying argv[1], so argv[1] is already the first real
@@ -1668,7 +1780,7 @@ int main(int argc, char **argv)
         }
     } else {
         fprintf(stderr, "Unknown subcommand: %s\n", cmd);
-        print_usage();
+        print_usage('h');
         ret = 1;
     }
 

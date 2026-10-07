@@ -74,7 +74,7 @@ endif
 
 if get_option('muxer')
     faam = executable('faam',
-        ['faam_main.c', 'charset.c', git_version_h],
+        ['faam_main.c', 'charset.c', 'help.c', git_version_h],
         include_directories: ['..', '../include', common_inc],
         link_with: [libfaam_lib],
         c_args: c_args_list,
