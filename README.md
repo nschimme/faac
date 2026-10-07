@@ -14,6 +14,7 @@ FAAC is an open-source, dependency-free AAC encoder aimed at embedded and pipeli
 
 - `faac` writes MP4/M4A with gapless playback info, as well as raw ADTS
 - WAV and raw PCM input, with stdin/stdout piping
+- `faam` muxes ADTS AAC and Annex-B H.264/H.265 into MP4/M4A/M4B, and inspects, demuxes, tags and chapters existing files
 
 ## Copyrights
 
@@ -58,13 +59,18 @@ Lesser General Public License for more details.
 | `frontend` | true | Build the `faac` command-line tool |
 | `frontend-static` | false | Link the frontend executables to the static libfaac library |
 | `max-channels` | 8 | Maximum number of channels (1-8) |
+| `muxer` | true | Build the `faam` command-line tool (`libfaam` itself is always built) |
+| `muxer-video` | true | `libfaam`: H.264/H.265 video tracks; off leaves an audio-only muxer/demuxer |
+| `muxer-fragmented` | true | `libfaam`: fragmented MP4 (moof/mdat) crash-safe recording and demuxing |
 | `sbr-decimation` | 1 | Encoder SBR analysis density (1 = full quality, up to 8 = faster) |
 | `stats` | false | End-of-stream diagnostics on stderr (instrumentation only) |
 
-Library integration: [FAAC encoder API](docs/libfaac.md).
+Library integration: [FAAC encoder API](docs/libfaac.md) and [FAAM MP4 muxer/demuxer API](docs/libfaam.md).
 
 ## Usage
 
 ```bash
 faac input.wav -o output.m4a        # encode
+faam -i output.aac -o output.m4a    # mux ADTS into MP4
+faam tag output.m4a --title Song    # edit tags in place
 ```
