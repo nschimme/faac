@@ -55,3 +55,45 @@ pkg.generate(
   description: 'Freeware Advanced Audio/Video Muxer',
   version: '1.0.0',
 )
+
+test_faam_args = faam_args + ['-DFAAM_HAVE_TAG_CHAPTER=1']
+
+test_faam = executable(
+  'test_faam',
+  'test_faam.c',
+  include_directories: libfaam_inc,
+  link_with: libfaam_lib,
+  c_args: test_faam_args,
+)
+
+test('faam_smoke_test', test_faam)
+
+test_master_layout = executable(
+  'test_master_layout',
+  'test_master_layout.c',
+  include_directories: libfaam_inc,
+  link_with: libfaam_lib,
+)
+test('faam_master_layout_test', test_master_layout)
+
+test_faam_media = executable(
+  'test_faam_media',
+  'test_faam_media.c',
+  include_directories: libfaam_inc,
+  link_with: libfaam_lib,
+  c_args: faam_args,
+)
+test('faam_media_test', test_faam_media)
+
+# Links the library sources directly so the allocator hook in test_faam_alloc.h
+# counts every allocation; the library itself is built without it.
+if get_option('muxer-fragmented')
+    force_include = (cc.get_argument_syntax() == 'msvc') ? '/FI' : '-include'
+    test_faam_alloc = executable(
+      'test_faam_alloc',
+      ['test_faam_alloc.c'] + libfaam_sources,
+      include_directories: libfaam_inc,
+      c_args: faam_args + [force_include, meson.current_source_dir() / 'test_faam_alloc.h'],
+    )
+    test('faam_alloc_test', test_faam_alloc)
+endif
