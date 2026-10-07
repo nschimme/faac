@@ -20,11 +20,12 @@
 #include <string.h>
 #include <stdbool.h>
 #include <time.h>
+#include <errno.h>
+#include <sys/stat.h>
 
 #ifdef _WIN32
 #include <io.h>
 #include <sys/types.h>
-#include <sys/stat.h>
 #elif defined(HAVE_ICONV)
 #include <langinfo.h>
 #include <iconv.h>
@@ -124,6 +125,174 @@ char *trim_quotes_and_spaces(char *s)
     }
 
     return s;
+}
+
+const char *parse_tag_arg(char *arg, char **name, char **value)
+{
+    char *eq = strchr(arg, '=');
+    char *comma = strchr(arg, ',');
+    char *sep;
+
+    if (eq && comma)
+        sep = (eq < comma) ? eq : comma;
+    else
+        sep = eq ? eq : comma;
+    if (!sep)
+        return "Missing tag value.\n";
+
+    *sep++ = '\0';
+    *name = trim_quotes_and_spaces(arg);
+    *value = trim_quotes_and_spaces(sep);
+    if (**name == '\0')
+        return "Tag name cannot be empty.\n";
+    if (**value == '\0')
+        return "Tag value cannot be empty.\n";
+    return NULL;
+}
+
+bool parse_index_arg(const char *arg, uint16_t *n, uint16_t *total)
+{
+    return sscanf(arg, "%hu/%hu", n, total) >= 1;
+}
+
+#define COVER_ART_MAX_BYTES ((size_t)32 * 1024 * 1024)
+
+static bool is_cover_image(const uint8_t *buf, size_t len)
+{
+    if (len < 12)
+        return false;
+    return !memcmp(buf, "\x89\x50\x4E\x47\x0D\x0A\x1A\x0A", 8) ||            /* PNG */
+           !memcmp(buf, "\xFF\xD8\xFF\xE0", 4) || !memcmp(buf, "\xFF\xD8\xFF\xE1", 4) || /* JPEG */
+           !memcmp(buf, "GIF87a", 6) || !memcmp(buf, "GIF89a", 6);                  /* GIF */
+}
+
+const char *load_cover_art(const char *path, uint8_t **data, uint64_t *size)
+{
+    const char *err = NULL;
+    FILE *f = cli_fopen(path, "rb");
+
+    *data = NULL;
+    *size = 0;
+    if (!f)
+        return "Error opening cover art file!\n";
+
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    clearerr(f);
+
+    if (sz <= 0 || (size_t)sz > COVER_ART_MAX_BYTES)
+    {
+        err = "Invalid cover art file size!\n";
+    }
+    else
+    {
+        uint8_t *buf = malloc((size_t)sz);
+        if (!buf)
+            err = "Out of memory reading cover art file!\n";
+        else if (fread(buf, 1, (size_t)sz, f) != (size_t)sz)
+            err = "Error reading cover art file!\n";
+        else if (!is_cover_image(buf, (size_t)sz))
+            err = "Unsupported cover image file format!\n";
+
+        if (err)
+        {
+            free(buf);
+        }
+        else
+        {
+            *data = buf;
+            *size = (uint64_t)sz;
+        }
+    }
+    fclose(f);
+    return err;
+}
+
+uint32_t resolve_creation_time(const char *spec, const char *input_filename,
+                               char *warn, size_t warn_size)
+{
+    uint32_t t = 0;
+    char *endptr;
+
+    warn[0] = '\0';
+    if (!spec)
+    {
+        const char *sde = getenv("SOURCE_DATE_EPOCH");
+        if (sde)
+        {
+            errno = 0;
+            t = (uint32_t)strtoul(sde, &endptr, 10);
+            if (errno != 0 || *endptr != '\0')
+            {
+                snprintf(warn, warn_size, "invalid SOURCE_DATE_EPOCH %s, ignoring\n", sde);
+                t = 0;
+            }
+        }
+    }
+    else if (!strcmp(spec, "auto"))
+    {
+        if (input_filename && strcmp(input_filename, "-") != 0)
+        {
+            time_t mtime;
+#ifdef _WIN32
+            bool ok = win32_mtime_utf8(input_filename, &mtime) == 0;
+#else
+            struct stat st;
+            bool ok = stat(input_filename, &st) == 0;
+            mtime = st.st_mtime;
+#endif
+            if (ok)
+                t = (uint32_t)mtime;
+            else
+                snprintf(warn, warn_size, "couldn't stat() input file %s, defaulting to 0\n", input_filename);
+        }
+        else
+        {
+            snprintf(warn, warn_size, "cannot use --creation-time auto with stdin, defaulting to 0\n");
+        }
+    }
+    else if (!strcmp(spec, "now"))
+    {
+        t = (uint32_t)time(NULL);
+    }
+    else
+    {
+        errno = 0;
+        t = (uint32_t)strtoul(spec, &endptr, 10);
+        if (errno != 0 || *endptr != '\0')
+        {
+            snprintf(warn, warn_size, "invalid creation time %s, defaulting to 0\n", spec);
+            t = 0;
+        }
+    }
+    return t;
+}
+
+bool cli_file_exists(const char *path)
+{
+    FILE *f = cli_fopen(path, "rb");
+    if (!f) return false;
+    fclose(f);
+    return true;
+}
+
+int cli_remove(const char *path)
+{
+#ifdef _WIN32
+    wchar_t *wpath = win32_utf8_to_utf16(path);
+    if (!wpath)
+        return -1;
+    int ret = _wremove(wpath);
+    free(wpath);
+    return ret;
+#else
+    /* A failed run must not unlink a device the user pointed -o at, e.g. /dev/null. */
+    struct stat st;
+    if (stat(path, &st) == 0 && !S_ISREG(st.st_mode))
+        return 0;
+    return remove(path);
+#endif
 }
 
 bool parse_genre(const char *arg, uint16_t *genre_id, const char **genre_name)

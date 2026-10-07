@@ -31,6 +31,27 @@ char *utf8_ensure(const char *str);
 /* Trim surrounding whitespace, ASCII quotes, and UTF-8 Unicode curly quotes */
 char *trim_quotes_and_spaces(char *s);
 
+/* Split a --tag argument at its first '=' or ',', trim both halves, and check
+   them. Returns NULL, or an error message (newline-terminated) for the CLI
+   to print. arg is modified; name and value point into it. */
+const char *parse_tag_arg(char *arg, char **name, char **value);
+
+/* Parse "n" or "n/total" (track and disc numbers); total is left alone when
+   the argument has none. Returns false when n is missing. */
+bool parse_index_arg(const char *arg, uint16_t *n, uint16_t *total);
+
+/* Read a --cover-art file into a malloc'd buffer after checking its size and
+   that it is a GIF, JPEG or PNG. Returns NULL, or an error message
+   (newline-terminated); *data stays NULL on error. */
+const char *load_cover_art(const char *path, uint8_t **data, uint64_t *size);
+
+/* Resolve a --creation-time value to Unix seconds: "auto" is the mtime of
+   input_filename, "now" the current time, otherwise decimal seconds; NULL
+   spec uses SOURCE_DATE_EPOCH. A value that cannot be used gives 0 and a
+   newline-terminated reason in warn (empty when all is well). */
+uint32_t resolve_creation_time(const char *spec, const char *input_filename,
+                               char *warn, size_t warn_size);
+
 /* Parse a genre argument (number or string name) into ID3v1 genre_id and genre_name */
 bool parse_genre(const char *arg, uint16_t *genre_id, const char **genre_name);
 
@@ -59,6 +80,13 @@ int win32_mtime_utf8(const char *utf8_path, time_t *mtime);
    elsewhere. Same open-failure semantics as fopen() either way -- callers
    still check the returned NULL and report the error themselves. */
 FILE *cli_fopen(const char *path, const char *mode);
+
+/* True if path can be opened for reading, i.e. writing there would overwrite. */
+bool cli_file_exists(const char *path);
+
+/* remove() a UTF-8 path (same rationale as win32_fopen_utf8()); on POSIX only a
+   regular file is removed, so a device given as an output survives a failed run. */
+int cli_remove(const char *path);
 
 /* Format a CLI version with the build's short Git revision when available. */
 const char *cli_version_string(char *buf, size_t buf_size, const char *version);

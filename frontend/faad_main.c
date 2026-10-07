@@ -236,14 +236,6 @@ static void write_wav_header(FILE *f, uint32_t sample_rate, uint16_t num_channel
     fwrite(&pcm_bytes_le, 4, 1, f);
 }
 
-static bool output_exists(const char *path)
-{
-    FILE *f = cli_fopen(path, "rb");
-    if (!f) return false;
-    fclose(f);
-    return true;
-}
-
 enum {
     OPT_NO_GAPLESS = 300,
     OPT_JSON,
@@ -516,7 +508,7 @@ int main(int argc, char **argv)
     }
 
     if (adts_outfile && is_mp4) {
-        if (!overwrite && output_exists(adts_outfile)) {
+        if (!overwrite && cli_file_exists(adts_outfile)) {
             fprintf(stderr, "Output file %s already exists (use --overwrite)\n", adts_outfile);
             free(inbuf);
             mp4_free_track(&track);
@@ -603,7 +595,7 @@ int main(int argc, char **argv)
                 else strcat(out_path, raw_format ? ".raw" : ".wav");
                 outfile = out_path;
             }
-            if (!overwrite && output_exists(outfile)) {
+            if (!overwrite && cli_file_exists(outfile)) {
                 fprintf(stderr, "Output file %s already exists (use --overwrite)\n", outfile);
                 faad_decoder_close(&dec);
                 free(inbuf);

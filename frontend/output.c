@@ -103,22 +103,6 @@ bool detect_container_mp4(const char *filename)
     return true;
 }
 
-bool check_image_header(const char *buf)
-{
-    if (!buf)
-        return false;
-
-    if (!strncmp(buf, "\x89\x50\x4E\x47\x0D\x0A\x1A\x0A", 8))
-        return true;               /* PNG */
-    else if (!strncmp(buf, "\xFF\xD8\xFF\xE0", 4) ||
-             !strncmp(buf, "\xFF\xD8\xFF\xE1", 4))
-        return true;               /* JPEG */
-    else if (!strncmp(buf, "GIF87a", 6) || !strncmp(buf, "GIF89a", 6))
-        return true;               /* GIF */
-
-    return false;
-}
-
 long get_file_size(const char *filename)
 {
     if (!filename || !strcmp(filename, "-"))
