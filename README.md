@@ -14,11 +14,11 @@ FAAC is an open-source, dependency-free AAC encoder, and FAAD its decoder counte
 
 - `faac` and `faad` read and write MP4/M4A with gapless playback info, as well as raw ADTS
 - WAV and raw PCM input, with stdin/stdout piping
-- `faam` (optional, `-Dmuxer=true`) muxes ADTS AAC and Annex-B H.264/H.265 into MP4/M4A/M4B, and inspects, demuxes, tags and chapters existing files
+- `faam` (optional, `-Dmuxer=true`) muxes ADTS AAC and Annex-B H.264/H.265 into MP4/M4A/M4B, and inspects, demuxes, tags and chapters existing files. H.264/H.265 needs `-Dmuxer-video=true`; reading fragmented MP4 needs `-Dmuxer-fragmented=true`
 
 ## Copyrights
 
-FAAC and FAAD are free software, licensed under the GNU Lesser General Public License (LGPL), version 2.1 or later:
+FAAC, FAAD and FAAM are free software, licensed under the GNU Lesser General Public License (LGPL), version 2.1 or later:
 
 ```
 FAAC - Freeware Advanced Audio Coder
@@ -63,8 +63,8 @@ Lesser General Public License for more details.
 | `decoder-ps` | true | Parametric Stereo (HE-AAC v2) support in `libfaad` |
 | `max-channels` | 8 | Maximum number of channels (1-8) |
 | `muxer` | false | Build the `faam` command-line tool (`libfaam` itself is always built) |
-| `muxer-video` | false | `libfaam`: H.264/H.265 video tracks; off leaves an audio-only muxer/demuxer |
-| `muxer-fragmented` | false | `libfaam`: fragmented MP4 (moof/mdat) crash-safe recording and demuxing |
+| `muxer-video` | false | `libfaam` and `faam`: H.264/H.265 video tracks; off leaves an audio-only muxer/demuxer |
+| `muxer-fragmented` | false | `libfaam`: fragmented MP4 (moof/mdat) crash-safe recording and demuxing; `faam` reads such files but does not write them |
 | `sbr-decimation` | 1 | Encoder SBR analysis density (1 = full quality, up to 8 = faster) |
 | `stats` | false | End-of-stream diagnostics on stderr, encoder and decoder (instrumentation only) |
 
