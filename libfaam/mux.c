@@ -145,7 +145,6 @@ static uint64_t presentation_samples(const faam_muxer *m, const faam_muxer_track
 }
 
 static uint16_t pack_language(const char *lang) {
-    if (!lang || strlen(lang) < 3) return ISO639_UND_PACKED;
     uint16_t packed = 0;
     for (unsigned i = 0; i < 3; i++) {
         unsigned c = (unsigned char)lang[i];
@@ -276,18 +275,18 @@ static void write_moov(faam_muxer *m, bool frag);
 
 faam_status faam_muxer_init(void *mem_buf, uint32_t mem_bytes, const faam_muxer_config *cfg, const faam_io *io, faam_muxer **out_muxer)
 {
-    uint32_t required;
-    if (!cfg || faam_muxer_get_state_size(cfg, &required) != FAAM_OK ||
-        !mem_buf || mem_bytes < required || !io || !out_muxer) {
-        return FAAM_ERR_INVALID_ARG;
-    }
-
+    if (!out_muxer) return FAAM_ERR_INVALID_ARG;
     *out_muxer = NULL;
-#ifdef FAAM_MUXER_FRAGMENTED
-    if (cfg->fragment_ms && (!io->seek || !io->tell)) return FAAM_ERR_UNSUPPORTED;
-#endif
-    if (!io->write || cfg->num_tracks > FAAM_MAX_TRACKS || cfg->num_chapters > 255 ||
-        (cfg->num_chapters && !cfg->chapters)) return FAAM_ERR_INVALID_ARG;
+    if (!cfg || !mem_buf || !io) return FAAM_ERR_INVALID_ARG;
+    uint32_t required;
+    faam_status st = faam_muxer_get_state_size(cfg, &required);
+    if (st != FAAM_OK) return st;
+    if (mem_bytes < required) return FAAM_ERR_INSUFFICIENT_MEM;
+    /* Both modes patch sizes behind the write position, so seek and tell are not optional. */
+    if (!io->write || !io->seek || !io->tell) return FAAM_ERR_UNSUPPORTED;
+    if (cfg->num_chapters > 255 || (cfg->num_chapters && !cfg->chapters)) return FAAM_ERR_INVALID_ARG;
+    for (uint32_t c = 0; c < cfg->num_chapters; c++)
+        if (!cfg->chapters[c].title) return FAAM_ERR_INVALID_ARG;
     for (uint32_t t = 0; t < cfg->num_tracks; t++) {
         faam_status ts = check_track(&cfg->tracks[t]);
         if (ts != FAAM_OK) return ts;
@@ -410,21 +409,21 @@ faam_status faam_muxer_init(void *mem_buf, uint32_t mem_bytes, const faam_muxer_
     if (m->io.write(m->io.user_data, mdat_hdr, 8) != 8) {
         faam_muxer_close(&m); return FAAM_ERR_IO_WRITE;
     }
-    m->mdat_pos = m->io.tell ? m->io.tell(m->io.user_data) : 44;
+    m->mdat_pos = m->io.tell(m->io.user_data);
 
     *out_muxer = m;
     return FAAM_OK;
 }
 
 faam_status faam_muxer_set_creation_time(faam_muxer *m, uint32_t unix_time) {
-    if (!m) return FAAM_ERR_INVALID_ARG;
+    if (!m || m->finalized) return FAAM_ERR_INVALID_ARG;
     if (FRAGMENTED(m)) return FAAM_ERR_UNSUPPORTED; /* moov is already on disk */
     m->cfg.creation_time = unix_time;
     return FAAM_OK;
 }
 
 FAAMAPI faam_status faam_muxer_set_gapless(faam_muxer *m, const faam_gapless_info *gapless) {
-    if (!m || !gapless) return FAAM_ERR_INVALID_ARG;
+    if (!m || !gapless || m->finalized) return FAAM_ERR_INVALID_ARG;
     if (FRAGMENTED(m)) return FAAM_ERR_UNSUPPORTED;
     m->cfg.gapless = *gapless;
     m->gapless_present = true;
@@ -453,7 +452,7 @@ faam_status faam_muxer_set_language(faam_muxer *m, uint32_t track_id, const char
     faam_muxer_track *tr = track_by_id(m, track_id);
     if (!tr) return FAAM_ERR_NO_TRACK;
     memset(tr->cfg.language, 0, sizeof(tr->cfg.language));
-    if (language && strlen(language) >= 3) memcpy(tr->cfg.language, language, 3);
+    for (unsigned i = 0; language && i < 3 && language[i]; i++) tr->cfg.language[i] = language[i];
     return FAAM_OK;
 }
 
@@ -877,6 +876,22 @@ static uint32_t movie_timescale_of(const faam_muxer *m)
     return 1000;
 }
 
+/* A writer that learns only the delay and padding (the frame count is final at
+ * finalize, not at open) still gets an exact edit: whatever the first audio track
+ * holds beyond them is the programme. */
+static void derive_total_samples(faam_muxer *m)
+{
+    faam_gapless_info *g = &m->cfg.gapless;
+    if (g->total_samples || !(g->encoder_delay || g->end_padding)) return;
+    for (uint32_t t = 0; t < m->num_tracks; t++) {
+        const faam_muxer_track *tr = &m->tracks[t];
+        if (tr->cfg.track_type != FAAM_TRACK_AUDIO) continue;
+        uint64_t skip = (uint64_t)g->encoder_delay + g->end_padding;
+        if (tr->bitrate_window.samples > skip) g->total_samples = tr->bitrate_window.samples - skip;
+        return;
+    }
+}
+
 /* Progressive files write moov once the sample tables are complete; fragmented
  * ones write it up front with empty tables and mvex, so durations stay 0 there. */
 static void write_moov(faam_muxer *m, bool frag)
@@ -886,7 +901,7 @@ static void write_moov(faam_muxer *m, bool frag)
 
     uint64_t moov = start_atom(m, "moov");
     uint64_t mvhd = start_atom(m, "mvhd");
-    uint32_t now = m->cfg.creation_time ? m->cfg.creation_time + MP4_EPOCH_OFFSET : 0;
+    uint64_t now = m->cfg.creation_time ? (uint64_t)m->cfg.creation_time + MP4_EPOCH_OFFSET : 0;
 
     for (uint32_t t = 0; t < m->num_tracks; t++) {
         faam_muxer_track *tr = &m->tracks[t];
@@ -897,7 +912,9 @@ static void write_moov(faam_muxer *m, bool frag)
         if (dur_mv > max_movie_dur) max_movie_dur = dur_mv;
     }
 
-    bool use64_time = (max_movie_dur > 0xFFFFFFFFULL);
+    /* The 1904 epoch pushes Unix times from 2040 on past 32 bits. */
+    bool use64_dur = max_movie_dur > 0xFFFFFFFFULL;
+    bool use64_time = use64_dur || now > 0xFFFFFFFFULL;
 
     put_u32(m, use64_time ? (1U << 24) : 0);
     put_time(m, now, use64_time); put_time(m, now, use64_time);
@@ -934,9 +951,12 @@ static void write_moov(faam_muxer *m, bool frag)
 
         bool edit = false;
         uint64_t edit_duration = 0, edit_start = 0;
-        /* A fragmented file can only describe the edit when its length is known up front. */
+        /* A progressive file's programme length is always known by now (given, or derived
+         * from the sample count), so an empty programme gets the empty edit that master's
+         * writer produces. A fragmented file only knows the length when the caller said
+         * so up front; a zero-length edit there would play nothing. */
         if (tr->cfg.track_type == FAAM_TRACK_AUDIO && m->cfg.gapless.encoder_delay > 0 &&
-            (!frag || m->cfg.gapless.total_samples)) {
+            (m->cfg.gapless.total_samples || !frag)) {
             edit = true;
             edit_duration = m->cfg.gapless.total_samples;
             edit_start = m->cfg.gapless.encoder_delay;
@@ -951,10 +971,10 @@ static void write_moov(faam_muxer *m, bool frag)
         if (edit) {
             uint64_t edts = start_atom(m, "edts");
             uint64_t elst = start_atom(m, "elst");
-            put_u32(m, use64_time ? (1U << 24) : 0);
+            put_u32(m, use64_dur ? (1U << 24) : 0);
             put_u32(m, 1);
-            put_time(m, edit_duration, use64_time);
-            put_time(m, edit_start, use64_time);
+            put_time(m, edit_duration, use64_dur);
+            put_time(m, edit_start, use64_dur);
             put_u16(m, 1); put_u16(m, 0);
             end_atom(m, elst);
             end_atom(m, edts);
@@ -1185,7 +1205,8 @@ faam_status faam_muxer_finalize(faam_muxer *m)
     if (!m) return FAAM_ERR_INVALID_ARG;
     if (m->error) return m->error;
     if (m->finalized) return FAAM_OK;
-    if (!m->io.seek || !m->io.tell) return m->error = FAAM_ERR_UNSUPPORTED;
+    for (uint32_t c = 0; c < m->cfg.num_chapters; c++)
+        if (!m->cfg.chapters[c].title) return FAAM_ERR_INVALID_ARG;
     for (uint32_t t = 0; t < m->num_tracks; t++)
         if (m->tracks[t].cfg.track_type == FAAM_TRACK_VIDEO && !m->tracks[t].codec_data_len)
             return m->error = FAAM_ERR_INVALID_ARG; /* Annex-B stream never carried SPS and PPS */
@@ -1211,6 +1232,7 @@ faam_status faam_muxer_finalize(faam_muxer *m)
         return FAAM_OK;
     }
 #endif
+    derive_total_samples(m);
     bool large = m->mdat_size > UINT32_MAX - 8ULL;
     uint8_t header[16];
     write_u32_be(header, large ? 1 : (uint32_t)(m->mdat_size + 8));

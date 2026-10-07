@@ -19,30 +19,31 @@
 
 #include "libfaam_internal.h"
 
-static inline void write_u32(uint8_t *b, uint32_t val) { write_u32_be(b, val); }
-
 faam_status faam_update_chapters_stream(const faam_io *io, const faam_chapter *chapters, uint32_t count)
 {
-    if (!io || !chapters || count > 255) return FAAM_ERR_INVALID_ARG;
-    if (!io->read || !io->write || !io->seek || !io->tell) return FAAM_ERR_INVALID_ARG;
+    if (!io || (count && !chapters) || count > 255) return FAAM_ERR_INVALID_ARG;
+    for (uint32_t c = 0; c < count; c++)
+        if (!chapters[c].title) return FAAM_ERR_INVALID_ARG;
+    if (!io->read || !io->write || !io->seek || !io->tell) return FAAM_ERR_UNSUPPORTED;
 
     faam_atom_ref moov, mdat;
     uint64_t file_size = 0;
-    faam_atom_scan_top(io, &moov, &mdat, &file_size);
+    if (faam_atom_scan_top(io, &moov, &mdat, &file_size) != FAAM_OK) return FAAM_ERR_IO_READ;
     if (moov.size < 8) return FAAM_ERR_BAD_CONTAINER;
 
     faam_atom_ref udta = { 0, 0 }, chpl = { 0, 0 };
-    faam_atom_find_child(io, moov.offset + 8, moov.offset + moov.size, "udta", &udta);
-    if (udta.size >= 8)
-        faam_atom_find_child(io, udta.offset + 8, udta.offset + udta.size, "chpl", &chpl);
+    int found = faam_atom_find_child(io, moov.offset + 8, moov.offset + moov.size, "udta", &udta);
+    if (found > 0)
+        found = faam_atom_find_child(io, udta.offset + 8, udta.offset + udta.size, "chpl", &chpl);
+    if (found < 0) return FAAM_ERR_IO_READ;
 
     uint32_t chpl_cap = 17 + count * 265;
     uint8_t *chpl_buf = (uint8_t *)AllocMemory(chpl_cap);
     if (!chpl_buf) return FAAM_ERR_INSUFFICIENT_MEM;
 
     uint32_t chpl_len = 17;
-    write_u32(chpl_buf + 8, 1U << 24); /* ver/flags */
-    write_u32(chpl_buf + 12, 0);
+    write_u32_be(chpl_buf + 8, 1U << 24); /* ver/flags */
+    write_u32_be(chpl_buf + 12, 0);
     chpl_buf[16] = (uint8_t)count;
 
     for (uint32_t c = 0; c < count; c++) {
@@ -57,26 +58,16 @@ faam_status faam_update_chapters_stream(const faam_io *io, const faam_chapter *c
         chpl_len += (uint32_t)tlen;
     }
 
-    write_u32(chpl_buf, chpl_len);
+    write_u32_be(chpl_buf, chpl_len);
     memcpy(chpl_buf + 4, "chpl", 4);
 
-    uint64_t ancestors[2];
-    int n_anc = 0;
     faam_status rc;
-
     if (chpl.size >= 8) {
-        ancestors[n_anc++] = udta.offset;
-        ancestors[n_anc++] = moov.offset;
+        uint64_t ancestors[2] = { udta.offset, moov.offset };
         rc = faam_atom_resize(io, chpl.offset, chpl.size, chpl_buf, chpl_len,
-                               ancestors, n_anc, &moov, &mdat, file_size);
-    } else if (udta.size >= 8) {
-        ancestors[n_anc++] = udta.offset;
-        ancestors[n_anc++] = moov.offset;
-        rc = faam_atom_resize(io, udta.offset + udta.size, 0, chpl_buf, chpl_len,
-                               ancestors, n_anc, &moov, &mdat, file_size);
+                               ancestors, 2, &moov, &mdat, file_size);
     } else {
-        /* No udta atom at all -- faam's own muxer always emits one. */
-        rc = FAAM_ERR_BAD_CONTAINER;
+        rc = faam_atom_append_udta_child(io, &udta, &moov, &mdat, file_size, chpl_buf, chpl_len);
     }
 
     FreeMemory(chpl_buf);
