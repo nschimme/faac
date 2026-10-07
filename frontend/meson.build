@@ -18,8 +18,8 @@ libfaac_for_frontend = get_option('frontend-static') ? libfaac_static : libfaac
 
 libfrontend = static_library('frontend',
     ['input.c', 'mp4write.c', 'charset.c', 'output.c', 'encode_engine.c', 'progress.c', 'help.c',
-     'input.h', 'mp4write.h', 'charset.h', 'progress.h', 'help.h', 'output.h', 'encode_engine.h', 'endian.h', git_version_h],
-    include_directories: ['..', '../include'],
+     'input.h', 'mp4write.h', 'charset.h', 'progress.h', 'help.h', 'output.h', 'encode_engine.h', '../common/endian.h', git_version_h],
+    include_directories: ['..', '../include', '../common'],
     link_with: libfaac_for_frontend,
     c_args: has_iconv ? ['-DHAVE_ICONV'] : [],
     dependencies: [libiconv]
@@ -29,7 +29,7 @@ libshell32 = cc.find_library('shell32', required: target_machine.system() == 'wi
 
 faac = executable('faac',
     ['main.c'],
-    include_directories: ['..', '../include'],
+    include_directories: ['..', '../include', '../common'],
     link_with: [libfaac_for_frontend, libfrontend],
     dependencies: [libshell32],
     install: true
@@ -42,7 +42,7 @@ if target_machine.system() == 'windows'
     libcomctl32 = cc.find_library('comctl32', required: true)
     faacgui = executable('faacgui',
         ['maingui.c', 'resource.h'] + resource_src,
-        include_directories: ['..', '../include'],
+        include_directories: ['..', '../include', '../common'],
         link_with: [libfaac_for_frontend, libfrontend],
         dependencies: [libcomctl32],
         win_subsystem: 'windows',
