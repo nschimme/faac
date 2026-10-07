@@ -246,7 +246,7 @@ static void test_virtual_mux(void) {
         v.moov_start = v.pos;
         st = faam_muxer_finalize(m);
         if (mode >= 2) {
-            faam_status expected = (mode == 3 || mode == 6) ? FAAM_ERR_UNSUPPORTED : FAAM_ERR_IO_WRITE;
+            faam_status expected = FAAM_ERR_IO_WRITE; /* a seek that exists but fails is a write failure */
             assert(st == expected);
             v.fail_write = v.fail_seek = v.fail_moov = false;
             st = faam_muxer_finalize(m); assert(st == expected);
