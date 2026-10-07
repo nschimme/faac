@@ -30,6 +30,19 @@ FAAMAPI faam_status faam_get_library_info(faam_library_info *out)
     return FAAM_OK;
 }
 
+int32_t faam_io_read_full(const faam_io *io, void *buf, uint32_t n)
+{
+    uint8_t *p = (uint8_t *)buf;
+    uint32_t done = 0;
+    while (done < n) {
+        int32_t r = io->read(io->user_data, p + done, n - done);
+        if (r < 0 || (uint32_t)r > n - done) return -1;
+        if (r == 0) break;
+        done += (uint32_t)r;
+    }
+    return (int32_t)done;
+}
+
 const char *faam_strerror(faam_status status)
 {
     switch (status) {

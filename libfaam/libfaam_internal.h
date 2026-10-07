@@ -109,7 +109,7 @@ struct faam_demuxer {
     faam_metadata metadata;
     uint8_t *cover_art_owned; /* heap copy backing metadata.cover_art; the ilst-source
                                 * buffer it was parsed from is freed right after init() */
-    faam_chapter chapters[64];
+    faam_chapter *chapters;  /* heap, sized by the chpl atom (at most 255) */
     uint32_t num_chapters;
 
     faam_demuxer_track tracks[FAAM_MAX_TRACKS];
@@ -252,6 +252,11 @@ static inline void write_u64_be(uint8_t *b, uint64_t val) {
     write_u32_be(b + 4, (uint32_t)val);
 }
 
+/* Reads until n bytes arrived, the source reports EOF (0) or fails. Returns the byte
+ * count, or -1 when the read callback returned a negative value; sources may deliver
+ * fewer bytes per call than asked. */
+int32_t faam_io_read_full(const faam_io *io, void *buf, uint32_t n);
+
 /* Shared atom-tree location/resize primitives (atom_patch.c), used by both
  * tag.c and chapter.c's in-place mp4 rewriters so the tail-shift / stco
  * correction logic that makes growing an atom safe exists in exactly one
@@ -263,14 +268,16 @@ typedef struct {
 
 /* Walks top-level boxes from file start via seek/read (no whole-file
  * buffering, no size cap) until a short read marks EOF. Fills moov and mdat
- * refs (size left 0 if absent) and *file_size with the resulting EOF offset. */
-void faam_atom_scan_top(const faam_io *io, faam_atom_ref *moov, faam_atom_ref *mdat, uint64_t *file_size);
+ * refs (size left 0 if absent) and *file_size with the resulting EOF offset.
+ * FAAM_ERR_IO_READ when the read callback fails. */
+faam_status faam_atom_scan_top(const faam_io *io, faam_atom_ref *moov, faam_atom_ref *mdat, uint64_t *file_size);
 
 /* Finds the first direct child box named `name` within byte range
  * [range_start, range_end) -- pass range_start/range_end as the container's
  * *content* bounds (i.e. already past its own box header, and past the
- * extra 4-byte version/flags for full boxes like "meta"). */
-bool faam_atom_find_child(const faam_io *io, uint64_t range_start, uint64_t range_end, const char name[4], faam_atom_ref *out);
+ * extra 4-byte version/flags for full boxes like "meta").
+ * Returns 1 if found, 0 if absent, -1 when the read callback fails. */
+int faam_atom_find_child(const faam_io *io, uint64_t range_start, uint64_t range_end, const char name[4], faam_atom_ref *out);
 
 /* Replaces the atom at [atom_offset, atom_offset+old_size) with new_atom[0..new_size)
  * (old_size == 0 means "insert a new child at atom_offset", used when the
@@ -295,5 +302,11 @@ faam_status faam_atom_resize(const faam_io *io,
                               const uint64_t *ancestor_offsets, int num_ancestors,
                               const faam_atom_ref *moov, const faam_atom_ref *mdat,
                               uint64_t file_size);
+
+/* Appends a complete atom to moov's udta, creating the udta (inside moov) when the
+ * file has none. `udta` is the located atom (size 0 if absent). */
+faam_status faam_atom_append_udta_child(const faam_io *io, const faam_atom_ref *udta,
+                                        const faam_atom_ref *moov, const faam_atom_ref *mdat,
+                                        uint64_t file_size, const uint8_t *child, uint32_t child_len);
 
 #endif /* LIBFAAM_INTERNAL_H */

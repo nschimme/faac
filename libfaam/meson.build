@@ -52,6 +52,6 @@ pkg = import('pkgconfig')
 pkg.generate(
   libfaam_lib,
   name: 'faam',
-  description: 'Freeware Advanced Audio & Video Muxer Library',
+  description: 'Freeware Advanced Audio/Video Muxer',
   version: '1.0.0',
 )

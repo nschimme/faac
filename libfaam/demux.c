@@ -53,17 +53,12 @@ typedef struct {
 /* A moov this large cannot be a camera or audiobook file; refuse it before allocating. */
 #define MOOV_MAX_BYTES (256U << 20)
 
+/* Reads n bytes at pos, retrying short reads. Fewer than n means EOF or a failed seek
+ * (a truncated box can point past the end); -1 means the read callback failed. */
 static int32_t read_at(const faam_io *io, uint64_t pos, void *out, uint32_t n)
 {
-    if (!io->seek(io->user_data, pos)) return -1;
-    uint8_t *p = (uint8_t *)out;
-    uint32_t done = 0;
-    while (done < n) {
-        int32_t r = io->read(io->user_data, p + done, n - done);
-        if (r <= 0) break;
-        done += (uint32_t)r;
-    }
-    return (int32_t)done;
+    if (!io->seek(io->user_data, pos)) return 0;
+    return faam_io_read_full(io, out, n);
 }
 
 /* MPEG-4 descriptor header: tag, then a length of up to four 7-bit groups. */
@@ -316,14 +311,16 @@ static void parse_boxes_recursive(const uint8_t *buf, long offset, long end, str
         } else if (memcmp(type, "chpl", 4) == 0 && payload_offset + 9 <= payload_end) {
             long p = payload_offset + 8;
             uint32_t entry_count = buf[p++];
-            for (uint32_t c = 0; c < entry_count && c < 64 && p + 9 <= payload_end; c++) {
-                d->chapters[c].start_ms = read_u64_be(buf + p) / 10000;
-                p += 8;
-                uint8_t tlen = buf[p++];
-                if (p + tlen <= payload_end) {
-                    d->chapters[c].title = own_string(d, buf + p, tlen);
-                    p += tlen;
-                }
+            if (d->chapters || !entry_count) { cur = payload_end; continue; }
+            d->chapters = (faam_chapter *)AllocMemory(entry_count * sizeof(faam_chapter));
+            if (!d->chapters) { d->error = FAAM_ERR_INSUFFICIENT_MEM; cur = payload_end; continue; }
+            for (uint32_t c = 0; c < entry_count && p + 9 <= payload_end; c++) {
+                uint64_t start = read_u64_be(buf + p) / 10000;
+                uint8_t tlen = buf[p + 8];
+                if (p + 9 + tlen > payload_end) break;
+                d->chapters[c].start_ms = start;
+                d->chapters[c].title = own_string(d, buf + p + 9, tlen);
+                p += 9 + tlen;
                 d->num_chapters++;
             }
         } else if (memcmp(type, "hdlr", 4) == 0 && current_trak_idx >= 0 && payload_offset + 12 <= payload_end) {
@@ -760,6 +757,7 @@ static faam_status load_fragment(faam_demuxer *d)
     while (!d->frag_done) {
         uint8_t hdr[16];
         int32_t got = read_at(&d->io, d->frag_pos, hdr, sizeof(hdr));
+        if (got < 0) { d->error = FAAM_ERR_IO_READ; break; }
         uint64_t size = got >= 8 ? read_u32_be(hdr) : 0;
         if (size == 1 && got == 16) size = read_u64_be(hdr + 8);
         if (size < 8) break;
@@ -768,7 +766,9 @@ static faam_status load_fragment(faam_demuxer *d)
         uint8_t *buf = (uint8_t *)AllocMemory((size_t)size);
         if (!buf) { d->error = FAAM_ERR_INSUFFICIENT_MEM; break; }
         for (uint32_t t = 0; t < d->num_tracks; t++) d->tracks[t].total_frames = d->tracks[t].current_frame = 0;
-        bool ok = read_at(&d->io, d->frag_pos, buf, (uint32_t)size) == (int32_t)size;
+        int32_t body = read_at(&d->io, d->frag_pos, buf, (uint32_t)size);
+        if (body < 0) d->error = FAAM_ERR_IO_READ;
+        bool ok = body == (int32_t)size;
         uint64_t next_base = d->frag_pos, max_end = 0;
         for (uint32_t cur = 8; ok && cur + 8 <= size;) {
             uint32_t box = read_u32_be(buf + cur);
@@ -779,7 +779,12 @@ static faam_status load_fragment(faam_demuxer *d)
         }
         FreeMemory(buf);
         uint8_t last;
-        if (!ok || d->error || (max_end && read_at(&d->io, max_end - 1, &last, 1) != 1)) break;
+        if (ok && !d->error && max_end) {
+            int32_t tail = read_at(&d->io, max_end - 1, &last, 1);
+            if (tail < 0) d->error = FAAM_ERR_IO_READ;
+            ok = tail == 1;
+        }
+        if (!ok || d->error) break;
         d->frag_pos += size;
         for (uint32_t t = 0; t < d->num_tracks; t++)
             if (d->tracks[t].total_frames) return FAAM_OK;
@@ -799,62 +804,64 @@ faam_status faam_demuxer_get_state_size(uint32_t *state_bytes)
 
 faam_status faam_demuxer_init(void *mem_buf, uint32_t mem_bytes, const faam_io *io, faam_demuxer **out_demuxer)
 {
-    if (!mem_buf || mem_bytes < sizeof(struct faam_demuxer) || !io || !out_demuxer) {
-        return FAAM_ERR_INVALID_ARG;
-    }
-
+    if (!out_demuxer) return FAAM_ERR_INVALID_ARG;
     *out_demuxer = NULL;
+    if (!mem_buf || !io) return FAAM_ERR_INVALID_ARG;
+    if (mem_bytes < sizeof(struct faam_demuxer)) return FAAM_ERR_INSUFFICIENT_MEM;
+    if (!io->read || !io->seek) return FAAM_ERR_UNSUPPORTED;
+
     struct faam_demuxer *d = (struct faam_demuxer *)mem_buf;
     memset(d, 0, sizeof(*d));
     d->io = *io;
-    d->gapless.encoder_delay = 0;
 
-    if (d->io.read && d->io.seek) {
-        /* Walk the top-level boxes by header and keep only moov in memory;
-         * mdat can be gigabytes and sample data is read on demand. */
-        uint64_t pos = 0;
-        for (;;) {
-            uint8_t hdr[16];
-            int32_t got = read_at(&d->io, pos, hdr, sizeof(hdr));
-            if (got < 8) break;
-            uint64_t size = read_u32_be(hdr);
-            uint32_t header = 8;
-            if (size == 1 && got == 16) { size = read_u64_be(hdr + 8); header = 16; }
-            if (size < header) break;
-            if (!memcmp(hdr + 4, "ftyp", 4) && size >= header + 4 && got >= (int32_t)header + 4)
-                memcpy(d->major_brand, hdr + header, 4);
-            if (!memcmp(hdr + 4, "moov", 4)) {
-                if (size > MOOV_MAX_BYTES) { d->error = FAAM_ERR_INSUFFICIENT_MEM; break; }
-                uint8_t *buf = (uint8_t *)AllocMemory((size_t)size);
-                if (!buf) { d->error = FAAM_ERR_INSUFFICIENT_MEM; break; }
-                if (read_at(&d->io, pos, buf, (uint32_t)size) == (int32_t)size) {
-                    faam_parse_stream(d, buf, (long)size);
-                    /* Without iTunSMPB the edit list's media time is the priming. */
-                    if (!d->has_gapless && d->has_elst && d->elst_media_time < 0xFFFFFFFFULL) {
-                        d->gapless.encoder_delay = (uint32_t)d->elst_media_time;
-                        /* ...and whatever media runs past the edit is padding. */
-                        for (uint32_t t = 0; t < d->num_tracks; t++) {
-                            const faam_track_info *ti = &d->tracks[t].info;
-                            if (ti->track_type != FAAM_TRACK_AUDIO || !ti->timescale || !d->movie_timescale) continue;
-                            uint64_t edit = d->elst_segment_duration * ti->timescale / d->movie_timescale;
-                            uint64_t used = d->elst_media_time + edit;
-                            if (edit && d->tracks[t].media_duration > used)
-                                d->gapless.end_padding = (uint32_t)(d->tracks[t].media_duration - used);
-                            break;
-                        }
+    /* Walk the top-level boxes by header and keep only moov in memory;
+     * mdat can be gigabytes and sample data is read on demand. */
+    uint64_t pos = 0;
+    for (;;) {
+        uint8_t hdr[16];
+        int32_t got = read_at(&d->io, pos, hdr, sizeof(hdr));
+        if (got < 0) { d->error = FAAM_ERR_IO_READ; break; }
+        if (got < 8) break;
+        uint64_t size = read_u32_be(hdr);
+        uint32_t header = 8;
+        if (size == 1 && got == 16) { size = read_u64_be(hdr + 8); header = 16; }
+        if (size < header) break;
+        if (!memcmp(hdr + 4, "ftyp", 4) && size >= header + 4 && got >= (int32_t)header + 4)
+            memcpy(d->major_brand, hdr + header, 4);
+        if (!memcmp(hdr + 4, "moov", 4)) {
+            if (size > MOOV_MAX_BYTES) { d->error = FAAM_ERR_INSUFFICIENT_MEM; break; }
+            uint8_t *buf = (uint8_t *)AllocMemory((size_t)size);
+            if (!buf) { d->error = FAAM_ERR_INSUFFICIENT_MEM; break; }
+            int32_t moov_got = read_at(&d->io, pos, buf, (uint32_t)size);
+            if (moov_got < 0) d->error = FAAM_ERR_IO_READ;
+            else if (moov_got == (int32_t)size) {
+                faam_parse_stream(d, buf, (long)size);
+                /* Without iTunSMPB the edit list's media time is the priming. */
+                if (!d->has_gapless && d->has_elst && d->elst_media_time < 0xFFFFFFFFULL) {
+                    d->gapless.encoder_delay = (uint32_t)d->elst_media_time;
+                    /* ...and whatever media runs past the edit is padding. */
+                    for (uint32_t t = 0; t < d->num_tracks; t++) {
+                        const faam_track_info *ti = &d->tracks[t].info;
+                        if (ti->track_type != FAAM_TRACK_AUDIO || !ti->timescale || !d->movie_timescale) continue;
+                        uint64_t edit = d->elst_segment_duration * ti->timescale / d->movie_timescale;
+                        uint64_t used = d->elst_media_time + edit;
+                        if (edit && d->tracks[t].media_duration > used)
+                            d->gapless.end_padding = (uint32_t)(d->tracks[t].media_duration - used);
+                        d->gapless.total_samples = edit;
+                        break;
                     }
-#ifdef FAAM_MUXER_FRAGMENTED
-                    d->frag_pos = pos + size;
-                    if (d->fragmented && d->movie_timescale)
-                        for (uint32_t t = 0; t < d->num_tracks; t++)
-                            d->tracks[t].info.total_duration = d->mehd_duration * d->tracks[t].info.timescale / d->movie_timescale;
-#endif
                 }
-                FreeMemory(buf);
-                break;
+#ifdef FAAM_MUXER_FRAGMENTED
+                d->frag_pos = pos + size;
+                if (d->fragmented && d->movie_timescale)
+                    for (uint32_t t = 0; t < d->num_tracks; t++)
+                        d->tracks[t].info.total_duration = d->mehd_duration * d->tracks[t].info.timescale / d->movie_timescale;
+#endif
             }
-            pos += size;
+            FreeMemory(buf);
+            break;
         }
+        pos += size;
     }
 
     if (d->error) {
@@ -875,6 +882,7 @@ void faam_demuxer_close(faam_demuxer **handle)
         if (d->tracks[t].samples) FreeMemory(d->tracks[t].samples);
     }
     FreeMemory(d->cover_art_owned);
+    FreeMemory(d->chapters);
     FreeMemory(d->custom_tags);
     while (d->strings) {
         faam_owned_string *next = d->strings->next;
@@ -1017,11 +1025,8 @@ faam_status faam_demuxer_read_frame(faam_demuxer *d, uint8_t *out_frame, uint32_
     if (out_frame != NULL) {
         if (loc.frame_bytes > frame_cap) return FAAM_ERR_OUTPUT_TOO_SMALL;
 
-        if (d->io.seek && d->io.read) {
-            if (!d->io.seek(d->io.user_data, loc.file_offset)) return FAAM_ERR_IO_READ;
-            int32_t r = d->io.read(d->io.user_data, out_frame, loc.frame_bytes);
-            if (r != (int32_t)loc.frame_bytes) return FAAM_ERR_IO_READ;
-        } else return FAAM_ERR_IO_READ;
+        if (read_at(&d->io, loc.file_offset, out_frame, loc.frame_bytes) != (int32_t)loc.frame_bytes)
+            return FAAM_ERR_IO_READ;
     }
 
     tr->current_frame++;

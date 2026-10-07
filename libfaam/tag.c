@@ -19,7 +19,8 @@
 
 #include "libfaam_internal.h"
 
-static inline void write_u32(uint8_t *b, uint32_t val) { write_u32_be(b, val); }
+/* meta header, version/flags and the 33-byte mdir handler that precedes ilst. */
+#define MFULL_PREFIX 45
 
 typedef struct {
     uint8_t *data;
@@ -35,32 +36,33 @@ static faam_status append_ilst(void *user, const void *data, uint32_t bytes) {
 faam_status faam_update_tags_stream(const faam_io *io, const faam_metadata *meta)
 {
     if (!io || !meta) return FAAM_ERR_INVALID_ARG;
-    if (!io->read || !io->write || !io->seek || !io->tell) return FAAM_ERR_INVALID_ARG;
+    if (!io->read || !io->write || !io->seek || !io->tell) return FAAM_ERR_UNSUPPORTED;
 
     faam_atom_ref moov, mdat;
     uint64_t file_size = 0;
-    faam_atom_scan_top(io, &moov, &mdat, &file_size);
+    if (faam_atom_scan_top(io, &moov, &mdat, &file_size) != FAAM_OK) return FAAM_ERR_IO_READ;
     if (moov.size < 8) return FAAM_ERR_BAD_CONTAINER;
 
     faam_atom_ref udta = { 0, 0 }, meta_atom = { 0, 0 }, ilst = { 0, 0 };
-    faam_atom_find_child(io, moov.offset + 8, moov.offset + moov.size, "udta", &udta);
-    if (udta.size >= 8)
-        faam_atom_find_child(io, udta.offset + 8, udta.offset + udta.size, "meta", &meta_atom);
-    if (meta_atom.size >= 12)
-        faam_atom_find_child(io, meta_atom.offset + 12, meta_atom.offset + meta_atom.size, "ilst", &ilst);
+    int found = faam_atom_find_child(io, moov.offset + 8, moov.offset + moov.size, "udta", &udta);
+    if (found > 0)
+        found = faam_atom_find_child(io, udta.offset + 8, udta.offset + udta.size, "meta", &meta_atom);
+    if (found > 0)
+        found = faam_atom_find_child(io, meta_atom.offset + 12, meta_atom.offset + meta_atom.size, "ilst", &ilst);
+    if (found < 0) return FAAM_ERR_IO_READ;
 
     uint8_t *smpb = NULL;
     uint32_t smpb_len = 0;
     for (uint64_t pos = ilst.offset + 8; ilst.size >= 8 && pos + 8 <= ilst.offset + ilst.size;) {
         uint8_t hdr[8];
-        if (!io->seek(io->user_data, pos) || io->read(io->user_data, hdr, 8) != 8)
+        if (!io->seek(io->user_data, pos) || faam_io_read_full(io, hdr, 8) != 8)
             return FAAM_ERR_IO_READ;
         uint32_t size = read_u32_be(hdr);
         if (size < 8 || size > ilst.offset + ilst.size - pos) break;
         if (!memcmp(hdr + 4, "----", 4)) {
             uint8_t *atom = (uint8_t *)AllocMemory(size);
             if (!atom) return FAAM_ERR_INSUFFICIENT_MEM;
-            if (!io->seek(io->user_data, pos) || io->read(io->user_data, atom, size) != (int32_t)size) {
+            if (!io->seek(io->user_data, pos) || faam_io_read_full(io, atom, size) != (int32_t)size) {
                 FreeMemory(atom); return FAAM_ERR_IO_READ;
             }
             bool apple = false, name = false;
@@ -81,57 +83,47 @@ faam_status faam_update_tags_stream(const faam_io *io, const faam_metadata *meta
     uint32_t ilst_len;
     faam_status build = faam_write_ilst(meta, NULL, smpb, smpb_len, NULL, NULL, &ilst_len);
     if (build != FAAM_OK) { FreeMemory(smpb); return build; }
-    if (ilst_len > UINT32_MAX - 12) { FreeMemory(smpb); return FAAM_ERR_UNSUPPORTED; }
-    uint8_t *ilst_buf = (uint8_t *)AllocMemory(ilst_len);
-    if (!ilst_buf) { FreeMemory(smpb); return FAAM_ERR_INSUFFICIENT_MEM; }
+    if (ilst_len > UINT32_MAX - MFULL_PREFIX) { FreeMemory(smpb); return FAAM_ERR_UNSUPPORTED; }
+    /* A new meta needs its version/flags and handler ahead of the ilst; an existing
+     * meta already has them, so the same buffer serves both by offset. */
+    uint8_t *buf = (uint8_t *)AllocMemory(MFULL_PREFIX + ilst_len);
+    if (!buf) { FreeMemory(smpb); return FAAM_ERR_INSUFFICIENT_MEM; }
+    uint8_t *ilst_buf = buf + MFULL_PREFIX;
     ilst_buffer buffer = {ilst_buf, 0};
     build = faam_write_ilst(meta, NULL, smpb, smpb_len, append_ilst, &buffer, &ilst_len);
     FreeMemory(smpb);
-    if (build != FAAM_OK) { FreeMemory(ilst_buf); return build; }
+    if (build != FAAM_OK) { FreeMemory(buf); return build; }
 
     uint64_t ancestors[3];
-    int n_anc = 0;
     faam_status rc;
 
     if (ilst.size >= 8) {
-        ancestors[n_anc++] = meta_atom.offset;
-        ancestors[n_anc++] = udta.offset;
-        ancestors[n_anc++] = moov.offset;
+        ancestors[0] = meta_atom.offset;
+        ancestors[1] = udta.offset;
+        ancestors[2] = moov.offset;
         rc = faam_atom_resize(io, ilst.offset, ilst.size, ilst_buf, ilst_len,
-                               ancestors, n_anc, &moov, &mdat, file_size);
+                               ancestors, 3, &moov, &mdat, file_size);
     } else if (meta_atom.size >= 12) {
         /* No existing ilst: insert it as a new child at the end of meta's
          * current content instead of at meta_offset+12, so an existing hdlr
          * (or anything else already inside meta) isn't clobbered. */
-        ancestors[n_anc++] = meta_atom.offset;
-        ancestors[n_anc++] = udta.offset;
-        ancestors[n_anc++] = moov.offset;
+        ancestors[0] = meta_atom.offset;
+        ancestors[1] = udta.offset;
+        ancestors[2] = moov.offset;
         rc = faam_atom_resize(io, meta_atom.offset + meta_atom.size, 0, ilst_buf, ilst_len,
-                               ancestors, n_anc, &moov, &mdat, file_size);
-    } else if (udta.size >= 8) {
-        uint32_t wrap_len = 12 + ilst_len;
-        uint8_t *wrap = (uint8_t *)AllocMemory(wrap_len);
-        if (!wrap) {
-            FreeMemory(ilst_buf);
-            return FAAM_ERR_INSUFFICIENT_MEM;
-        }
-        write_u32(wrap, wrap_len);
-        memcpy(wrap + 4, "meta", 4);
-        write_u32(wrap + 8, 0); /* version/flags */
-        memcpy(wrap + 12, ilst_buf, ilst_len);
-
-        ancestors[n_anc++] = udta.offset;
-        ancestors[n_anc++] = moov.offset;
-        rc = faam_atom_resize(io, udta.offset + udta.size, 0, wrap, wrap_len,
-                               ancestors, n_anc, &moov, &mdat, file_size);
-        FreeMemory(wrap);
+                               ancestors, 3, &moov, &mdat, file_size);
     } else {
-        /* No udta atom at all in this moov. faam's own muxer always emits
-         * one; a third-party file without any udta/meta scaffolding isn't
-         * handled here (would need to synthesize udta itself). */
-        rc = FAAM_ERR_BAD_CONTAINER;
+        write_u32_be(buf, MFULL_PREFIX + ilst_len);
+        memcpy(buf + 4, "meta", 4);
+        write_u32_be(buf + 8, 0); /* version/flags */
+        write_u32_be(buf + 12, 33);
+        memcpy(buf + 16, "hdlr", 4);
+        memset(buf + 20, 0, 8);
+        memcpy(buf + 28, "mdirappl", 8);
+        memset(buf + 36, 0, 9);
+        rc = faam_atom_append_udta_child(io, &udta, &moov, &mdat, file_size, buf, MFULL_PREFIX + ilst_len);
     }
 
-    FreeMemory(ilst_buf);
+    FreeMemory(buf);
     return rc;
 }
