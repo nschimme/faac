@@ -100,7 +100,8 @@ typedef struct faam_io {
 
 `read` and `write` return the number of bytes transferred; anything short of
 the request is treated as failure (a read at end of file returns 0). `seek`
-takes an absolute offset. `flush` is optional and a `false` return reports an
+takes an absolute offset, and a `false` return makes the muxer report
+`FAAM_ERR_IO_WRITE`. `flush` is optional and a `false` return reports an
 I/O failure. The library copies the struct, so it may be a local variable;
 `user_data` must stay valid until the handle is closed.
 

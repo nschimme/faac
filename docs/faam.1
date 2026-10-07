@@ -84,6 +84,9 @@ Display copyright and license information.
 .TP
 .BR \-i ,\  \-\-input\ <\fIfile\fP>
 Elementary stream to mux: ADTS AAC, or Annex-B H.264 or H.265.
+Video is muxed one picture per sample in stream order.
+B-frames are not supported: no composition time offsets are written, so
+reordered pictures would play out of order.
 Repeat for more tracks, up to 8.
 .TP
 .BR \-o ,\  \-\-output\ <\fIfile\fP>
@@ -102,18 +105,20 @@ for H.265, anything else AAC.
 .TP
 .BR \-\-brand\ <\fIname\fP>
 .B m4b
-writes an audiobook brand.
-Other values are ignored.
+writes an audiobook brand;
+.B m4a
+is the default.
 Files with a video track use the
 .B isom
 brand regardless.
 .TP
 .BR \-\-width\ <\fIpixels\fP> ,\  \-\-height\ <\fIpixels\fP>
-Size of video tracks, 1920x1080 by default.
-The stream is not parsed for it.
+Size of video tracks.
+Required for video, as the stream is not parsed for it.
 .TP
 .BR \-\-encoder\-delay\ <\fIsamples\fP>
 Leading priming samples of the audio, written as gapless information.
+An error without an audio track.
 .TP
 .BR \-\-padding\-delay\ <\fIsamples\fP>
 Trailing padding samples of the audio, written as gapless information.
@@ -129,10 +134,16 @@ hierarchical signaling,
 .B ps
 and
 .B ps-explicit
-the same for HE-AAC v2.
+the same for HE-AAC v2, which needs a mono core.
 .PP
-The AAC sample rate and channel count are read from the first ADTS header.
-Without a valid header the track is written as 44.1 kHz stereo AAC-LC.
+The AAC object type, sample rate and channel configuration are read from the first ADTS header.
+Frames whose profile, rate or channels differ from it are skipped as false syncs.
+A stream without a valid first header, or with more than one raw data block per frame,
+is an error.
+.PP
+An output that is one of the inputs, spelled another way or reached through a link,
+is refused even with
+.BR \-\-overwrite .
 
 .SH INSPECT AND EXTRACT OPTIONS
 .B info
