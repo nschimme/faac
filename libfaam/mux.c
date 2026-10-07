@@ -97,15 +97,24 @@ static uint64_t start_atom(faam_muxer *m, const char *name) {
     return pos;
 }
 
+/* Each flush and seek-back is a real storage operation, and moov holds dozens of
+ * small boxes. A box whose size field is still staged is patched in RAM; only
+ * boxes that started before the last flush (the large sample tables and the
+ * boxes around them) pay for the seek-back. */
 static void end_atom(faam_muxer *m, uint64_t pos) {
     if (m->error) return;
-    flush_staging(m);
-    if (m->error) return;
-    uint64_t curr = m->io.tell(m->io.user_data);
+    uint64_t staged_at = m->io.tell(m->io.user_data);
+    uint64_t curr = staged_at + m->staged_bytes;
     if (curr - pos > UINT32_MAX) { m->error = FAAM_ERR_UNSUPPORTED; return; }
-    if (!m->io.seek(m->io.user_data, pos)) { m->error = FAAM_ERR_UNSUPPORTED; return; }
     uint8_t size[4];
     write_u32_be(size, (uint32_t)(curr - pos));
+    if (pos >= staged_at) {
+        memcpy(m->staging + (pos - staged_at), size, 4);
+        return;
+    }
+    flush_staging(m);
+    if (m->error) return;
+    if (!m->io.seek(m->io.user_data, pos)) { m->error = FAAM_ERR_UNSUPPORTED; return; }
     if (m->io.write(m->io.user_data, size, 4) != 4) m->error = FAAM_ERR_IO_WRITE;
     if (!m->io.seek(m->io.user_data, curr)) m->error = FAAM_ERR_UNSUPPORTED;
 }
