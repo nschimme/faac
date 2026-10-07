@@ -71,3 +71,14 @@ if get_option('decoder')
         install: true
     )
 endif
+
+if get_option('muxer')
+    faam = executable('faam',
+        ['faam_main.c', 'charset.c', git_version_h],
+        include_directories: ['..', '../include', common_inc],
+        link_with: [libfaam_lib],
+        c_args: c_args_list,
+        dependencies: [libshell32, libiconv],
+        install: true
+    )
+endif
