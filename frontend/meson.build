@@ -54,7 +54,7 @@ if get_option('encoder')
 endif
 
 if get_option('decoder')
-    decoder_link_libs = [libfaad]
+    decoder_link_libs = [libfaad, libfaam_lib]
     gc_args = []
     if cc.has_link_argument('-Wl,--gc-sections')
         gc_args += ['-Wl,--gc-sections']
