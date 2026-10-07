@@ -14,6 +14,7 @@ FAAC is an open-source, dependency-free AAC encoder, and FAAD its decoder counte
 
 - `faac` and `faad` read and write MP4/M4A with gapless playback info, as well as raw ADTS
 - WAV and raw PCM input, with stdin/stdout piping
+- `faam` (optional, `-Dmuxer=true`) muxes ADTS AAC and Annex-B H.264/H.265 into MP4/M4A/M4B, and inspects, demuxes, tags and chapters existing files
 
 ## Copyrights
 
@@ -61,6 +62,9 @@ Lesser General Public License for more details.
 | `decoder-sbr` | true | SBR (HE-AAC v1) support in `libfaad` |
 | `decoder-ps` | true | Parametric Stereo (HE-AAC v2) support in `libfaad` |
 | `max-channels` | 8 | Maximum number of channels (1-8) |
+| `muxer` | false | Build the `faam` command-line tool (`libfaam` itself is always built) |
+| `muxer-video` | false | `libfaam`: H.264/H.265 video tracks; off leaves an audio-only muxer/demuxer |
+| `muxer-fragmented` | false | `libfaam`: fragmented MP4 (moof/mdat) crash-safe recording and demuxing |
 | `sbr-decimation` | 1 | Encoder SBR analysis density (1 = full quality, up to 8 = faster) |
 | `stats` | false | End-of-stream diagnostics on stderr, encoder and decoder (instrumentation only) |
 
@@ -68,8 +72,8 @@ For an encoder-only build pass `-Ddecoder=false`; for a decoder-only build pass 
 Decoder PS support requires SBR and at least two compiled channels;
 `faad_get_library_info()` reports the capabilities of the loaded build.
 
-Library integration: [FAAD decoder API](docs/libfaad.md) and
-[FAAC encoder API](docs/libfaac.md).
+Library integration: [FAAD decoder API](docs/libfaad.md),
+[FAAC encoder API](docs/libfaac.md) and [FAAM MP4 muxer/demuxer API](docs/libfaam.md).
 
 ## Usage
 
@@ -77,4 +81,6 @@ Library integration: [FAAD decoder API](docs/libfaad.md) and
 faac input.wav -o output.m4a        # encode
 faad output.m4a -o decoded.wav      # decode
 faad -i output.m4a                  # show stream info
+faam -i output.aac -o output.m4a    # mux ADTS into MP4 (-Dmuxer=true)
+faam tag output.m4a --title Song    # edit tags in place
 ```

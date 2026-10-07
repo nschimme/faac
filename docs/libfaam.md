@@ -1,0 +1,673 @@
+# FAAM - MP4 Muxer and Demuxer Library
+
+## Contents
+
+- [Scope](#scope)
+- [Interface description](#interface-description)
+- [Building and linking](#building-and-linking)
+- [Build options](#build-options)
+- [API (faam.h)](#api-faamh)
+  - [Stream I/O](#stream-io)
+  - [Error handling](#error-handling)
+  - [Function reference](#function-reference)
+  - [Demuxer lifecycle](#demuxer-lifecycle)
+  - [Muxer lifecycle](#muxer-lifecycle)
+  - [Allocation and ownership](#allocation-and-ownership)
+  - [Gapless playback, metadata and chapters](#gapless-playback-metadata-and-chapters)
+  - [Editing finished files](#editing-finished-files)
+  - [Codec data and language](#codec-data-and-language)
+  - [Video tracks](#video-tracks)
+  - [Fragmented recording](#fragmented-recording)
+  - [Thread safety](#thread-safety)
+  - [Complete examples](#complete-examples)
+- [ABI compatibility](#abi-compatibility)
+
+## Scope
+
+FAAM reads and writes ISO BMFF files: MP4, M4A, M4B and, in video builds,
+MP4V. Tracks carry AAC audio and, in video builds, H.264 or H.265 video. The
+library does no encoding or decoding: the application supplies encoded access
+units (and, for AAC, the AudioSpecificConfig) to the muxer and receives them
+from the demuxer. All file access goes through caller-supplied callbacks, so
+the library has no dependency on a file system.
+
+The `faam` command-line tool in `frontend/` is an example of using the API.
+It is documented in `faam(1)`.
+
+## Interface description
+
+Include `<faam.h>` and link against `libfaam`. Installed builds provide the
+`faam` pkg-config module.
+
+`libfaam` is built as a static library only. `faam.h` is installed with it,
+and `libfaam` is built whether or not the `faam` command-line tool is enabled.
+
+## Building and linking
+
+From the source directory, build and install the library with Meson. The
+encoder or decoder must stay enabled; the frontends can be turned off:
+
+```sh
+meson setup build-faam -Dfrontend=false
+meson compile -C build-faam
+meson install -C build-faam
+```
+
+Add `-Dmuxer=true` to build the `faam` tool, and the options below to enable
+video or fragmented files. For an installed library, compile an example from
+this guide with:
+
+```sh
+cc -std=c11 -Wall -Wextra inspect.c -o inspect $(pkg-config --cflags --libs faam)
+```
+
+For a custom installation prefix, add its pkg-config directory to
+`PKG_CONFIG_PATH`. Within the source tree, link `libfaam.a` from the build
+directory and add `include/` to the include path.
+
+## Build options
+
+Two features are compiled in only when requested. A library built without
+them is smaller and returns `FAAM_ERR_UNSUPPORTED` where noted. There is no
+runtime query for them; probe by calling and checking the status, or fix the
+build configuration.
+
+| Feature | Meson option (default: false) | Without it |
+|---|---|---|
+| H.264/H.265 video tracks, Annex-B conversion, B-frame `cts_offset` | `muxer-video` | `faam_muxer_config_add_track()` rejects video tracks; non-zero `cts_offset` is rejected. The demuxer does not read `avc1`/`hvc1` entries, sync-sample (`stss`) or `ctts` tables. |
+| Fragmented MP4 recording and demuxing | `muxer-fragmented` | `fragment_ms > 0` is rejected by `faam_muxer_get_state_size()`; fragmented files are not demuxed |
+
+## API (faam.h)
+
+Every fallible call returns a `faam_status`; counts and results come back
+through out-parameters. Structures that grow carry a `struct_size` that the
+caller sets (see [ABI compatibility](#abi-compatibility)).
+
+### Stream I/O
+
+All access is through a `faam_io`:
+
+```c
+typedef struct faam_io {
+    void    *user_data;
+    int32_t (*read)(void *user_data, void *buf, uint32_t bytes_to_read);
+    int32_t (*write)(void *user_data, const void *buf, uint32_t bytes_to_write);
+    bool    (*seek)(void *user_data, uint64_t offset);   /* absolute, from the start */
+    uint64_t(*tell)(void *user_data);
+    bool    (*flush)(void *user_data);                   /* optional */
+} faam_io;
+```
+
+`read` and `write` return the number of bytes transferred; anything short of
+the request is treated as failure (a read at end of file returns 0). `seek`
+takes an absolute offset. `flush` is optional and a `false` return reports an
+I/O failure. The library copies the struct, so it may be a local variable;
+`user_data` must stay valid until the handle is closed.
+
+| Operation | Callbacks used |
+|---|---|
+| Demux | `read`, `seek` (without them the demuxer opens empty) |
+| Mux, progressive | `write`; `finalize` also needs `seek` and `tell` |
+| Mux, fragmented | `write`, `seek`, `tell`; `flush` runs after every completed fragment |
+| `faam_update_tags_stream()`, `faam_update_chapters_stream()` | `read`, `write`, `seek`, `tell` |
+
+The examples share this adapter for `FILE *`, saved as `stdio_io.h`:
+
+```c
+/* stdio_io.h */
+#include <faam.h>
+#include <stdio.h>
+
+static int32_t io_read(void *u, void *buf, uint32_t n) { return (int32_t)fread(buf, 1, n, (FILE *)u); }
+static int32_t io_write(void *u, const void *buf, uint32_t n) { return (int32_t)fwrite(buf, 1, n, (FILE *)u); }
+static bool io_seek(void *u, uint64_t off) { return fseek((FILE *)u, (long)off, SEEK_SET) == 0; }
+static uint64_t io_tell(void *u) { return (uint64_t)ftell((FILE *)u); }
+static bool io_flush(void *u) { return fflush((FILE *)u) == 0; }
+
+static faam_io stdio_io(FILE *f)
+{
+    faam_io io = { f, io_read, io_write, io_seek, io_tell, io_flush };
+    return io;
+}
+```
+
+`fseek` and `ftell` take a `long`; on platforms where it is 32 bits wide use
+`fseeko`/`ftello` or an equivalent for files over 2 GiB.
+
+### Error handling
+
+`FAAM_OK` is 0 and every error code is negative. `faam_strerror()` maps a
+status to a static string and never returns NULL.
+
+| Status | Meaning |
+|---|---|
+| `FAAM_ERR_INVALID_ARG` | NULL or inconsistent argument, a wrong call order such as writing after `finalize`, or a track configuration that fails validation |
+| `FAAM_ERR_BAD_CONTAINER` | Invalid atom structure, or an edited file without the `moov` or `udta` the edit needs |
+| `FAAM_ERR_IO_READ`, `FAAM_ERR_IO_WRITE` | A callback transferred fewer bytes than requested |
+| `FAAM_ERR_INSUFFICIENT_MEM` | Caller arena too small, or an allocation failed |
+| `FAAM_ERR_NO_TRACK` | No track with the given ID |
+| `FAAM_ERR_UNSUPPORTED` | Feature compiled out, a required callback is missing, or the call is not allowed on a fragmented muxer |
+| `FAAM_ERR_OUTPUT_TOO_SMALL` | The caller's buffer is smaller than the frame |
+| `FAAM_END_OF_STREAM` | The demuxer has no more frames |
+
+Muxer I/O and allocation failures are sticky: once one occurs, later calls
+that write return the same status, and `faam_muxer_finalize()` reports it.
+Check at least the status of `finalize`. A file whose muxer failed is not
+valid.
+
+### Function reference
+
+```c
+faam_status faam_get_library_info(faam_library_info *out);   /* set out->struct_size first */
+const char *faam_strerror(faam_status status);
+
+/* Demuxer */
+faam_status faam_demuxer_get_state_size(uint32_t *state_bytes);
+faam_status faam_demuxer_init(void *mem_buf, uint32_t mem_bytes,
+                              const faam_io *io, faam_demuxer **out_demuxer);
+faam_status faam_demuxer_open(const faam_io *io, faam_demuxer **out_demuxer);
+void        faam_demuxer_close(faam_demuxer **d);              /* sets *d = NULL */
+faam_status faam_demuxer_get_num_tracks(faam_demuxer *d, uint32_t *out_num_tracks);
+faam_status faam_demuxer_get_track_info(faam_demuxer *d, uint32_t track_index,
+                                        faam_track_info *out_info);
+faam_status faam_demuxer_get_codec_data(faam_demuxer *d, uint32_t track_id,
+                                        uint8_t *out_buf, uint32_t buf_cap, uint32_t *out_len);
+faam_status faam_demuxer_get_major_brand(faam_demuxer *d, char out_brand[5]);
+faam_status faam_demuxer_get_gapless(faam_demuxer *d, faam_gapless_info *out_gapless);
+faam_status faam_demuxer_get_metadata(faam_demuxer *d, faam_metadata *out_meta);
+faam_status faam_demuxer_get_chapters(faam_demuxer *d, faam_chapter *out_chapters,
+                                      uint32_t cap, uint32_t *out_count);
+faam_status faam_demuxer_next_frame_loc(faam_demuxer *d, faam_frame_loc *out_loc);
+faam_status faam_demuxer_read_frame(faam_demuxer *d, uint8_t *out_frame,
+                                    uint32_t frame_cap, uint32_t *frame_bytes);
+
+/* Muxer */
+faam_status faam_muxer_config_init(faam_muxer_config *cfg, uint32_t caller_size);
+faam_status faam_muxer_config_add_track(faam_muxer_config *cfg,
+                                        const faam_track_config *track, uint32_t *out_track_id);
+faam_status faam_muxer_get_state_size(const faam_muxer_config *cfg, uint32_t *state_bytes);
+faam_status faam_muxer_init(void *mem_buf, uint32_t mem_bytes, const faam_muxer_config *cfg,
+                            const faam_io *io, faam_muxer **out_muxer);
+faam_status faam_muxer_open(const faam_muxer_config *cfg, const faam_io *io,
+                            faam_muxer **out_muxer);
+faam_status faam_muxer_set_creation_time(faam_muxer *m, uint32_t unix_time);
+faam_status faam_muxer_set_gapless(faam_muxer *m, const faam_gapless_info *gapless);
+faam_status faam_muxer_set_codec_data(faam_muxer *m, uint32_t track_id,
+                                      const uint8_t *data, uint32_t len);
+faam_status faam_muxer_set_language(faam_muxer *m, uint32_t track_id, const char *language);
+faam_status faam_muxer_set_audio_sample_size(faam_muxer *m, uint32_t track_id, uint16_t bits);
+faam_status faam_muxer_write_frame(faam_muxer *m, uint32_t track_id,
+                                   const uint8_t *frame_buf, uint32_t frame_bytes,
+                                   uint32_t duration_ticks, int32_t cts_offset, bool is_keyframe);
+faam_status faam_muxer_finalize(faam_muxer *m);
+faam_status faam_muxer_get_info(const faam_muxer *m, uint32_t track_id, faam_muxer_info *out_info);
+void        faam_muxer_close(faam_muxer **m);                  /* sets *m = NULL */
+
+/* Editing finished files in place */
+faam_status faam_update_tags_stream(const faam_io *io, const faam_metadata *meta);
+faam_status faam_update_chapters_stream(const faam_io *io, const faam_chapter *chapters,
+                                        uint32_t count);
+```
+
+### Demuxer lifecycle
+
+1. Call `faam_demuxer_open()` (heap) or `faam_demuxer_init()` (caller-owned
+   state, see [Allocation and ownership](#allocation-and-ownership)). Opening
+   walks the top-level boxes and keeps only `moov` in memory; the sample data
+   stays in the file and is read on demand. A stream that has no `moov`
+   opens with zero tracks rather than failing, so check
+   `faam_demuxer_get_num_tracks()`.
+2. Query what the file holds: `faam_demuxer_get_num_tracks()`, then
+   `faam_demuxer_get_track_info()` for each index (set `struct_size` to
+   `sizeof(faam_track_info)` first). Track IDs, not indexes, name tracks in
+   the other calls. `faam_demuxer_get_codec_data()` copies the decoder
+   configuration (AudioSpecificConfig, avcC or hvcC payload) into your buffer;
+   a buffer that is too small returns `FAAM_ERR_OUTPUT_TOO_SMALL` with the required length in `*out_len`.
+   `faam_demuxer_get_major_brand()`, `_get_gapless()`, `_get_metadata()` and
+   `_get_chapters()` fill the rest.
+3. Iterate frames in file order with `faam_demuxer_next_frame_loc()`, which
+   reports the track, byte offset, size, duration, `cts_offset` and keyframe
+   flag of the next frame without reading it, and
+   `faam_demuxer_read_frame()`, which reads that frame into your buffer and
+   advances. Passing a NULL `out_frame` to `read_frame` skips the frame.
+   A buffer smaller than the frame returns `FAAM_ERR_OUTPUT_TOO_SMALL`, sets
+   `*frame_bytes` to the required size and does not advance. The end is
+   reported as `FAAM_END_OF_STREAM`. Frames of all tracks interleave in the
+   order they appear in the file; filter on `loc.track_id` for one track.
+4. Call `faam_demuxer_close(&d)`. It sets the handle to NULL.
+
+`track_info.total_frames` and `total_duration` describe progressive files. For
+fragmented files `total_frames` is 0 and `total_duration` comes from the `mehd`
+box, which is 0 if the writer never finalized. A fragmented file is read one
+`moof` at a time, and a fragment whose data was cut short is ignored.
+
+`faam_demuxer_get_gapless()` reports the `iTunSMPB` values when present, and
+otherwise the delay and padding implied by the edit list.
+
+### Muxer lifecycle
+
+1. Fill a `faam_muxer_config`: `faam_muxer_config_init(&cfg, sizeof(cfg))`,
+   then optional fields (`creation_time`, `is_m4b`, `constant_rate`,
+   `gapless`, `metadata`, `chapters`/`num_chapters`, `fragment_ms`), and one
+   `faam_muxer_config_add_track()` per track, at most 8. A track ID of 0
+   assigns the next free ID; the assigned ID is returned and is what
+   `write_frame` takes. Tracks are validated at this call and again at init.
+2. Call `faam_muxer_open()` or, for caller-owned state,
+   `faam_muxer_get_state_size()` followed by `faam_muxer_init()`.
+   A progressive muxer writes `ftyp` and an `mdat` header immediately. The
+   brand is `isom` when any track is video, `M4B ` when `is_m4b` is set, and
+   `M4A ` otherwise.
+3. Call `faam_muxer_write_frame()` for each access unit, in decode order per
+   track. `duration_ticks` is the DTS delta to the next frame in the track's
+   timescale. `frame_bytes` must be non-zero. Frames of different tracks may
+   interleave freely. Progressive frame data is written to the stream as it
+   arrives; the sample tables are kept in memory until `finalize`.
+4. Call `faam_muxer_finalize()`. It patches the `mdat` size, writes `moov`
+   (including metadata, chapters and gapless information) and flushes. It
+   needs working `seek` and `tell`. Calling it again after success returns
+   `FAAM_OK`; writing after it returns `FAAM_ERR_INVALID_ARG`.
+5. Optionally call `faam_muxer_get_info()` for frame count, duration, file
+   size and bitrates of a track (set `struct_size` first). Call
+   `faam_muxer_close(&m)` on every path, including after a failed
+   `finalize`. It sets the handle to NULL and does not close the stream.
+
+Everything the muxer needs from the configuration is copied at init except the
+`metadata` and `chapters` pointers (and what they point at), which are
+borrowed until `finalize` returns.
+
+For AAC, set `timescale` and `sample_rate` to the sample rate, `channels` to
+the channel count, and `duration_ticks` to the frame length in samples (1024
+for AAC-LC). The `FAAM_CODEC_*` value must match the `track_type`.
+`faam_muxer_set_audio_sample_size()` sets the informational PCM sample size
+field of an audio track (default 16); it does not change the audio.
+`faam_muxer_set_creation_time()` sets the Unix creation time (default 0).
+
+### Allocation and ownership
+
+Each side can run with library-allocated or caller-allocated state:
+
+| Call | State |
+|---|---|
+| `faam_demuxer_open()`, `faam_muxer_open()` | Library allocates the handle with `malloc` and `close` frees it |
+| `faam_demuxer_get_state_size()` + `faam_demuxer_init()` | You provide at least that many bytes; `close` does not free them |
+| `faam_muxer_get_state_size()` + `faam_muxer_init()` | Same, sized for the given configuration |
+
+Caller-owned state covers the handle, not every allocation. A progressive
+muxer still grows its sample tables on the heap, and the demuxer keeps its
+sample index and decoded strings on the heap while open; `close` releases
+those in either case. A fragmented muxer is the exception: its sample index is
+carved from the caller's arena, `faam_muxer_get_state_size()` is exact, and
+nothing is allocated while muxing.
+
+The state memory must be suitably aligned for a structure (`malloc` and
+`max_align_t` storage are). `init` fails with `FAAM_ERR_INVALID_ARG` if the
+buffer is smaller than the reported size, and the size depends on the
+configuration, so query it after the last `add_track` and do not change
+`num_tracks` or `fragment_ms` afterwards.
+
+Pointers that the library hands back are borrowed. After `faam_demuxer_get_metadata()`
+or `_get_chapters()`, every string, the cover art and the custom-tag array
+stay valid until `faam_demuxer_close()`; copy what must outlive it. In the
+other direction, strings, cover art and tag arrays you pass in a
+`faam_metadata` or `faam_chapter` are only read, and must stay valid until
+`finalize` (muxer) or until the update call returns (`faam_update_*_stream`).
+Library strings (`faam_get_library_info()`, `faam_strerror()`) are static.
+
+### Gapless playback, metadata and chapters
+
+`faam_gapless_info` carries `encoder_delay` (leading priming samples),
+`end_padding` and `total_samples` (unpadded sample count). Set it in the
+configuration, or later with `faam_muxer_set_gapless()` when the encoder only
+reports its delay after the first frame. The muxer writes an `iTunSMPB`
+atom, and an edit list that skips the priming; the edit list is used only
+when `encoder_delay` is non-zero. Fragmented files can describe the edit only
+when `total_samples` is known up front. The library cannot know the delay; with libfaac, take it from
+`faac_encoder_info.encoder_delay`.
+
+`faam_metadata` holds the iTunes tags: title, artist, album, album artist,
+composer and their sort forms, genre, year, comment, encoder, compilation flag, track and disc numbers with
+totals, cover art and any number of custom `name`/`value` tags. A genre is
+written as two atoms, `genre_code` (the ID3v1 number plus one, as iTunes
+stores it; 0 for none) and the text `genre_str`; players read whichever they
+know. Custom tags are written under the `faac` namespace. Point
+`faam_muxer_config.metadata` at it before init; it is written by `finalize`
+(or by init when fragmented). Chapters are `faam_chapter` entries
+(`start_ms` and `title`), at most 255 per file, written as a Nero `chpl`
+atom. A title is truncated at 255 bytes. Strings must be UTF-8.
+
+### Editing finished files
+
+`faam_update_tags_stream()` replaces the whole tag list of an existing file
+with the given `faam_metadata`, so read the current tags with the demuxer
+first if they should be kept (see the `tag` example below). The file's
+`iTunSMPB` gapless atom is carried over. `faam_update_chapters_stream()`
+replaces the chapter list. Both work in place on a stream opened for reading
+and writing, growing the `moov` as needed: later bytes are shifted and, when
+`moov` precedes `mdat`, chunk offsets are corrected. The file must already contain a `udta`
+atom, which every file written by `libfaam` does; files from other muxers
+without one return `FAAM_ERR_BAD_CONTAINER`.
+
+### Codec data and language
+
+A track's decoder configuration is its `codec_data` (at most 256 bytes, copied
+at init): the AudioSpecificConfig for AAC, the avcC payload for H.264 and the
+hvcC payload for H.265. Audio tracks may be added without it when the encoder
+learns its configuration after the first frame; call
+`faam_muxer_set_codec_data()` before `finalize`. `faam_muxer_set_language()`
+sets the ISO 639-2/T code; only the first three characters count, and `NULL`,
+anything shorter or an unsupported code is stored as `und`. Both calls fail
+with `FAAM_ERR_UNSUPPORTED` on a fragmented muxer, whose `moov` is already
+written, and `FAAM_ERR_INVALID_ARG` after `finalize`.
+
+### Video tracks
+
+Video needs the `muxer-video` build option. A video `faam_track_config` takes
+`codec_id` `FAAM_CODEC_H264` or `FAAM_CODEC_H265`, `width` and `height`, a
+timescale (90000 is conventional) and `codec_data`. Each `write_frame` call is
+one access unit; `is_keyframe` marks sync samples. For B-frame video pass
+`cts_offset` (PTS minus DTS in ticks, negative allowed); with 0 no `ctts` box
+is written. Audio tracks reject a non-zero offset.
+
+Set `FAAM_TRACK_ANNEXB` in `flags` to supply Annex-B access units (00 00 01 or
+00 00 00 01 start codes). The muxer stores them as 4-byte length-prefixed NAL
+units without modifying your buffer or allocating. For H.264 the track may
+then pass `codec_data` as `NULL, 0`: the avcC is built from the first SPS and
+the first PPS after it, so the first access unit must contain them, and
+`finalize` fails with `FAAM_ERR_INVALID_ARG` otherwise. H.265 needs a
+caller-supplied hvcC. The width and height are never parsed from the stream.
+When the first frame has a non-zero `cts_offset`, an edit list shifts the
+track start so presentation starts at time 0.
+
+### Fragmented recording
+
+Fragmented files suit crash-safe capture to removable storage and need the
+`muxer-fragmented` build option. Set `fragment_ms` to a non-zero fragment
+length. `ftyp` and a `moov` with empty sample tables are written at init;
+`[moof][mdat]` fragments follow. A fragment closes at the first video keyframe
+once `fragment_ms` of video (audio-only files: of audio) has accumulated, or
+sooner when its sample index fills (about 128 samples per second of
+`fragment_ms`, at least 64) or reaches 1 GiB. The `moof` is written when the
+fragment closes, so a crash loses at most the open fragment, and `flush` runs
+after each completed fragment.
+
+In this mode:
+
+- `seek` and `tell` are required at init (`FAAM_ERR_UNSUPPORTED` otherwise).
+- Video tracks need `codec_data` at init, since the `moov` precedes any frame.
+- Metadata, chapters and gapless information come from the configuration and
+  are written at init. The `set_*` calls return `FAAM_ERR_UNSUPPORTED`.
+- The state size is exact and nothing is allocated while muxing.
+- `finalize` closes the last fragment and records the total duration in `mehd`.
+- B-frame offsets travel in the `trun` boxes. No edit list moves the first
+  frame to time 0, so such video starts at its first `cts_offset`.
+
+The demuxer reads fragmented files with the same calls, one `moof` at a time.
+
+### Thread safety
+
+The library has no global mutable state. One demuxer or muxer handle must not
+be used from two threads at once; separate handles are independent. The
+callbacks run on the calling thread.
+
+### Complete examples
+
+Each example uses `stdio_io.h` from [Stream I/O](#stream-io). They print their
+errors to stderr and return non-zero on failure.
+
+`inspect.c` opens a file with caller-owned state, prints tracks, tags and
+chapters, and counts frames per track:
+
+```c
+/* inspect.c */
+#include "stdio_io.h"
+#include <stdlib.h>
+
+int main(int argc, char **argv)
+{
+    if (argc != 2) { fprintf(stderr, "Usage: %s file.m4a\n", argv[0]); return 1; }
+    FILE *f = fopen(argv[1], "rb");
+    if (!f) { perror(argv[1]); return 1; }
+
+    faam_io io = stdio_io(f);
+    uint32_t size = 0;
+    faam_demuxer_get_state_size(&size);
+    void *mem = malloc(size);
+    faam_demuxer *d = NULL;
+    faam_status st = mem ? faam_demuxer_init(mem, size, &io, &d) : FAAM_ERR_INSUFFICIENT_MEM;
+    if (st != FAAM_OK) {
+        fprintf(stderr, "%s: %s\n", argv[1], faam_strerror(st));
+        free(mem);
+        fclose(f);
+        return 1;
+    }
+
+    uint32_t tracks = 0, frames[8] = {0};
+    faam_demuxer_get_num_tracks(d, &tracks);
+    if (tracks > 8) tracks = 8;
+    uint32_t ids[8];
+    for (uint32_t t = 0; t < tracks; t++) {
+        faam_track_info ti = { .struct_size = sizeof(ti) };
+        faam_demuxer_get_track_info(d, t, &ti);
+        ids[t] = ti.track_id;
+        printf("track %u: %s, timescale %u, %u frames\n", ti.track_id,
+               ti.track_type == FAAM_TRACK_VIDEO ? "video" : "audio", ti.timescale, ti.total_frames);
+    }
+
+    faam_metadata meta = {0};
+    if (faam_demuxer_get_metadata(d, &meta) == FAAM_OK && meta.title)
+        printf("title: %s\n", meta.title);  /* valid until faam_demuxer_close() */
+
+    faam_chapter chapters[64];
+    uint32_t n = 0;
+    faam_demuxer_get_chapters(d, chapters, 64, &n);
+    for (uint32_t i = 0; i < n && i < 64; i++)
+        printf("chapter %u: %llu ms %s\n", i + 1, (unsigned long long)chapters[i].start_ms, chapters[i].title);
+
+    faam_frame_loc loc;
+    while (faam_demuxer_next_frame_loc(d, &loc) == FAAM_OK) {
+        for (uint32_t t = 0; t < tracks; t++)
+            if (ids[t] == loc.track_id) frames[t]++;
+        uint32_t skipped;
+        if (faam_demuxer_read_frame(d, NULL, 0, &skipped) != FAAM_OK) break;  /* skip the payload */
+    }
+    for (uint32_t t = 0; t < tracks; t++) printf("track %u: %u frames read\n", ids[t], frames[t]);
+
+    faam_demuxer_close(&d);
+    free(mem);
+    fclose(f);
+    return 0;
+}
+```
+
+`mux_adts.c` writes an ADTS AAC file to an M4A with gapless information, tags
+and chapters. Set `delay` from your encoder; the loop assumes one raw data
+block of 1024 samples per ADTS frame:
+
+```c
+/* mux_adts.c */
+#include "stdio_io.h"
+#include <stdlib.h>
+#include <string.h>
+
+static const uint32_t rates[] = { 96000, 88200, 64000, 48000, 44100, 32000, 24000,
+                                  22050, 16000, 12000, 11025, 8000, 7350 };
+
+int main(int argc, char **argv)
+{
+    if (argc != 3) { fprintf(stderr, "Usage: %s in.aac out.m4a\n", argv[0]); return 1; }
+    FILE *in = fopen(argv[1], "rb");
+    if (!in) { perror(argv[1]); return 1; }
+    fseek(in, 0, SEEK_END);
+    long len = ftell(in);
+    fseek(in, 0, SEEK_SET);
+    uint8_t *adts = len > 7 ? malloc((size_t)len) : NULL;
+    if (!adts || fread(adts, 1, (size_t)len, in) != (size_t)len) {
+        fprintf(stderr, "%s: cannot read\n", argv[1]);
+        free(adts);
+        fclose(in);
+        return 1;
+    }
+    fclose(in);
+
+    unsigned aot = (adts[2] >> 6) + 1, sr = (adts[2] >> 2) & 15;
+    unsigned ch = ((adts[2] & 1) << 2) | (adts[3] >> 6);
+    if (adts[0] != 0xFF || (adts[1] & 0xF0) != 0xF0 || sr > 12 || !ch) {
+        fprintf(stderr, "%s: not ADTS\n", argv[1]);
+        free(adts);
+        return 1;
+    }
+    /* The AudioSpecificConfig is the ADTS header's profile, rate and channels, repacked. */
+    uint8_t asc[2] = { (uint8_t)((aot << 3) | (sr >> 1)), (uint8_t)(((sr & 1) << 7) | (ch << 3)) };
+
+    FILE *out = fopen(argv[2], "wb");
+    if (!out) { perror(argv[2]); free(adts); return 1; }
+    faam_io io = stdio_io(out);
+
+    faam_metadata meta = { .title = "Title", .artist = "Artist", .track_num = 1, .track_total = 10 };
+    faam_chapter chapters[] = { { 0, "Intro" }, { 30000, "Main part" } };
+
+    faam_muxer_config cfg;
+    faam_muxer_config_init(&cfg, sizeof(cfg));
+    cfg.gapless.encoder_delay = 1024;  /* the encoder's priming, from its own API */
+    cfg.metadata = &meta;
+    cfg.chapters = chapters;
+    cfg.num_chapters = 2;
+
+    faam_track_config track = {
+        .struct_size = sizeof(track),
+        .track_type = FAAM_TRACK_AUDIO,
+        .codec_id = FAAM_CODEC_AAC,
+        .timescale = rates[sr],
+        .sample_rate = rates[sr],
+        .channels = ch,
+        .language = "und",
+        .codec_data = asc,
+        .codec_data_len = 2,
+    };
+    uint32_t id = 0;
+    faam_muxer *m = NULL;
+    faam_status st = faam_muxer_config_add_track(&cfg, &track, &id);
+    if (st == FAAM_OK) st = faam_muxer_open(&cfg, &io, &m);
+    if (st != FAAM_OK) {
+        fprintf(stderr, "mux setup: %s\n", faam_strerror(st));
+        fclose(out);
+        free(adts);
+        return 1;
+    }
+
+    for (long pos = 0; st == FAAM_OK && pos + 7 <= len; ) {
+        unsigned hdr = (adts[pos + 1] & 1) ? 7 : 9;  /* no CRC: 7 bytes */
+        unsigned flen = ((adts[pos + 3] & 3) << 11) | (adts[pos + 4] << 3) | (adts[pos + 5] >> 5);
+        if (flen <= hdr || pos + flen > len) break;
+        st = faam_muxer_write_frame(m, id, adts + pos + hdr, flen - hdr, 1024, 0, true);
+        pos += flen;
+    }
+    if (st == FAAM_OK) st = faam_muxer_finalize(m);
+    if (st != FAAM_OK) fprintf(stderr, "mux: %s\n", faam_strerror(st));
+
+    faam_muxer_close(&m);
+    fclose(out);
+    free(adts);
+    return st == FAAM_OK ? 0 : 1;
+}
+```
+
+`record.c` writes a fragmented, crash-safe file from caller-owned memory. It
+needs the `muxer-fragmented` option and a synthetic AAC-LC stereo 44.1 kHz
+payload stands in for an encoder:
+
+```c
+/* record.c */
+#include "stdio_io.h"
+#include <stdlib.h>
+
+int main(int argc, char **argv)
+{
+    if (argc != 2) { fprintf(stderr, "Usage: %s out.m4a\n", argv[0]); return 1; }
+    FILE *out = fopen(argv[1], "wb");
+    if (!out) { perror(argv[1]); return 1; }
+    faam_io io = stdio_io(out);
+
+    static const uint8_t asc[2] = { 0x12, 0x10 };  /* AAC-LC, 44.1 kHz, stereo */
+    faam_muxer_config cfg;
+    faam_muxer_config_init(&cfg, sizeof(cfg));
+    cfg.fragment_ms = 2000;
+    faam_track_config track = {
+        .struct_size = sizeof(track), .track_type = FAAM_TRACK_AUDIO, .codec_id = FAAM_CODEC_AAC,
+        .timescale = 44100, .sample_rate = 44100, .channels = 2, .codec_data = asc, .codec_data_len = 2,
+    };
+    uint32_t id = 0, size = 0;
+    faam_status st = faam_muxer_config_add_track(&cfg, &track, &id);
+    if (st == FAAM_OK) st = faam_muxer_get_state_size(&cfg, &size);  /* exact; sized after add_track */
+
+    void *mem = malloc(size ? size : 1);
+    faam_muxer *m = NULL;
+    if (st == FAAM_OK && mem) st = faam_muxer_init(mem, size, &cfg, &io, &m);
+    if (st != FAAM_OK || !m) {
+        fprintf(stderr, "init: %s\n", faam_strerror(st));
+        free(mem);
+        fclose(out);
+        return 1;
+    }
+
+    uint8_t frame[128] = { 0x21 };  /* stands in for one encoded access unit */
+    for (int i = 0; i < 500 && st == FAAM_OK; i++)
+        st = faam_muxer_write_frame(m, id, frame, sizeof(frame), 1024, 0, true);
+    if (st == FAAM_OK) st = faam_muxer_finalize(m);
+    if (st != FAAM_OK) fprintf(stderr, "record: %s\n", faam_strerror(st));
+
+    faam_muxer_close(&m);
+    free(mem);  /* caller-owned state outlives close */
+    fclose(out);
+    return st == FAAM_OK ? 0 : 1;
+}
+```
+
+`tag.c` changes one tag of an existing file and keeps the others, as
+`faam tag` does. The demuxer stays open until the update returns because the
+existing strings are borrowed from it:
+
+```c
+/* tag.c */
+#include "stdio_io.h"
+
+int main(int argc, char **argv)
+{
+    if (argc != 3) { fprintf(stderr, "Usage: %s file.m4a title\n", argv[0]); return 1; }
+    FILE *f = fopen(argv[1], "r+b");
+    if (!f) { perror(argv[1]); return 1; }
+    faam_io io = stdio_io(f);
+
+    faam_demuxer *d = NULL;
+    faam_metadata meta = {0};
+    faam_status st = faam_demuxer_open(&io, &d);
+    if (st == FAAM_OK) st = faam_demuxer_get_metadata(d, &meta);
+    if (st == FAAM_OK) {
+        meta.title = argv[2];
+        st = faam_update_tags_stream(&io, &meta);
+    }
+    faam_demuxer_close(&d);
+    fclose(f);
+    if (st != FAAM_OK) fprintf(stderr, "%s: %s\n", argv[1], faam_strerror(st));
+    return st == FAAM_OK ? 0 : 1;
+}
+```
+
+## ABI compatibility
+
+Initialize `faam_muxer_config` with `faam_muxer_config_init(&cfg, sizeof cfg)`
+and set `struct_size` to `sizeof` of `faam_track_config`, `faam_track_info`,
+`faam_library_info` and `faam_muxer_info` before using them, as the examples
+do. Structure layouts follow the target platform ABI and are not a wire format.
+`faam.h` carries `FAAM_VERSION_MAJOR`, `FAAM_VERSION_MINOR`,
+`FAAM_VERSION_PATCH` and `FAAM_VERSION_STRING` for compile-time checks;
+`faam_get_library_info()` reports the version of the linked library.
+
+`libfaam` is a static library, so an application rebuilds against a new
+release rather than relying on a SONAME. The API is not frozen yet:
+`faam.h` can still change between releases.
+
+FAAM is free software, licensed under the GNU Lesser General Public License
+(LGPL), version 2.1 or later.
+
+Copyright © 2026, Nils Schimmelmann
