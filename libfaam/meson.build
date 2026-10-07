@@ -85,6 +85,15 @@ test_faam_media = executable(
 )
 test('faam_media_test', test_faam_media)
 
+test_faam_contract = executable(
+  'test_faam_contract',
+  'test_faam_contract.c',
+  include_directories: libfaam_inc,
+  link_with: libfaam_lib,
+  c_args: faam_args,
+)
+test('faam_contract_test', test_faam_contract)
+
 # Links the library sources directly so the allocator hook in test_faam_alloc.h
 # counts every allocation; the library itself is built without it.
 if get_option('muxer-fragmented')
