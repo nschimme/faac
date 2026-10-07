@@ -8,7 +8,9 @@ secs=${2:-60}
 out=${FUZZ_OUT:-$bd/fuzz}
 mkdir -p "$out/corpus"
 san=fuzzer,address,undefined
-clang -g -O1 -fsanitize=$san -fno-sanitize-recover=undefined -msse2 \
+# The SSE2 quantizer kernel is x86-only; other targets use the scalar path.
+case $(uname -m) in x86_64|i?86|amd64) sse=-msse2 ;; *) sse= ;; esac
+clang -g -O1 -fsanitize=$san -fno-sanitize-recover=undefined $sse \
     -include "$bd/config.h" -I"$root/include" -I"$root/common" -I"$root/libfaac" \
     "$root/tests/fuzz/fuzz_encode.c" "$root"/libfaac/*.c $(ls "$root"/common/*.c 2>/dev/null) -lm \
     -o "$out/fuzz_encode"
