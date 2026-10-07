@@ -43,7 +43,9 @@
  *     fewer bytes, a negative value or more than asked, is
  *     FAAM_ERR_IO_WRITE; the muxer's error is sticky and every later call
  *     returns it.
- *   - seek returns false on failure; tell returns the current offset.
+ *   - seek returns false on failure; the muxer reports that as FAAM_ERR_IO_WRITE,
+ *     sticky like a failed write (FAAM_ERR_UNSUPPORTED means no seek callback at
+ *     all). tell returns the current offset.
  */
 
 #ifndef FAAM_H
@@ -401,7 +403,9 @@ FAAMAPI const char *faam_strerror(faam_status status);
  * keeping the chunk offsets of moov-first files valid. A moov without udta, or a udta
  * without meta/ilst (tags) or chpl (chapters), gets the missing atoms created. Chapter
  * count is at most 255 and titles must be non-NULL; metadata strings follow the usual
- * borrowing rules. FAAM_ERR_BAD_CONTAINER means the file has no moov. */
+ * borrowing rules. FAAM_ERR_BAD_CONTAINER means the file has no moov; a moov or one of
+ * the boxes being edited with a 64-bit size header is FAAM_ERR_UNSUPPORTED, and the file
+ * is left as it was. */
 FAAMAPI faam_status faam_update_tags_stream(const faam_io *io, const faam_metadata *meta);
 FAAMAPI faam_status faam_update_chapters_stream(const faam_io *io, const faam_chapter *chapters, uint32_t count);
 

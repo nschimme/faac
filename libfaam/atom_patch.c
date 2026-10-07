@@ -29,14 +29,17 @@
 
 #define FAAM_ATOM_TAIL_CHUNK 65536
 
-/* 1: header read, 0: no complete header here (EOF or failed seek), -1: the read callback failed. */
-static int read_atom_hdr(const faam_io *io, uint64_t offset, char type[4], uint64_t *size) {
+/* 1: header read, 0: no complete header here (EOF or failed seek), -1: the read callback failed.
+ * *wide is set for a 64-bit size header, whose size field is 16 bytes into the atom's start
+ * rather than 8, so none of the in-place size arithmetic below applies to it. */
+static int read_atom_hdr(const faam_io *io, uint64_t offset, char type[4], uint64_t *size, bool *wide) {
     uint8_t hdr[8];
     if (!io->seek(io->user_data, offset)) return 0;
     int32_t got = faam_io_read_full(io, hdr, 8);
     if (got != 8) return got < 0 ? -1 : 0;
     memcpy(type, hdr + 4, 4);
     uint32_t sz32 = read_u32_be(hdr);
+    *wide = sz32 == 1;
     if (sz32 == 1) {
         uint8_t ext[8];
         got = faam_io_read_full(io, ext, 8);
@@ -55,10 +58,15 @@ faam_status faam_atom_scan_top(const faam_io *io, faam_atom_ref *moov, faam_atom
     for (;;) {
         char type[4];
         uint64_t size;
-        int r = read_atom_hdr(io, pos, type, &size);
+        bool wide;
+        int r = read_atom_hdr(io, pos, type, &size, &wide);
         if (r < 0) return FAAM_ERR_IO_READ;
         if (!r || size < 8) break;
-        if (memcmp(type, "moov", 4) == 0) { moov->offset = pos; moov->size = size; }
+        if (memcmp(type, "moov", 4) == 0) {
+            /* Growing moov rewrites its 32-bit size field, which a wide header does not have. */
+            if (wide) return FAAM_ERR_UNSUPPORTED;
+            moov->offset = pos; moov->size = size;
+        }
         else if (memcmp(type, "mdat", 4) == 0) { mdat->offset = pos; mdat->size = size; }
         pos += size;
     }
@@ -71,10 +79,12 @@ int faam_atom_find_child(const faam_io *io, uint64_t range_start, uint64_t range
     while (pos + 8 <= range_end) {
         char type[4];
         uint64_t size;
-        int r = read_atom_hdr(io, pos, type, &size);
+        bool wide;
+        int r = read_atom_hdr(io, pos, type, &size, &wide);
         if (r < 0) return -1;
         if (!r || size < 8 || pos + size > range_end) break;
         if (memcmp(type, name, 4) == 0) {
+            if (wide) return -2;
             out->offset = pos;
             out->size = size;
             return 1;
@@ -118,7 +128,8 @@ static bool fixup_chunk_offsets(const faam_io *io, uint64_t start, uint64_t end,
     while (pos + 8 <= end) {
         char type[4];
         uint64_t size;
-        if (read_atom_hdr(io, pos, type, &size) != 1 || size < 8 || pos + size > end) break;
+        bool wide;
+        if (read_atom_hdr(io, pos, type, &size, &wide) != 1 || size < 8 || pos + size > end) break;
 
         if (memcmp(type, "stco", 4) == 0) {
             if (!shift_chunk_offsets(io, pos, 4, delta)) return false;

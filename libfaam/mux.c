@@ -114,9 +114,9 @@ static void end_atom(faam_muxer *m, uint64_t pos) {
     }
     flush_staging(m);
     if (m->error) return;
-    if (!m->io.seek(m->io.user_data, pos)) { m->error = FAAM_ERR_UNSUPPORTED; return; }
+    if (!m->io.seek(m->io.user_data, pos)) { m->error = FAAM_ERR_IO_WRITE; return; }
     if (m->io.write(m->io.user_data, size, 4) != 4) m->error = FAAM_ERR_IO_WRITE;
-    if (!m->io.seek(m->io.user_data, curr)) m->error = FAAM_ERR_UNSUPPORTED;
+    if (!m->io.seek(m->io.user_data, curr)) m->error = FAAM_ERR_IO_WRITE;
 }
 
 #ifdef FAAM_MUXER_VIDEO
@@ -677,16 +677,16 @@ static void close_fragment(faam_muxer *m)
     for (uint32_t t = 0; t < m->num_tracks; t++) moof += traf_size(m, t);
     uint64_t mdat_pos = m->frag_moof_pos + m->frag_reserve;
     uint64_t end = mdat_pos + 8 + m->frag_bytes;
-    if (!m->io.seek(m->io.user_data, m->frag_moof_pos)) { m->error = FAAM_ERR_UNSUPPORTED; return; }
+    if (!m->io.seek(m->io.user_data, m->frag_moof_pos)) { m->error = FAAM_ERR_IO_WRITE; return; }
     write_moof(m, moof);
     put_u32(m, m->frag_reserve - moof); put_data(m, "free", 4);
     flush_staging(m);
     if (m->error) return;
-    if (!m->io.seek(m->io.user_data, mdat_pos)) { m->error = FAAM_ERR_UNSUPPORTED; return; }
+    if (!m->io.seek(m->io.user_data, mdat_pos)) { m->error = FAAM_ERR_IO_WRITE; return; }
     put_u32(m, m->frag_bytes + 8);
     flush_staging(m);
     if (m->error) return;
-    if (!m->io.seek(m->io.user_data, end)) { m->error = FAAM_ERR_UNSUPPORTED; return; }
+    if (!m->io.seek(m->io.user_data, end)) { m->error = FAAM_ERR_IO_WRITE; return; }
     if (m->io.flush && !m->io.flush(m->io.user_data)) { m->error = FAAM_ERR_IO_WRITE; return; }
     m->frag_open = false;
     m->frag_seq++;
@@ -1223,9 +1223,9 @@ faam_status faam_muxer_finalize(faam_muxer *m)
         }
         uint8_t dur[8];
         write_u64_be(dur, movie_ticks);
-        if (!m->io.seek(m->io.user_data, m->mehd_pos)) return m->error = FAAM_ERR_UNSUPPORTED;
+        if (!m->io.seek(m->io.user_data, m->mehd_pos)) return m->error = FAAM_ERR_IO_WRITE;
         if (m->io.write(m->io.user_data, dur, 8) != 8) return m->error = FAAM_ERR_IO_WRITE;
-        if (!m->io.seek(m->io.user_data, end)) return m->error = FAAM_ERR_UNSUPPORTED;
+        if (!m->io.seek(m->io.user_data, end)) return m->error = FAAM_ERR_IO_WRITE;
         if (m->io.flush && !m->io.flush(m->io.user_data)) return m->error = FAAM_ERR_IO_WRITE;
         m->file_bytes = end;
         m->finalized = true;
@@ -1239,11 +1239,11 @@ faam_status faam_muxer_finalize(faam_muxer *m)
     memcpy(header + 4, "mdat", 4);
     if (large) write_u64_be(header + 8, m->mdat_size + 16);
     if (!m->io.seek(m->io.user_data, m->mdat_pos - (large ? 16 : 8)))
-        return m->error = FAAM_ERR_UNSUPPORTED;
+        return m->error = FAAM_ERR_IO_WRITE;
     uint32_t bytes = large ? 16 : 4;
     if (m->io.write(m->io.user_data, header, bytes) != (int32_t)bytes)
         return m->error = FAAM_ERR_IO_WRITE;
-    if (!m->io.seek(m->io.user_data, pos)) return m->error = FAAM_ERR_UNSUPPORTED;
+    if (!m->io.seek(m->io.user_data, pos)) return m->error = FAAM_ERR_IO_WRITE;
 
     write_moov(m, false);
 

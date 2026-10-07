@@ -40,7 +40,8 @@ faam_status faam_update_tags_stream(const faam_io *io, const faam_metadata *meta
 
     faam_atom_ref moov, mdat;
     uint64_t file_size = 0;
-    if (faam_atom_scan_top(io, &moov, &mdat, &file_size) != FAAM_OK) return FAAM_ERR_IO_READ;
+    faam_status scan = faam_atom_scan_top(io, &moov, &mdat, &file_size);
+    if (scan != FAAM_OK) return scan;
     if (moov.size < 8) return FAAM_ERR_BAD_CONTAINER;
 
     faam_atom_ref udta = { 0, 0 }, meta_atom = { 0, 0 }, ilst = { 0, 0 };
@@ -49,6 +50,7 @@ faam_status faam_update_tags_stream(const faam_io *io, const faam_metadata *meta
         found = faam_atom_find_child(io, udta.offset + 8, udta.offset + udta.size, "meta", &meta_atom);
     if (found > 0)
         found = faam_atom_find_child(io, meta_atom.offset + 12, meta_atom.offset + meta_atom.size, "ilst", &ilst);
+    if (found == -2) return FAAM_ERR_UNSUPPORTED;
     if (found < 0) return FAAM_ERR_IO_READ;
 
     uint8_t *smpb = NULL;

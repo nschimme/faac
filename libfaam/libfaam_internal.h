@@ -269,14 +269,16 @@ typedef struct {
 /* Walks top-level boxes from file start via seek/read (no whole-file
  * buffering, no size cap) until a short read marks EOF. Fills moov and mdat
  * refs (size left 0 if absent) and *file_size with the resulting EOF offset.
- * FAAM_ERR_IO_READ when the read callback fails. */
+ * FAAM_ERR_IO_READ when the read callback fails, FAAM_ERR_UNSUPPORTED for a moov with a
+ * 64-bit size header. */
 faam_status faam_atom_scan_top(const faam_io *io, faam_atom_ref *moov, faam_atom_ref *mdat, uint64_t *file_size);
 
 /* Finds the first direct child box named `name` within byte range
  * [range_start, range_end) -- pass range_start/range_end as the container's
  * *content* bounds (i.e. already past its own box header, and past the
  * extra 4-byte version/flags for full boxes like "meta").
- * Returns 1 if found, 0 if absent, -1 when the read callback fails. */
+ * Returns 1 if found, 0 if absent, -1 when the read callback fails, -2 when the box
+ * has a 64-bit size header (it cannot be resized in place). */
 int faam_atom_find_child(const faam_io *io, uint64_t range_start, uint64_t range_end, const char name[4], faam_atom_ref *out);
 
 /* Replaces the atom at [atom_offset, atom_offset+old_size) with new_atom[0..new_size)
