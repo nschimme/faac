@@ -82,6 +82,13 @@ static bool descriptor_head(const uint8_t **p, uint32_t *n, uint8_t *tag, uint32
     return false;
 }
 
+/* MPEG-4 audio, or the MPEG-2 AAC types (Main, LC, SSR) older encoders write; the
+ * profile is left to the decoder, which reads it from the AudioSpecificConfig. */
+static bool is_aac_object_type(uint8_t oti)
+{
+    return oti == 0x40 || (oti >= 0x66 && oti <= 0x68);
+}
+
 /* Finds the AudioSpecificConfig inside an esds payload: ES_Descriptor, then
  * DecoderConfigDescriptor (MPEG-4 audio only), then DecoderSpecificInfo. */
 static bool esds_decoder_config(const uint8_t *p, uint32_t n, const uint8_t **asc, uint32_t *asc_len)
@@ -98,7 +105,7 @@ static bool esds_decoder_config(const uint8_t *p, uint32_t n, const uint8_t **as
     if (flags & 0x20) skip += 2;
     if (skip > len) return false;
     p += skip; n = len - skip;
-    if (!descriptor_head(&p, &n, &tag, &len) || tag != 0x04 || len < 13 || p[0] != 0x40) return false;
+    if (!descriptor_head(&p, &n, &tag, &len) || tag != 0x04 || len < 13 || !is_aac_object_type(p[0])) return false;
     p += 13; n = len - 13;
     if (!descriptor_head(&p, &n, &tag, &len) || tag != 0x05 || !len) return false;
     *asc = p;
