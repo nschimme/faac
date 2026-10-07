@@ -24,8 +24,8 @@
 
 ## Scope
 
-FAAM reads and writes ISO BMFF files: MP4, M4A, M4B and, in video builds,
-MP4V. Tracks carry AAC audio and, in video builds, H.264 or H.265 video. The
+FAAM reads and writes ISO BMFF files: MP4, M4A and M4B. Tracks carry AAC audio
+and, in builds with the `muxer-video` option, H.264 or H.265 video. The
 library does no encoding or decoding: the application supplies encoded access
 units (and, for AAC, the AudioSpecificConfig) to the muxer and receives them
 from the demuxer. All file access goes through caller-supplied callbacks, so
@@ -74,8 +74,8 @@ build configuration.
 
 | Feature | Meson option (default: false) | Without it |
 |---|---|---|
-| H.264/H.265 video tracks, Annex-B conversion, B-frame `cts_offset` | `muxer-video` | `faam_muxer_config_add_track()` rejects video tracks; non-zero `cts_offset` is rejected. The demuxer does not read `avc1`/`hvc1` entries, sync-sample (`stss`) or `ctts` tables. |
-| Fragmented MP4 recording and demuxing | `muxer-fragmented` | `fragment_ms > 0` is rejected by `faam_muxer_get_state_size()`; fragmented files are not demuxed |
+| H.264/H.265 video tracks, Annex-B conversion, B-frame `cts_offset` | `muxer-video` | `faam_muxer_config_add_track()` returns `FAAM_ERR_UNSUPPORTED` for video tracks and `write_frame` for a non-zero `cts_offset`. The demuxer reports `avc1`/`hvc1` entries as `FAAM_CODEC_GENERIC` and ignores the sync-sample (`stss`) and `ctts` tables. |
+| Fragmented MP4 recording and demuxing | `muxer-fragmented` | `fragment_ms > 0` returns `FAAM_ERR_UNSUPPORTED` from `faam_muxer_get_state_size()`; opening a fragmented file returns `FAAM_ERR_UNSUPPORTED` |
 
 ## API (faam.h)
 
@@ -98,19 +98,44 @@ typedef struct faam_io {
 } faam_io;
 ```
 
-`read` and `write` return the number of bytes transferred; anything short of
-the request is treated as failure (a read at end of file returns 0). `seek`
-takes an absolute offset, and a `false` return makes the muxer report
-`FAAM_ERR_IO_WRITE`. `flush` is optional and a `false` return reports an
-I/O failure. The library copies the struct, so it may be a local variable;
-`user_data` must stay valid until the handle is closed.
+The library copies the struct, so it may be a local variable; `user_data` must
+stay valid until the handle is closed. `seek` takes an absolute offset from the
+start of the stream and `tell` returns the current one.
 
-| Operation | Callbacks used |
+Reading:
+
+- `read` may return fewer bytes than asked. The library calls it again until
+  the count is met or it returns 0 or less, for frame reads and for the
+  in-place tag and chapter updates alike. 0 means end of data.
+- A negative return, or one larger than the request, is a failure and gives
+  `FAAM_ERR_IO_READ` (while opening, in `faam_demuxer_read_frame()` and in the
+  `faam_update_*_stream` calls).
+- A 0 in the middle of a structure while the demuxer opens is a truncated file,
+  not an error: the demuxer opens with whatever it parsed, possibly no tracks.
+  A `seek` that returns `false` is treated the same way.
+
+Writing:
+
+- `write` must return exactly the requested count, from one call; the muxer
+  does not retry. A short count, a negative value or a larger value is
+  `FAAM_ERR_IO_WRITE`.
+- `seek` returning `false` and `flush` returning `false` are also
+  `FAAM_ERR_IO_WRITE` in the muxer.
+- Muxer I/O errors are sticky: every later call that writes returns the same
+  status, and `faam_muxer_finalize()` reports it.
+
+`flush` is optional. The muxer calls it at the end of `finalize` and, when
+fragmented, also at the end of `init` and after every completed fragment.
+
+| Operation | Callbacks required |
 |---|---|
-| Demux | `read`, `seek` (without them the demuxer opens empty) |
-| Mux, progressive | `write`; `finalize` also needs `seek` and `tell` |
-| Mux, fragmented | `write`, `seek`, `tell`; `flush` runs after every completed fragment |
+| `faam_demuxer_init()`, `faam_demuxer_open()` | `read`, `seek` |
+| `faam_muxer_init()`, `faam_muxer_open()`, progressive and fragmented | `write`, `seek`, `tell` |
 | `faam_update_tags_stream()`, `faam_update_chapters_stream()` | `read`, `write`, `seek`, `tell` |
+
+A required callback that is NULL returns `FAAM_ERR_UNSUPPORTED`, before any byte
+is read or written. The demuxer never uses `write` or `tell`, and the muxer
+never uses `read`.
 
 The examples share this adapter for `FILE *`, saved as `stdio_io.h`:
 
@@ -142,19 +167,32 @@ status to a static string and never returns NULL.
 
 | Status | Meaning |
 |---|---|
-| `FAAM_ERR_INVALID_ARG` | NULL or inconsistent argument, a wrong call order such as writing after `finalize`, or a track configuration that fails validation |
-| `FAAM_ERR_BAD_CONTAINER` | Invalid atom structure, or an edited file without the `moov` or `udta` the edit needs |
-| `FAAM_ERR_IO_READ`, `FAAM_ERR_IO_WRITE` | A callback transferred fewer bytes than requested |
-| `FAAM_ERR_INSUFFICIENT_MEM` | Caller arena too small, or an allocation failed |
+| `FAAM_ERR_INVALID_ARG` | A NULL pointer, NULL `io` or NULL out parameter; an inconsistent argument; a wrong call order such as writing or calling a `set_*` function after `finalize`; a track configuration that fails validation (see [Muxer lifecycle](#muxer-lifecycle)); a chapter with a NULL title or more than 255 chapters |
+| `FAAM_ERR_BAD_CONTAINER` | Invalid atom structure, or a file edited in place that has no `moov` |
+| `FAAM_ERR_IO_READ` | A read callback returned a negative value or more than requested, or ended short of data that was needed |
+| `FAAM_ERR_IO_WRITE` | A write callback returned anything but the requested count, or `seek` or `flush` returned `false` in the muxer |
+| `FAAM_ERR_INSUFFICIENT_MEM` | The caller's arena is smaller than the reported state size, an allocation failed, or a `moov` over 256 MiB cannot be loaded |
 | `FAAM_ERR_NO_TRACK` | No track with the given ID |
-| `FAAM_ERR_UNSUPPORTED` | Feature compiled out, a required callback is missing, or the call is not allowed on a fragmented muxer |
-| `FAAM_ERR_OUTPUT_TOO_SMALL` | The caller's buffer is smaller than the frame |
+| `FAAM_ERR_UNSUPPORTED` | A required callback is NULL, the feature is compiled out, the call is not allowed on a fragmented muxer, or an in-place edit meets a 64-bit box header |
+| `FAAM_ERR_OUTPUT_TOO_SMALL` | The caller's buffer is smaller than the data |
 | `FAAM_END_OF_STREAM` | The demuxer has no more frames |
+
+The same rules apply to every function:
+
+- NULL pointers and invalid arguments return `FAAM_ERR_INVALID_ARG`.
+- A required callback that the `io` leaves NULL, or a compiled-out feature,
+  returns `FAAM_ERR_UNSUPPORTED`. Which callbacks each operation needs is
+  listed under [Stream I/O](#stream-io).
+- An arena smaller than the size reported by `faam_demuxer_get_state_size()`
+  or `faam_muxer_get_state_size()`, or a failed allocation, returns
+  `FAAM_ERR_INSUFFICIENT_MEM`. The arena is checked before the callbacks.
+- `init` and `open` set the output handle to NULL first, so it is safe to pass
+  to `close` after a failure.
 
 Muxer I/O and allocation failures are sticky: once one occurs, later calls
 that write return the same status, and `faam_muxer_finalize()` reports it.
 Check at least the status of `finalize`. A file whose muxer failed is not
-valid.
+valid. Argument errors (a NULL chapter title, say) are not sticky.
 
 ### Function reference
 
@@ -217,15 +255,18 @@ faam_status faam_update_chapters_stream(const faam_io *io, const faam_chapter *c
    walks the top-level boxes and keeps only `moov` in memory; the sample data
    stays in the file and is read on demand. A stream that has no `moov`
    opens with zero tracks rather than failing, so check
-   `faam_demuxer_get_num_tracks()`.
+   `faam_demuxer_get_num_tracks()`. At most 8 tracks are read; a `moov` over
+   256 MiB is refused with `FAAM_ERR_INSUFFICIENT_MEM`.
 2. Query what the file holds: `faam_demuxer_get_num_tracks()`, then
    `faam_demuxer_get_track_info()` for each index (set `struct_size` to
    `sizeof(faam_track_info)` first). Track IDs, not indexes, name tracks in
    the other calls. `faam_demuxer_get_codec_data()` copies the decoder
    configuration (AudioSpecificConfig, avcC or hvcC payload) into your buffer;
-   a buffer that is too small returns `FAAM_ERR_OUTPUT_TOO_SMALL` with the required length in `*out_len`.
-   `faam_demuxer_get_major_brand()`, `_get_gapless()`, `_get_metadata()` and
-   `_get_chapters()` fill the rest.
+   a buffer that is too small returns `FAAM_ERR_OUTPUT_TOO_SMALL` with the
+   required length in `*out_len`, and a NULL buffer with capacity 0 queries
+   the length. `faam_demuxer_get_major_brand()` returns the `ftyp` major brand
+   with its padding spaces (`"M4A "`), or an empty string without an `ftyp`.
+   `_get_gapless()`, `_get_metadata()` and `_get_chapters()` fill the rest.
 3. Iterate frames in file order with `faam_demuxer_next_frame_loc()`, which
    reports the track, byte offset, size, duration, `cts_offset` and keyframe
    flag of the next frame without reading it, and
@@ -237,13 +278,24 @@ faam_status faam_update_chapters_stream(const faam_io *io, const faam_chapter *c
    order they appear in the file; filter on `loc.track_id` for one track.
 4. Call `faam_demuxer_close(&d)`. It sets the handle to NULL.
 
-`track_info.total_frames` and `total_duration` describe progressive files. For
-fragmented files `total_frames` is 0 and `total_duration` comes from the `mehd`
-box, which is 0 if the writer never finalized. A fragmented file is read one
-`moof` at a time, and a fragment whose data was cut short is ignored.
+`track_info.total_frames` and `total_duration` (the sum of the sample
+durations, in the track timescale) describe progressive files. For fragmented
+files `total_frames` is 0 and `total_duration` comes from the `mehd` box, which
+is 0 if the writer never finalized. `max_frame_bytes` is the largest sample of
+the track in a progressive file; in a fragmented file it is the largest seen so
+far, 0 until the first fragment is loaded. A fragmented file is read one `moof`
+at a time, and a fragment whose data was cut short is ignored.
 
-`faam_demuxer_get_gapless()` reports the `iTunSMPB` values when present, and
-otherwise the delay and padding implied by the edit list.
+`track_info.language` is the `mdhd` language, three lowercase letters (`und`
+when unset).
+
+A sample entry other than AAC (or, with `muxer-video`, H.264 and H.265), such
+as ALAC, is reported as `FAAM_CODEC_GENERIC` with empty codec data. Its frames
+can still be read, with the sizes and durations from the sample tables. The
+muxer rejects `FAAM_CODEC_GENERIC`.
+
+`faam_demuxer_get_gapless()` is described under
+[Gapless playback](#gapless-playback-metadata-and-chapters).
 
 ### Muxer lifecycle
 
@@ -253,16 +305,23 @@ otherwise the delay and padding implied by the edit list.
    `faam_muxer_config_add_track()` per track, at most 8. A track ID of 0
    assigns the next free ID; the assigned ID is returned and is what
    `write_frame` takes. Tracks are validated at this call and again at init.
+   `add_track` returns `FAAM_ERR_INVALID_ARG` for a ninth track, a duplicate
+   ID, an audio track whose codec is not `FAAM_CODEC_AAC` (this includes
+   `FAAM_CODEC_GENERIC`) or that sets `flags`, a video track without `width`,
+   `height` and `codec_data`, more than 256 bytes of `codec_data`, or a codec
+   that does not match the `track_type`.
 2. Call `faam_muxer_open()` or, for caller-owned state,
    `faam_muxer_get_state_size()` followed by `faam_muxer_init()`.
    A progressive muxer writes `ftyp` and an `mdat` header immediately. The
    brand is `isom` when any track is video, `M4B ` when `is_m4b` is set, and
-   `M4A ` otherwise.
+   `M4A ` otherwise. A fragmented file always carries the `isom` brand
+   (compatible brands `isom`, `iso5`, `iso6`, `mp41`), whatever `is_m4b` says.
 3. Call `faam_muxer_write_frame()` for each access unit, in decode order per
    track. `duration_ticks` is the DTS delta to the next frame in the track's
    timescale. `frame_bytes` must be non-zero. Frames of different tracks may
    interleave freely. Progressive frame data is written to the stream as it
-   arrives; the sample tables are kept in memory until `finalize`.
+   arrives; the sample tables are kept in memory until `finalize`. A track ID
+   that does not exist returns `FAAM_ERR_NO_TRACK`.
 4. Call `faam_muxer_finalize()`. It patches the `mdat` size, writes `moov`
    (including metadata, chapters and gapless information) and flushes. It
    needs working `seek` and `tell`. Calling it again after success returns
@@ -276,12 +335,28 @@ Everything the muxer needs from the configuration is copied at init except the
 `metadata` and `chapters` pointers (and what they point at), which are
 borrowed until `finalize` returns.
 
+Closing without `finalize` abandons the file. A progressive file then has no
+`moov` and an `mdat` header with size 0, and cannot be recovered. A fragmented
+file keeps every completed fragment playable and loses only the open one; its
+`mehd` duration stays 0.
+
 For AAC, set `timescale` and `sample_rate` to the sample rate, `channels` to
 the channel count, and `duration_ticks` to the frame length in samples (1024
-for AAC-LC). The `FAAM_CODEC_*` value must match the `track_type`.
+for AAC-LC). For HE-AAC that is the AAC core rate and still 1024 ticks per
+frame; see [Gapless playback](#gapless-playback-metadata-and-chapters). The
+`FAAM_CODEC_*` value must match the `track_type`.
 `faam_muxer_set_audio_sample_size()` sets the informational PCM sample size
 field of an audio track (default 16); it does not change the audio.
-`faam_muxer_set_creation_time()` sets the Unix creation time (default 0).
+
+`creation_time` and `faam_muxer_set_creation_time()` take Unix seconds; 0 means
+unset and is stored as 0. The file stores the 1904 epoch, and the 64-bit time
+fields of `mvhd`, `tkhd` and `mdhd` are used automatically for times past 2040
+(and for durations that do not fit 32 bits).
+
+The `faam_muxer_set_*` functions and `faam_muxer_set_audio_sample_size()`
+return `FAAM_ERR_INVALID_ARG` after `finalize` and `FAAM_ERR_UNSUPPORTED` on a
+fragmented muxer, whose `moov` is already written. Those that take a track ID
+return `FAAM_ERR_NO_TRACK` for an unknown one.
 
 ### Allocation and ownership
 
@@ -301,8 +376,8 @@ carved from the caller's arena, `faam_muxer_get_state_size()` is exact, and
 nothing is allocated while muxing.
 
 The state memory must be suitably aligned for a structure (`malloc` and
-`max_align_t` storage are). `init` fails with `FAAM_ERR_INVALID_ARG` if the
-buffer is smaller than the reported size, and the size depends on the
+`max_align_t` storage are). `init` fails with `FAAM_ERR_INSUFFICIENT_MEM` if
+the buffer is smaller than the reported size, and the size depends on the
 configuration, so query it after the last `add_track` and do not change
 `num_tracks` or `fragment_ms` afterwards.
 
@@ -317,36 +392,102 @@ Library strings (`faam_get_library_info()`, `faam_strerror()`) are static.
 ### Gapless playback, metadata and chapters
 
 `faam_gapless_info` carries `encoder_delay` (leading priming samples),
-`end_padding` and `total_samples` (unpadded sample count). Set it in the
+`end_padding` and `total_samples` (the unpadded sample count). Set it in the
 configuration, or later with `faam_muxer_set_gapless()` when the encoder only
-reports its delay after the first frame. The muxer writes an `iTunSMPB`
-atom, and an edit list that skips the priming; the edit list is used only
-when `encoder_delay` is non-zero. Fragmented files can describe the edit only
-when `total_samples` is known up front. The library cannot know the delay; with libfaac, take it from
-`faac_encoder_info.encoder_delay`.
+reports its delay after the first frame. The muxer writes an `iTunSMPB` atom
+when any of the three is non-zero, and an edit list that skips the priming when
+`encoder_delay` is non-zero.
+
+Units. All three values are in samples at the audio track's timescale. For
+HE-AAC that is the AAC core rate, half the output rate, and a frame is still
+1024 ticks, so the values are not at the rate the decoder outputs. The library
+cannot know the delay; the encoder reports it.
+
+With libfaac, `faac_encoder_info.encoder_delay` is at the encoder's output rate
+(1024 for AAC-LC, 2080 for HE-AAC v1). faac's own MP4 writer
+(`frontend/encode_engine.c`) passes these values to `faam_muxer_set_gapless()`
+after the last frame:
+
+- `encoder_delay`: `encoder_delay` from the encoder info, divided by 2 and
+  rounded for HE-AAC v1, as is for AAC-LC: 1024 or 1040.
+- `end_padding`: frames written times `frame_samples`, minus the delay and the
+  number of input samples (0 if negative), converted the same way.
+- `total_samples`: the input samples per channel, converted the same way.
+
+The muxer's behavior:
+
+- Progressive files: when `total_samples` is 0 and a delay or padding is set,
+  `finalize` derives it as the first audio track's total sample duration minus
+  the delay and the padding. Only what you give is subtracted: with a delay and
+  no `end_padding`, the derived total still contains the padding, and
+  `iTunSMPB` records a padding of 0. If the programme is not longer than the
+  delay and padding, `total_samples` stays 0 and the edit list gets a segment
+  of length 0, the same empty edit faac's writer produces.
+- Fragmented files write the edit list only when `total_samples` is given up
+  front and `encoder_delay` is non-zero. The `iTunSMPB` atom is written at init
+  with the values as given.
+- With a delay of 0 and a padding or total, only `iTunSMPB` is written, no edit
+  list.
+- The same edit list is written into every audio track, with the segment
+  duration in the movie timescale (the first audio track's rate) and the media
+  time unscaled, so it is right only when the audio tracks share a rate.
+
+The demuxer reports `iTunSMPB` when present (second field the delay, third the
+padding, fourth the total). Otherwise it uses the edit list of the first audio
+track that has one: the delay is its media time, the total is the segment
+duration converted to the first audio track's timescale, and the padding is the
+`mdhd` duration beyond media time plus segment, when positive. A video track's
+edit list is ignored. `faam_demuxer_get_gapless()` returns all zeros when
+neither exists.
 
 `faam_metadata` holds the iTunes tags: title, artist, album, album artist,
-composer and their sort forms, genre, year, comment, encoder, compilation flag, track and disc numbers with
-totals, cover art and any number of custom `name`/`value` tags. A genre is
-written as two atoms, `genre_code` (the ID3v1 number plus one, as iTunes
-stores it; 0 for none) and the text `genre_str`; players read whichever they
-know. Custom tags are written under the `faac` namespace. Point
-`faam_muxer_config.metadata` at it before init; it is written by `finalize`
-(or by init when fragmented). Chapters are `faam_chapter` entries
-(`start_ms` and `title`), at most 255 per file, written as a Nero `chpl`
-atom. A title is truncated at 255 bytes. Strings must be UTF-8.
+composer and their sort forms, genre, year, comment, encoder, compilation flag,
+track and disc numbers with totals, cover art and any number of custom
+`name`/`value` tags. A genre is written as two atoms, `genre_code` (the ID3v1
+number plus one, as iTunes stores it; 0 for none) and the text `genre_str`;
+players read whichever they know. Custom tags are written under the `faac`
+namespace. Point `faam_muxer_config.metadata` at it before init; it is written
+by `finalize` (or by init when fragmented). Only iTunes-style `ilst` atoms are
+read and written.
+
+Chapters are `faam_chapter` entries (`start_ms` and a non-NULL `title`), at
+most 255 per file, written as a Nero `chpl` atom. A title is truncated at 255
+bytes. Strings must be UTF-8. The demuxer returns up to 255 chapters.
+`faam_demuxer_get_chapters()` copies at most `cap` of them and always sets
+`*out_count` to the number the file holds, even when that is larger than `cap`;
+with `cap` 0 or a NULL buffer it only reports the count.
+
+Apple players do not read `chpl` chapters. They use QuickTime chapter tracks,
+which libfaam neither writes nor reads, so chapters written by libfaam show up
+in players that support the Nero format and are not visible in Apple's.
 
 ### Editing finished files
 
-`faam_update_tags_stream()` replaces the whole tag list of an existing file
-with the given `faam_metadata`, so read the current tags with the demuxer
-first if they should be kept (see the `tag` example below). The file's
-`iTunSMPB` gapless atom is carried over. `faam_update_chapters_stream()`
+`faam_update_tags_stream()` replaces the whole tag list of an existing
+progressive file with the given `faam_metadata`, and `faam_update_chapters_stream()`
 replaces the chapter list. Both work in place on a stream opened for reading
-and writing, growing the `moov` as needed: later bytes are shifted and, when
-`moov` precedes `mdat`, chunk offsets are corrected. The file must already contain a `udta`
-atom, which every file written by `libfaam` does; files from other muxers
-without one return `FAAM_ERR_BAD_CONTAINER`.
+and writing. Their behavior:
+
+- Missing `udta`, `meta`, `ilst` or `chpl` atoms are created, so files from
+  other muxers can be edited. `FAAM_ERR_BAD_CONTAINER` means the file has no
+  `moov`.
+- A `moov` (or a box being edited) with a 64-bit size header returns
+  `FAAM_ERR_UNSUPPORTED` and the file is left as it was.
+- Growing the `moov` shifts the bytes behind it and, when `moov` precedes
+  `mdat`, fixes the `stco` and `co64` chunk offsets. Shrinking it leaves a
+  `free` atom, so the file keeps its size.
+- The edit is not crash-safe: there is no journal, and an interrupted write can
+  leave a damaged file. Work on a copy when the file matters.
+- A tag update keeps the chapters and the `iTunSMPB` atom; a chapter update
+  keeps the tags.
+- The whole `ilst` is rebuilt from the `faam_metadata`, so tags not in it are
+  gone. Read the current tags with the demuxer first and change only what
+  should change (see the `tag` example below). That keeps the modeled fields
+  only: atoms libfaam does not model, such as grouping or description, are
+  dropped, and a freeform (`----`) tag of any namespace is returned as a custom
+  tag and written back under `faac`.
+- A chapter update with a count of 0 writes an empty `chpl` atom. More than
+  255 chapters, or a NULL title, is `FAAM_ERR_INVALID_ARG`.
 
 ### Codec data and language
 
@@ -354,9 +495,13 @@ A track's decoder configuration is its `codec_data` (at most 256 bytes, copied
 at init): the AudioSpecificConfig for AAC, the avcC payload for H.264 and the
 hvcC payload for H.265. Audio tracks may be added without it when the encoder
 learns its configuration after the first frame; call
-`faam_muxer_set_codec_data()` before `finalize`. `faam_muxer_set_language()`
-sets the ISO 639-2/T code; only the first three characters count, and `NULL`,
-anything shorter or an unsupported code is stored as `und`. Both calls fail
+`faam_muxer_set_codec_data()` before `finalize`.
+
+The language of a track is set in `faam_track_config.language` or with
+`faam_muxer_set_language()`. Only the first three characters count, and any
+three letters are stored lowercase. `NULL`, a code shorter than three
+characters and a code with a non-letter in its first three are stored as
+`und`. The code is not checked against the ISO 639-2 table. Both calls fail
 with `FAAM_ERR_UNSUPPORTED` on a fragmented muxer, whose `moov` is already
 written, and `FAAM_ERR_INVALID_ARG` after `finalize`.
 
@@ -393,10 +538,15 @@ after each completed fragment.
 
 In this mode:
 
-- `seek` and `tell` are required at init (`FAAM_ERR_UNSUPPORTED` otherwise).
+- `seek` and `tell` are used for every fragment, which is patched in place
+  after its data is written.
 - Video tracks need `codec_data` at init, since the `moov` precedes any frame.
 - Metadata, chapters and gapless information come from the configuration and
-  are written at init. The `set_*` calls return `FAAM_ERR_UNSUPPORTED`.
+  are written at init. The `set_*` calls, including
+  `faam_muxer_set_audio_sample_size()`, return `FAAM_ERR_UNSUPPORTED`.
+- The brand is always `isom`, whatever `is_m4b` says.
+- Closing without `finalize` loses only the open fragment; the `mehd` duration
+  stays 0.
 - The state size is exact and nothing is allocated while muxing.
 - `finalize` closes the last fragment and records the total duration in `mehd`.
 - B-frame offsets travel in the `trun` boxes. No edit list moves the first
@@ -481,8 +631,11 @@ int main(int argc, char **argv)
 ```
 
 `mux_adts.c` writes an ADTS AAC file to an M4A with gapless information, tags
-and chapters. Set `delay` from your encoder; the loop assumes one raw data
-block of 1024 samples per ADTS frame:
+and chapters. The delay comes from your encoder (1024 for libfaac AAC-LC; for
+HE-AAC the core-rate value, 1040 from libfaac, see
+[Gapless playback](#gapless-playback-metadata-and-chapters)); the program
+leaves `end_padding` at 0 and so does not trim the end. The loop assumes one
+raw data block of 1024 samples per ADTS frame:
 
 ```c
 /* mux_adts.c */
@@ -529,7 +682,7 @@ int main(int argc, char **argv)
 
     faam_muxer_config cfg;
     faam_muxer_config_init(&cfg, sizeof(cfg));
-    cfg.gapless.encoder_delay = 1024;  /* the encoder's priming, from its own API */
+    cfg.gapless.encoder_delay = 1024;  /* the encoder's priming (libfaac AAC-LC) */
     cfg.metadata = &meta;
     cfg.chapters = chapters;
     cfg.num_chapters = 2;
@@ -664,9 +817,8 @@ do. Structure layouts follow the target platform ABI and are not a wire format.
 `FAAM_VERSION_PATCH` and `FAAM_VERSION_STRING` for compile-time checks;
 `faam_get_library_info()` reports the version of the linked library.
 
-`libfaam` is a static library, so an application rebuilds against a new
-release rather than relying on a SONAME. The API is not frozen yet:
-`faam.h` can still change between releases.
+The library ships as version 1.0.0. `libfaam` is a static library, so an
+application rebuilds against a new release rather than relying on a SONAME.
 
 FAAM is free software, licensed under the GNU Lesser General Public License
 (LGPL), version 2.1 or later.
