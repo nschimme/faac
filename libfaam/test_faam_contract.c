@@ -33,6 +33,8 @@ typedef struct {
     bool fail_read;     /* the read callback returns -1 */
     int fail_read_after;/* >0: fail once this many read calls happened */
     int reads;
+    int seeks;          /* seek calls so far */
+    int fail_seek_at;   /* >0: the seek call with this number fails */
 } memfile;
 
 static int32_t mem_read(void *user, void *out, uint32_t n) {
@@ -63,7 +65,12 @@ static int32_t mem_write(void *user, const void *data, uint32_t n) {
     return (int32_t)n;
 }
 
-static bool mem_seek(void *user, uint64_t pos) { ((memfile *)user)->pos = (size_t)pos; return true; }
+static bool mem_seek(void *user, uint64_t pos) {
+    memfile *f = (memfile *)user;
+    if (f->fail_seek_at && ++f->seeks == f->fail_seek_at) return false;
+    f->pos = (size_t)pos;
+    return true;
+}
 static uint64_t mem_tell(void *user) { return ((memfile *)user)->pos; }
 
 static faam_io mem_io(memfile *f) {
@@ -426,7 +433,7 @@ static void make_faststart(memfile *f) {
     memcpy(out, f->buf, mdat_at);
     memcpy(out + mdat_at, f->buf + moov_at, moov_len);
     memcpy(out + mdat_at + moov_len, f->buf + mdat_at, mdat_len);
-    memfile tmp = { out, f->len, f->len, 0, 0, false, 0, 0 };
+    memfile tmp = { out, f->len, f->len, 0, 0, false, 0, 0, 0, 0 };
     for (long i = find_tag(&tmp, "stco", 0); i >= 0; i = find_tag(&tmp, "stco", i + 4)) {
         uint32_t n = be32(out + i + 8);
         for (uint32_t k = 0; k < n; k++) put32(out + i + 12 + 4 * k, be32(out + i + 12 + 4 * k) + (uint32_t)moov_len);
@@ -708,6 +715,93 @@ static void test_language(void) {
     free(f.buf);
 }
 
+/* ---- seek and moov-layout failures ---- */
+
+/* A seek callback that exists but fails is a write failure whichever seek it is:
+ * UNSUPPORTED is reserved for a missing callback. Every seek the muxer makes is
+ * failed in turn, progressive and fragmented. */
+static void test_seek_failures(void) {
+    for (int frag = 0; frag < 2; frag++) {
+#ifndef FAAM_MUXER_FRAGMENTED
+        if (frag) continue;
+#endif
+        int failures = 0;
+        bool completed = false;
+        for (int n = 1; n < 200 && !completed; n++) {
+            memfile f = {0};
+            faam_muxer_config cfg;
+            CHECK(faam_muxer_config_init(&cfg, sizeof(cfg)) == FAAM_OK);
+            cfg.fragment_ms = frag ? 500 : 0;
+            faam_track_config tc = { .struct_size = sizeof(tc) };
+            tc.track_type = FAAM_TRACK_AUDIO; tc.codec_id = FAAM_CODEC_AAC; tc.track_id = 1;
+            tc.timescale = tc.sample_rate = 44100; tc.channels = 2;
+            tc.codec_data = asc_lc_44k; tc.codec_data_len = ASC_LEN;
+            CHECK(faam_muxer_config_add_track(&cfg, &tc, NULL) == FAAM_OK);
+            faam_io io = mem_io(&f);
+            faam_muxer *m = NULL;
+            CHECK(faam_muxer_open(&cfg, &io, &m) == FAAM_OK);
+            f.seeks = 0; f.fail_seek_at = n;
+            faam_status st = FAAM_OK;
+            for (uint32_t i = 0; i < 80 && st == FAAM_OK; i++) {
+                uint8_t fb[16]; uint32_t len;
+                frame_bytes(i, fb, &len);
+                st = faam_muxer_write_frame(m, 1, fb, len, 1024, 0, true);
+            }
+            if (st == FAAM_OK) st = faam_muxer_finalize(m);
+            if (st == FAAM_OK) completed = true;
+            else { CHECK(st == FAAM_ERR_IO_WRITE); failures++; }
+            if (st != FAAM_OK) CHECK(faam_muxer_finalize(m) == FAAM_ERR_IO_WRITE); /* sticky */
+            faam_muxer_close(&m);
+            free(f.buf);
+        }
+        CHECK(completed && failures > 0);
+    }
+}
+
+/* A moov with a 64-bit size header cannot have its size field grown in place:
+ * both rewriters must refuse and leave the file as it was. */
+static void test_extended_moov(void) {
+    memfile f = {0};
+    mux_opts o = { .frames = 8, .ticks = 1024 };
+    mux_file(&f, &o);
+    long m = find_tag(&f, "moov", 0);
+    CHECK(m >= 4);
+    size_t at = (size_t)m - 4;
+    uint32_t msize = be32(f.buf + at);
+    CHECK(at + msize == f.len);
+
+    memfile x = {0};
+    mem_write(&x, f.buf, at);
+    uint8_t hdr[16];
+    put32(hdr, 1); memcpy(hdr + 4, "moov", 4); put32(hdr + 8, 0); put32(hdr + 12, msize + 8);
+    mem_write(&x, hdr, 16);
+    mem_write(&x, f.buf + at + 8, msize - 8);
+    memfile ref = x;
+    ref.buf = (uint8_t *)malloc(x.len);
+    CHECK(ref.buf);
+    memcpy(ref.buf, x.buf, x.len);
+
+    faam_demuxer *d = open_mem(&x, 0);
+    uint32_t nt = 0;
+    CHECK(faam_demuxer_get_num_tracks(d, &nt) == FAAM_OK && nt == 1);
+    faam_demuxer_close(&d);
+
+    faam_io io = mem_io(&x);
+    faam_metadata meta = {0}; meta.title = "A title that makes the tag list grow";
+    faam_chapter ch[1] = { { 0, "Chapter" } };
+    x.pos = 0;
+    faam_status st = faam_update_tags_stream(&io, &meta);
+    CHECK(st == FAAM_ERR_UNSUPPORTED || st == FAAM_ERR_BAD_CONTAINER);
+    CHECK(x.len == ref.len && !memcmp(x.buf, ref.buf, x.len));
+    x.pos = 0;
+    st = faam_update_chapters_stream(&io, ch, 1);
+    CHECK(st == FAAM_ERR_UNSUPPORTED || st == FAAM_ERR_BAD_CONTAINER);
+    CHECK(x.len == ref.len && !memcmp(x.buf, ref.buf, x.len));
+    free(ref.buf);
+    free(x.buf);
+    free(f.buf);
+}
+
 int main(void) {
     test_status_contract();
     test_short_reads();
@@ -716,6 +810,8 @@ int main(void) {
     test_chapter_counts();
     test_creation_time();
     test_language();
+    test_seek_failures();
+    test_extended_moov();
     printf("libfaam contract tests passed.\n");
     return 0;
 }
