@@ -28,13 +28,15 @@ faam_status faam_update_chapters_stream(const faam_io *io, const faam_chapter *c
 
     faam_atom_ref moov, mdat;
     uint64_t file_size = 0;
-    if (faam_atom_scan_top(io, &moov, &mdat, &file_size) != FAAM_OK) return FAAM_ERR_IO_READ;
+    faam_status scan = faam_atom_scan_top(io, &moov, &mdat, &file_size);
+    if (scan != FAAM_OK) return scan;
     if (moov.size < 8) return FAAM_ERR_BAD_CONTAINER;
 
     faam_atom_ref udta = { 0, 0 }, chpl = { 0, 0 };
     int found = faam_atom_find_child(io, moov.offset + 8, moov.offset + moov.size, "udta", &udta);
     if (found > 0)
         found = faam_atom_find_child(io, udta.offset + 8, udta.offset + udta.size, "chpl", &chpl);
+    if (found == -2) return FAAM_ERR_UNSUPPORTED;
     if (found < 0) return FAAM_ERR_IO_READ;
 
     uint32_t chpl_cap = 17 + count * 265;
