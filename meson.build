@@ -57,6 +57,7 @@ endif
 subdir('docs')
 subdir('include')
 subdir('common')
+subdir('libfaam')
 if not get_option('encoder') and not get_option('decoder')
     error('Enable at least one of -Dencoder and -Ddecoder')
 endif
