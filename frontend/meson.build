@@ -51,11 +51,15 @@ if target_machine.system() == 'windows'
 endif
 
 if get_option('muxer')
+    # Large-file semantics on 32-bit POSIX for every fopen() and stat() in faam, charset.c's
+    # included: without them a file past 2 GiB cannot be opened, and cli_same_file() could not
+    # see it.
     faam = executable('faam',
-        ['faam_main.c', 'charset.c', 'help.c', git_version_h],
-        include_directories: ['..', '../include', common_inc],
+        ['faam_main.c', 'adts.c', 'annexb.c', 'faam_stdio.c', 'charset.c', 'help.c',
+         'adts.h', 'annexb.h', 'faam_stdio.h', git_version_h],
+        include_directories: ['..', '../include', '../common'],
         link_with: [libfaam_lib],
-        c_args: c_args_list,
+        c_args: (has_iconv ? ['-DHAVE_ICONV'] : []) + ['-D_FILE_OFFSET_BITS=64'],
         dependencies: [libshell32, libiconv],
         install: true
     )
