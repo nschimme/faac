@@ -1,0 +1,721 @@
+/*
+ * FAAM - Freeware Advanced Audio/Video Muxer
+ * Copyright (C) 2026 Nils Schimmelmann
+ *
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 2.1 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ */
+
+/*
+ * API contract tests: status codes, short reads, derived gapless totals, udta
+ * creation, chapter limits, creation times and the language rule.
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "faam.h"
+
+#define CHECK(c) do { if (!(c)) { \
+    fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #c); exit(1); } } while (0)
+
+typedef struct {
+    uint8_t *buf;
+    size_t len, cap, pos;
+    uint32_t max_read;  /* a trickling source: at most this many bytes per call */
+    bool fail_read;     /* the read callback returns -1 */
+    int fail_read_after;/* >0: fail once this many read calls happened */
+    int reads;
+} memfile;
+
+static int32_t mem_read(void *user, void *out, uint32_t n) {
+    memfile *f = (memfile *)user;
+    f->reads++;
+    if (f->fail_read || (f->fail_read_after && f->reads > f->fail_read_after)) return -1;
+    size_t avail = f->pos < f->len ? f->len - f->pos : 0;
+    if (n > avail) n = (uint32_t)avail;
+    if (f->max_read && n > f->max_read) n = f->max_read;
+    memcpy(out, f->buf + f->pos, n);
+    f->pos += n;
+    return (int32_t)n;
+}
+
+static int32_t mem_write(void *user, const void *data, uint32_t n) {
+    memfile *f = (memfile *)user;
+    if (f->pos + n > f->cap) {
+        size_t cap = f->cap ? f->cap : 4096;
+        while (cap < f->pos + n) cap *= 2;
+        f->buf = (uint8_t *)realloc(f->buf, cap);
+        CHECK(f->buf);
+        f->cap = cap;
+    }
+    if (f->pos > f->len) memset(f->buf + f->len, 0, f->pos - f->len);
+    memcpy(f->buf + f->pos, data, n);
+    f->pos += n;
+    if (f->pos > f->len) f->len = f->pos;
+    return (int32_t)n;
+}
+
+static bool mem_seek(void *user, uint64_t pos) { ((memfile *)user)->pos = (size_t)pos; return true; }
+static uint64_t mem_tell(void *user) { return ((memfile *)user)->pos; }
+
+static faam_io mem_io(memfile *f) {
+    faam_io io = { f, mem_read, mem_write, mem_seek, mem_tell, NULL };
+    return io;
+}
+
+static uint32_t be32(const uint8_t *b) {
+    return ((uint32_t)b[0] << 24) | ((uint32_t)b[1] << 16) | ((uint32_t)b[2] << 8) | b[3];
+}
+static uint64_t be64(const uint8_t *b) { return ((uint64_t)be32(b) << 32) | be32(b + 4); }
+static void put32(uint8_t *b, uint32_t v) { b[0] = v >> 24; b[1] = v >> 16; b[2] = v >> 8; b[3] = (uint8_t)v; }
+
+/* Offset of the first occurrence of a four-character atom name, or -1. */
+static long find_tag(const memfile *f, const char *tag, long from) {
+    for (size_t i = (size_t)from; i + 4 <= f->len; i++)
+        if (!memcmp(f->buf + i, tag, 4)) return (long)i;
+    return -1;
+}
+
+enum { ASC_LEN = 2 };
+static const uint8_t asc_lc_44k[ASC_LEN] = { 0x12, 0x10 };
+
+typedef struct {
+    uint32_t frames;
+    uint32_t ticks;           /* per frame */
+    faam_gapless_info gapless;
+    uint32_t creation_time;
+    const char *language;     /* NULL: leave the config default */
+    uint32_t num_chapters;
+    const faam_chapter *chapters;
+    bool set_gapless_late;    /* use faam_muxer_set_gapless instead of the config */
+} mux_opts;
+
+static void frame_bytes(uint32_t i, uint8_t *out, uint32_t *len) {
+    *len = 10 + i % 5;
+    for (uint32_t k = 0; k < *len; k++) out[k] = (uint8_t)(i * 7 + k);
+}
+
+static void mux_file(memfile *out, const mux_opts *o) {
+    faam_muxer_config cfg;
+    CHECK(faam_muxer_config_init(&cfg, sizeof(cfg)) == FAAM_OK);
+    cfg.creation_time = o->creation_time;
+    cfg.chapters = o->chapters;
+    cfg.num_chapters = o->num_chapters;
+    if (!o->set_gapless_late) cfg.gapless = o->gapless;
+    faam_track_config tc = { .struct_size = sizeof(tc) };
+    tc.track_type = FAAM_TRACK_AUDIO; tc.codec_id = FAAM_CODEC_AAC; tc.track_id = 1;
+    tc.timescale = tc.sample_rate = 44100; tc.channels = 2;
+    tc.codec_data = asc_lc_44k; tc.codec_data_len = ASC_LEN;
+    if (o->language) strncpy(tc.language, o->language, 4);
+    CHECK(faam_muxer_config_add_track(&cfg, &tc, NULL) == FAAM_OK);
+    faam_io io = mem_io(out);
+    faam_muxer *m = NULL;
+    CHECK(faam_muxer_open(&cfg, &io, &m) == FAAM_OK);
+    if (o->set_gapless_late) CHECK(faam_muxer_set_gapless(m, &o->gapless) == FAAM_OK);
+    for (uint32_t i = 0; i < o->frames; i++) {
+        uint8_t f[16]; uint32_t n;
+        frame_bytes(i, f, &n);
+        CHECK(faam_muxer_write_frame(m, 1, f, n, o->ticks, 0, true) == FAAM_OK);
+    }
+    CHECK(faam_muxer_finalize(m) == FAAM_OK);
+    faam_muxer_close(&m);
+}
+
+static void check_frames(memfile *f, uint32_t frames, uint32_t max_read) {
+    memfile r = *f;
+    r.pos = 0; r.max_read = max_read; r.reads = 0; r.fail_read = false; r.fail_read_after = 0;
+    faam_io io = mem_io(&r);
+    faam_demuxer *d = NULL;
+    CHECK(faam_demuxer_open(&io, &d) == FAAM_OK);
+    for (uint32_t i = 0; i < frames; i++) {
+        uint8_t exp[16], got[16]; uint32_t n, gn = 0;
+        frame_bytes(i, exp, &n);
+        CHECK(faam_demuxer_read_frame(d, got, sizeof(got), &gn) == FAAM_OK);
+        CHECK(gn == n && !memcmp(got, exp, n));
+    }
+    CHECK(faam_demuxer_read_frame(d, NULL, 0, &(uint32_t){0}) == FAAM_END_OF_STREAM);
+    faam_demuxer_close(&d);
+}
+
+static faam_demuxer *open_mem(memfile *f, uint32_t max_read) {
+    f->pos = 0; f->max_read = max_read;
+    faam_io io = mem_io(f);
+    faam_demuxer *d = NULL;
+    CHECK(faam_demuxer_open(&io, &d) == FAAM_OK);
+    return d;
+}
+
+/* ---- 1. status contract ---- */
+
+static void test_status_contract(void) {
+    memfile f = {0};
+    faam_io full = mem_io(&f);
+    faam_muxer_config cfg;
+    CHECK(faam_muxer_config_init(&cfg, sizeof(cfg)) == FAAM_OK);
+    faam_track_config tc = { .struct_size = sizeof(tc) };
+    tc.track_type = FAAM_TRACK_AUDIO; tc.codec_id = FAAM_CODEC_AAC; tc.timescale = tc.sample_rate = 44100; tc.channels = 2;
+    CHECK(faam_muxer_config_add_track(&cfg, &tc, NULL) == FAAM_OK);
+    uint32_t need;
+    CHECK(faam_muxer_get_state_size(&cfg, &need) == FAAM_OK);
+    void *mem = malloc(need);
+    faam_muxer *m = (faam_muxer *)0x1;
+
+    CHECK(faam_muxer_init(mem, need, &cfg, &full, NULL) == FAAM_ERR_INVALID_ARG);
+    CHECK(faam_muxer_init(mem, need, NULL, &full, &m) == FAAM_ERR_INVALID_ARG && !m);
+    m = (faam_muxer *)0x1;
+    CHECK(faam_muxer_init(mem, need, &cfg, NULL, &m) == FAAM_ERR_INVALID_ARG && !m);
+    m = (faam_muxer *)0x1;
+    CHECK(faam_muxer_init(NULL, need, &cfg, &full, &m) == FAAM_ERR_INVALID_ARG && !m);
+    m = (faam_muxer *)0x1;
+    CHECK(faam_muxer_init(mem, need - 1, &cfg, &full, &m) == FAAM_ERR_INSUFFICIENT_MEM && !m);
+
+    /* Missing callbacks are UNSUPPORTED, and fail before the file gets a single byte. */
+    faam_io no_write = full, no_seek = full, no_tell = full;
+    no_write.write = NULL; no_seek.seek = NULL; no_tell.tell = NULL;
+    const faam_io *bad[3] = { &no_write, &no_seek, &no_tell };
+    for (int i = 0; i < 3; i++) {
+        m = (faam_muxer *)0x1;
+        CHECK(faam_muxer_init(mem, need, &cfg, bad[i], &m) == FAAM_ERR_UNSUPPORTED && !m);
+        m = (faam_muxer *)0x1;
+        CHECK(faam_muxer_open(&cfg, bad[i], &m) == FAAM_ERR_UNSUPPORTED && !m);
+    }
+    CHECK(f.len == 0);
+    m = (faam_muxer *)0x1;
+    CHECK(faam_muxer_open(NULL, &full, &m) == FAAM_ERR_INVALID_ARG && !m);
+
+    /* read is not needed by the muxer. */
+    faam_io write_only = full; write_only.read = NULL;
+    CHECK(faam_muxer_open(&cfg, &write_only, &m) == FAAM_OK);
+    faam_muxer_close(&m);
+
+    /* A NULL chapter title is rejected up front, not dereferenced at finalize. */
+    faam_chapter nulltitle[1] = { { 0, NULL } };
+    faam_muxer_config bad_cfg = cfg;
+    bad_cfg.chapters = nulltitle; bad_cfg.num_chapters = 1;
+    CHECK(faam_muxer_get_state_size(&bad_cfg, &need) == FAAM_OK);
+    m = (faam_muxer *)0x1;
+    CHECK(faam_muxer_open(&bad_cfg, &full, &m) == FAAM_ERR_INVALID_ARG && !m);
+
+#ifndef FAAM_MUXER_FRAGMENTED
+    faam_muxer_config frag = cfg; frag.fragment_ms = 1000;
+    CHECK(faam_muxer_get_state_size(&frag, &need) == FAAM_ERR_UNSUPPORTED);
+    m = (faam_muxer *)0x1;
+    CHECK(faam_muxer_init(mem, 1 << 20, &frag, &full, &m) == FAAM_ERR_UNSUPPORTED && !m);
+    m = (faam_muxer *)0x1;
+    CHECK(faam_muxer_open(&frag, &full, &m) == FAAM_ERR_UNSUPPORTED && !m);
+#endif
+    free(mem);
+
+    /* Demuxer. */
+    uint32_t dneed;
+    CHECK(faam_demuxer_get_state_size(&dneed) == FAAM_OK);
+    void *dmem = malloc(dneed);
+    faam_demuxer *d = (faam_demuxer *)0x1;
+    CHECK(faam_demuxer_init(dmem, dneed, &full, NULL) == FAAM_ERR_INVALID_ARG);
+    CHECK(faam_demuxer_init(NULL, dneed, &full, &d) == FAAM_ERR_INVALID_ARG && !d);
+    d = (faam_demuxer *)0x1;
+    CHECK(faam_demuxer_init(dmem, dneed, NULL, &d) == FAAM_ERR_INVALID_ARG && !d);
+    d = (faam_demuxer *)0x1;
+    CHECK(faam_demuxer_init(dmem, dneed - 1, &full, &d) == FAAM_ERR_INSUFFICIENT_MEM && !d);
+    faam_io no_read = full, no_dseek = full;
+    no_read.read = NULL; no_dseek.seek = NULL;
+    d = (faam_demuxer *)0x1;
+    CHECK(faam_demuxer_init(dmem, dneed, &no_read, &d) == FAAM_ERR_UNSUPPORTED && !d);
+    d = (faam_demuxer *)0x1;
+    CHECK(faam_demuxer_init(dmem, dneed, &no_dseek, &d) == FAAM_ERR_UNSUPPORTED && !d);
+    d = (faam_demuxer *)0x1;
+    CHECK(faam_demuxer_open(&no_read, &d) == FAAM_ERR_UNSUPPORTED && !d);
+    d = (faam_demuxer *)0x1;
+    CHECK(faam_demuxer_open(NULL, &d) == FAAM_ERR_INVALID_ARG && !d);
+    /* An input with no moov still opens, with zero tracks. */
+    memfile junk = {0};
+    mem_write(&junk, "\0\0\0\x10" "free" "\0\0\0\0\0\0\0\0", 16);
+    d = open_mem(&junk, 0);
+    uint32_t nt = 9;
+    CHECK(faam_demuxer_get_num_tracks(d, &nt) == FAAM_OK && nt == 0);
+    faam_demuxer_close(&d);
+    free(junk.buf);
+    free(dmem);
+
+    /* In-place updates. */
+    faam_metadata meta = {0}; meta.title = "t";
+    faam_chapter ch[1] = { { 0, "a" } };
+    CHECK(faam_update_tags_stream(NULL, &meta) == FAAM_ERR_INVALID_ARG);
+    CHECK(faam_update_chapters_stream(NULL, ch, 1) == FAAM_ERR_INVALID_ARG);
+    CHECK(faam_update_chapters_stream(&full, ch, 256) == FAAM_ERR_INVALID_ARG);
+    CHECK(faam_update_chapters_stream(&full, nulltitle, 1) == FAAM_ERR_INVALID_ARG);
+    faam_io variants[4] = { full, full, full, full };
+    variants[0].read = NULL; variants[1].write = NULL; variants[2].seek = NULL; variants[3].tell = NULL;
+    for (int i = 0; i < 4; i++) {
+        CHECK(faam_update_tags_stream(&variants[i], &meta) == FAAM_ERR_UNSUPPORTED);
+        CHECK(faam_update_chapters_stream(&variants[i], ch, 1) == FAAM_ERR_UNSUPPORTED);
+    }
+    free(f.buf);
+}
+
+/* ---- 3. short and failing reads ---- */
+
+static void test_short_reads(void) {
+    memfile f = {0};
+    faam_chapter ch[2] = { { 0, "One" }, { 5000, "Two" } };
+    mux_opts o = { .frames = 40, .ticks = 1024, .num_chapters = 2, .chapters = ch };
+    mux_file(&f, &o);
+
+    for (uint32_t step = 1; step <= 7; step += 2) {
+        check_frames(&f, 40, step);
+        faam_demuxer *d = open_mem(&f, step);
+        uint32_t n = 0;
+        faam_chapter got[4];
+        CHECK(faam_demuxer_get_chapters(d, got, 4, &n) == FAAM_OK && n == 2);
+        CHECK(!strcmp(got[1].title, "Two") && got[1].start_ms == 5000);
+        faam_demuxer_close(&d);
+    }
+
+    /* The in-place rewriters retry short reads too. */
+    memfile u = f; u.buf = (uint8_t *)malloc(f.len); memcpy(u.buf, f.buf, f.len); u.cap = f.len;
+    u.max_read = 3; u.pos = 0;
+    faam_io io = mem_io(&u);
+    faam_metadata meta = {0}; meta.title = "Trickled title that is rather longer than any earlier one"; meta.artist = "A";
+    CHECK(faam_update_tags_stream(&io, &meta) == FAAM_OK);
+    faam_chapter more[3] = { { 0, "x" }, { 1, "y" }, { 2, "zz" } };
+    u.pos = 0;
+    CHECK(faam_update_chapters_stream(&io, more, 3) == FAAM_OK);
+    check_frames(&u, 40, 5);
+    faam_demuxer *d = open_mem(&u, 5);
+    faam_metadata got_meta; uint32_t n = 0;
+    CHECK(faam_demuxer_get_metadata(d, &got_meta) == FAAM_OK && !strcmp(got_meta.artist, "A"));
+    CHECK(faam_demuxer_get_chapters(d, NULL, 0, &n) == FAAM_OK && n == 3);
+    faam_demuxer_close(&d);
+    free(u.buf);
+
+    /* A failing read callback is an error, not an empty file. */
+    memfile bad = f; bad.pos = 0; bad.fail_read = true;
+    faam_io bio = mem_io(&bad);
+    faam_demuxer *bd = (faam_demuxer *)0x1;
+    CHECK(faam_demuxer_open(&bio, &bd) == FAAM_ERR_IO_READ && !bd);
+    memfile later = f; later.pos = 0; later.fail_read_after = 4;
+    faam_io lio = mem_io(&later);
+    CHECK(faam_demuxer_open(&lio, &bd) == FAAM_ERR_IO_READ && !bd);
+
+    /* An in-place update that cannot read the file leaves it untouched. */
+    memfile ro = f; ro.buf = (uint8_t *)malloc(f.len); memcpy(ro.buf, f.buf, f.len); ro.cap = f.len;
+    for (int after = 0; after < 6; after++) {
+        ro.pos = 0; ro.reads = 0; ro.max_read = 0; ro.fail_read = false; ro.fail_read_after = after + 1;
+        faam_io rio = mem_io(&ro);
+        faam_metadata rm = {0}; rm.title = "never written";
+        CHECK(faam_update_tags_stream(&rio, &rm) == FAAM_ERR_IO_READ);
+        ro.pos = 0; ro.reads = 0;
+        CHECK(faam_update_chapters_stream(&rio, ch, 2) == FAAM_ERR_IO_READ);
+        CHECK(ro.len == f.len && !memcmp(ro.buf, f.buf, f.len));
+    }
+    free(ro.buf);
+
+    /* ...and so is one that fails while a frame is read. */
+    memfile fr = f; fr.pos = 0;
+    faam_io frio = mem_io(&fr);
+    faam_demuxer *fd = NULL;
+    CHECK(faam_demuxer_open(&frio, &fd) == FAAM_OK);
+    fr.fail_read = true;
+    uint8_t buf[16]; uint32_t len;
+    CHECK(faam_demuxer_read_frame(fd, buf, sizeof(buf), &len) == FAAM_ERR_IO_READ);
+    faam_demuxer_close(&fd);
+    free(f.buf);
+}
+
+/* ---- 4. gapless totals ---- */
+
+static bool has_elst(const memfile *f) { return find_tag(f, "elst", 0) >= 0; }
+
+static void test_gapless(void) {
+    /* The CLI path: delay and padding, no total. */
+    memfile f = {0};
+    mux_opts o = { .frames = 118, .ticks = 1024, .gapless = { 1040, 1840, 0 } };
+    mux_file(&f, &o);
+    uint64_t expect = 118ULL * 1024 - 1040 - 1840;
+    long e = find_tag(&f, "elst", 0);
+    CHECK(e > 0);
+    CHECK(be32(f.buf + e + 8) == 1 && be32(f.buf + e + 12) == expect && be32(f.buf + e + 16) == 1040);
+    faam_demuxer *d = open_mem(&f, 0);
+    faam_gapless_info g;
+    CHECK(faam_demuxer_get_gapless(d, &g) == FAAM_OK);
+    CHECK(g.encoder_delay == 1040 && g.end_padding == 1840 && g.total_samples == expect);
+    faam_demuxer_close(&d);
+    free(f.buf);
+
+    /* The same through set_gapless. */
+    memfile late = {0};
+    mux_opts ol = o; ol.set_gapless_late = true;
+    mux_file(&late, &ol);
+    CHECK(late.len > 0 && find_tag(&late, "elst", 0) > 0);
+    e = find_tag(&late, "elst", 0);
+    CHECK(be32(late.buf + e + 12) == expect);
+    free(late.buf);
+
+    /* The edit list alone (iTunSMPB renamed away) still yields the total. */
+    memfile r = {0};
+    mux_file(&r, &o);
+    long s = find_tag(&r, "iTunSMPB", 0);
+    CHECK(s > 0);
+    memcpy(r.buf + s, "iTunXXXX", 8);
+    d = open_mem(&r, 0);
+    CHECK(faam_demuxer_get_gapless(d, &g) == FAAM_OK);
+    CHECK(g.encoder_delay == 1040 && g.total_samples == expect && g.end_padding == 1840);
+    faam_demuxer_close(&d);
+    free(r.buf);
+
+    /* An explicit total wins over the derived one. */
+    memfile ex = {0};
+    mux_opts oe = o; oe.gapless.total_samples = 100000;
+    mux_file(&ex, &oe);
+    e = find_tag(&ex, "elst", 0);
+    CHECK(e > 0 && be32(ex.buf + e + 12) == 100000);
+    free(ex.buf);
+
+    /* Delay and padding bigger than the media: an empty programme, written as the empty
+     * edit master's writer produces for it. */
+    memfile tiny = {0};
+    mux_opts ot = { .frames = 1, .ticks = 1024, .gapless = { 1000, 1000, 0 } };
+    mux_file(&tiny, &ot);
+    e = find_tag(&tiny, "elst", 0);
+    CHECK(e > 0 && be32(tiny.buf + e + 12) == 0);
+    d = open_mem(&tiny, 0);
+    CHECK(faam_demuxer_get_gapless(d, &g) == FAAM_OK && g.encoder_delay == 1000 && g.total_samples == 0);
+    faam_demuxer_close(&d);
+    free(tiny.buf);
+
+    /* No frames at all behaves the same. */
+    memfile none = {0};
+    mux_opts on = { .frames = 0, .ticks = 1024, .gapless = { 1024, 0, 0 } };
+    mux_file(&none, &on);
+    e = find_tag(&none, "elst", 0);
+    CHECK(e > 0 && be32(none.buf + e + 12) == 0);
+    free(none.buf);
+
+    /* Padding only: no edit list (it needs a delay) but iTunSMPB carries the total. */
+    memfile po = {0};
+    mux_opts op = { .frames = 10, .ticks = 1024, .gapless = { 0, 500, 0 } };
+    mux_file(&po, &op);
+    CHECK(!has_elst(&po));
+    d = open_mem(&po, 0);
+    CHECK(faam_demuxer_get_gapless(d, &g) == FAAM_OK && g.end_padding == 500 && g.total_samples == 10 * 1024 - 500);
+    faam_demuxer_close(&d);
+    free(po.buf);
+}
+
+/* ---- 5. udta creation ---- */
+
+/* Rebuild [ftyp][wide][mdat][moov] as [ftyp][wide][moov][mdat], shifting stco. */
+static void make_faststart(memfile *f) {
+    size_t pos = 0, moov_at = 0, moov_len = 0, mdat_at = 0, mdat_len = 0;
+    while (pos + 8 <= f->len) {
+        uint32_t sz = be32(f->buf + pos);
+        if (!memcmp(f->buf + pos + 4, "moov", 4)) { moov_at = pos; moov_len = sz; }
+        if (!memcmp(f->buf + pos + 4, "mdat", 4)) { mdat_at = pos; mdat_len = sz; }
+        pos += sz;
+    }
+    CHECK(moov_at > mdat_at && moov_at + moov_len == f->len);
+    uint8_t *out = (uint8_t *)malloc(f->len);
+    memcpy(out, f->buf, mdat_at);
+    memcpy(out + mdat_at, f->buf + moov_at, moov_len);
+    memcpy(out + mdat_at + moov_len, f->buf + mdat_at, mdat_len);
+    memfile tmp = { out, f->len, f->len, 0, 0, false, 0, 0 };
+    for (long i = find_tag(&tmp, "stco", 0); i >= 0; i = find_tag(&tmp, "stco", i + 4)) {
+        uint32_t n = be32(out + i + 8);
+        for (uint32_t k = 0; k < n; k++) put32(out + i + 12 + 4 * k, be32(out + i + 12 + 4 * k) + (uint32_t)moov_len);
+    }
+    free(f->buf);
+    f->buf = out;
+    f->cap = f->len;
+}
+
+/* Inside moov the top-level atom `from` is renamed to `to`: same size, so the file
+ * stays valid while the original content is hidden. */
+static void rename_tag(memfile *f, const char *from, const char *to) {
+    long i = find_tag(f, from, 0);
+    CHECK(i > 0);
+    memcpy(f->buf + i, to, 4);
+}
+
+typedef enum { ABSENT_UDTA, ABSENT_META, ABSENT_ILST, ABSENT_CHPL } absent_kind;
+
+static void collect(memfile *f, uint32_t *n_chapters, char titles[4][16], faam_metadata *meta_out, char *title_copy) {
+    /* meta_out->title/artist point into the demuxer: the copies below outlive it. */
+    faam_demuxer *d = open_mem(f, 0);
+    faam_chapter ch[4];
+    uint32_t n = 0;
+    CHECK(faam_demuxer_get_chapters(d, ch, 4, &n) == FAAM_OK);
+    *n_chapters = n;
+    for (uint32_t i = 0; i < n && i < 4; i++) { strncpy(titles[i], ch[i].title, 15); titles[i][15] = 0; }
+    CHECK(faam_demuxer_get_metadata(d, meta_out) == FAAM_OK);
+    title_copy[0] = 0;
+    if (meta_out->title) strncpy(title_copy, meta_out->title, 63);
+    static char artist_store[64];
+    artist_store[0] = 0;
+    if (meta_out->artist) strncpy(artist_store, meta_out->artist, 63);
+    meta_out->artist = artist_store;
+    faam_demuxer_close(&d);
+}
+
+static void run_udta_case(bool moov_first, bool tags_first, absent_kind kind) {
+    memfile f = {0};
+    faam_chapter seed[1] = { { 0, "seed" } };
+    faam_metadata seed_meta = {0}; seed_meta.title = "seed";
+    (void)seed_meta;
+    mux_opts o = { .frames = 30, .ticks = 1024, .gapless = { 1024, 100, 0 }, .num_chapters = 1, .chapters = seed };
+    mux_file(&f, &o);
+    switch (kind) {
+    case ABSENT_UDTA: rename_tag(&f, "udta", "free"); break;
+    case ABSENT_META: rename_tag(&f, "meta", "free"); break;
+    case ABSENT_ILST: rename_tag(&f, "ilst", "free"); break;
+    case ABSENT_CHPL: rename_tag(&f, "chpl", "free"); break;
+    }
+    if (moov_first) make_faststart(&f);
+    check_frames(&f, 30, 0);
+
+    size_t mdat_len = 0, mdat_at = 0;
+    for (size_t pos = 0; pos + 8 <= f.len; pos += be32(f.buf + pos))
+        if (!memcmp(f.buf + pos + 4, "mdat", 4)) { mdat_at = pos; mdat_len = be32(f.buf + pos); }
+    uint8_t *mdat_copy = (uint8_t *)malloc(mdat_len);
+    memcpy(mdat_copy, f.buf + mdat_at, mdat_len);
+
+    faam_io io = mem_io(&f);
+    faam_metadata meta = {0};
+    meta.title = "Created title"; meta.artist = "Created artist"; meta.track_num = 3; meta.track_total = 9;
+    faam_chapter chs[3] = { { 0, "Intro" }, { 61000, "Middle" }, { 120500, "End" } };
+    for (int step = 0; step < 2; step++) {
+        bool tags = (step == 0) == tags_first;
+        f.pos = 0;
+        if (tags) CHECK(faam_update_tags_stream(&io, &meta) == FAAM_OK);
+        else CHECK(faam_update_chapters_stream(&io, chs, 3) == FAAM_OK);
+        check_frames(&f, 30, 0);
+    }
+    /* Whatever moved, the media bytes did not change. */
+    size_t new_mdat_at = 0;
+    for (size_t pos = 0; pos + 8 <= f.len; pos += be32(f.buf + pos))
+        if (!memcmp(f.buf + pos + 4, "mdat", 4)) new_mdat_at = pos;
+    CHECK(!memcmp(f.buf + new_mdat_at, mdat_copy, mdat_len));
+    free(mdat_copy);
+
+    uint32_t n; char titles[4][16]; faam_metadata got; char title[64];
+    collect(&f, &n, titles, &got, title);
+    CHECK(n == 3 && !strcmp(titles[0], "Intro") && !strcmp(titles[2], "End"));
+    CHECK(!strcmp(title, "Created title") && !strcmp(got.artist, "Created artist"));
+    CHECK(got.track_num == 3 && got.track_total == 9);
+    /* A second pass on a now complete file replaces in place. */
+    faam_chapter one[1] = { { 7, "Only" } };
+    f.pos = 0; CHECK(faam_update_chapters_stream(&io, one, 1) == FAAM_OK);
+    meta.title = "Second"; f.pos = 0; CHECK(faam_update_tags_stream(&io, &meta) == FAAM_OK);
+    collect(&f, &n, titles, &got, title);
+    CHECK(n == 1 && !strcmp(titles[0], "Only") && !strcmp(title, "Second"));
+    check_frames(&f, 30, 0);
+    /* Gapless survives the rewrites. */
+    faam_demuxer *d = open_mem(&f, 0);
+    faam_gapless_info g;
+    CHECK(faam_demuxer_get_gapless(d, &g) == FAAM_OK && g.encoder_delay == 1024 && g.end_padding == 100);
+    faam_demuxer_close(&d);
+    free(f.buf);
+}
+
+static void test_udta_creation(void) {
+    for (int moov_first = 0; moov_first < 2; moov_first++)
+        for (int tags_first = 0; tags_first < 2; tags_first++)
+            for (int kind = ABSENT_UDTA; kind <= ABSENT_CHPL; kind++)
+                run_udta_case(moov_first, tags_first, (absent_kind)kind);
+}
+
+/* ---- 6. chapter limits ---- */
+
+static void test_chapter_counts(void) {
+    enum { N = 255 };
+    static faam_chapter chs[N];
+    static char names[N][12];
+    for (int i = 0; i < N; i++) { snprintf(names[i], sizeof(names[i]), "Ch %d", i); chs[i].title = names[i]; chs[i].start_ms = (uint64_t)i * 1000; }
+    memfile f = {0};
+    mux_opts o = { .frames = 5, .ticks = 1024, .num_chapters = N, .chapters = chs };
+    mux_file(&f, &o);
+    faam_demuxer *d = open_mem(&f, 0);
+    uint32_t n = 0;
+    faam_chapter got[10];
+    CHECK(faam_demuxer_get_chapters(d, NULL, 0, &n) == FAAM_OK && n == N);
+    n = 0;
+    CHECK(faam_demuxer_get_chapters(d, got, 0, &n) == FAAM_OK && n == N);
+    n = 0;
+    CHECK(faam_demuxer_get_chapters(d, got, 10, &n) == FAAM_OK && n == N);
+    CHECK(!strcmp(got[9].title, "Ch 9") && got[9].start_ms == 9000);
+    static faam_chapter all[N];
+    n = 0;
+    CHECK(faam_demuxer_get_chapters(d, all, N, &n) == FAAM_OK && n == N);
+    CHECK(!strcmp(all[N - 1].title, "Ch 254") && all[N - 1].start_ms == 254000);
+    faam_demuxer_close(&d);
+
+    /* Same through the in-place rewriter, shrinking and growing. */
+    memfile u = {0};
+    mux_opts o0 = { .frames = 5, .ticks = 1024 };
+    mux_file(&u, &o0);
+    faam_io io = mem_io(&u);
+    u.pos = 0; CHECK(faam_update_chapters_stream(&io, chs, N) == FAAM_OK);
+    d = open_mem(&u, 0);
+    CHECK(faam_demuxer_get_chapters(d, NULL, 0, &n) == FAAM_OK && n == N);
+    faam_demuxer_close(&d);
+    u.pos = 0; CHECK(faam_update_chapters_stream(&io, chs, 2) == FAAM_OK);
+    d = open_mem(&u, 0);
+    CHECK(faam_demuxer_get_chapters(d, NULL, 0, &n) == FAAM_OK && n == 2);
+    faam_demuxer_close(&d);
+    u.pos = 0; CHECK(faam_update_chapters_stream(&io, chs, 0) == FAAM_OK);
+    d = open_mem(&u, 0);
+    CHECK(faam_demuxer_get_chapters(d, NULL, 0, &n) == FAAM_OK && n == 0);
+    faam_demuxer_close(&d);
+    free(u.buf);
+    free(f.buf);
+}
+
+/* ---- 7. creation time ---- */
+
+static void test_creation_time(void) {
+    /* Fits 32 bits after the epoch shift: version-0 boxes with the plain value. */
+    memfile a = {0};
+    mux_opts oa = { .frames = 3, .ticks = 1024, .creation_time = 1700000000u };
+    mux_file(&a, &oa);
+    long mv = find_tag(&a, "mvhd", 0);
+    CHECK(mv > 0 && a.buf[mv + 4] == 0 && be32(a.buf + mv + 8) == 1700000000u + 2082844800u);
+    free(a.buf);
+
+    /* 2040 and later would wrap: version-1 boxes carry the full value. */
+    static const uint32_t big[] = { 2212122496u, 4294967295u };
+    for (unsigned i = 0; i < 2; i++) {
+        memfile b = {0};
+        mux_opts ob = { .frames = 3, .ticks = 1024, .creation_time = big[i] };
+        mux_file(&b, &ob);
+        uint64_t want = (uint64_t)big[i] + 2082844800u;
+        CHECK(want > 0xFFFFFFFFULL);
+        mv = find_tag(&b, "mvhd", 0);
+        CHECK(mv > 0 && b.buf[mv + 4] == 1 && be64(b.buf + mv + 8) == want && be64(b.buf + mv + 16) == want);
+        long tk = find_tag(&b, "tkhd", 0);
+        CHECK(tk > 0 && b.buf[tk + 4] == 1 && be64(b.buf + tk + 8) == want);
+        long md = find_tag(&b, "mdhd", 0);
+        CHECK(md > 0 && b.buf[md + 4] == 1 && be64(b.buf + md + 8) == want);
+        faam_demuxer *d = open_mem(&b, 0);
+        faam_track_info ti = { .struct_size = sizeof(ti) };
+        CHECK(faam_demuxer_get_track_info(d, 0, &ti) == FAAM_OK && ti.timescale == 44100 && ti.total_frames == 3);
+        faam_demuxer_close(&d);
+        check_frames(&b, 3, 0);
+        free(b.buf);
+    }
+
+    /* Unset stays zero. */
+    memfile z = {0};
+    mux_opts oz = { .frames = 3, .ticks = 1024 };
+    mux_file(&z, &oz);
+    mv = find_tag(&z, "mvhd", 0);
+    CHECK(z.buf[mv + 4] == 0 && be32(z.buf + mv + 8) == 0);
+    free(z.buf);
+
+    /* The setters are closed once the moov is written. */
+    memfile f = {0};
+    faam_io io = mem_io(&f);
+    faam_muxer_config cfg;
+    CHECK(faam_muxer_config_init(&cfg, sizeof(cfg)) == FAAM_OK);
+    faam_muxer *m = NULL;
+    CHECK(faam_muxer_open(&cfg, &io, &m) == FAAM_OK);
+    CHECK(faam_muxer_set_creation_time(m, 5) == FAAM_OK);
+    faam_gapless_info g = { 1, 2, 3 };
+    CHECK(faam_muxer_set_gapless(m, &g) == FAAM_OK);
+    CHECK(faam_muxer_set_creation_time(m, 5) == FAAM_OK);
+    uint8_t one = 1;
+    CHECK(faam_muxer_write_frame(m, 1, &one, 1, 1024, 0, true) == FAAM_OK);
+    CHECK(faam_muxer_finalize(m) == FAAM_OK);
+    CHECK(faam_muxer_set_creation_time(m, 7) == FAAM_ERR_INVALID_ARG);
+    CHECK(faam_muxer_set_gapless(m, &g) == FAAM_ERR_INVALID_ARG);
+    CHECK(faam_muxer_set_codec_data(m, 1, asc_lc_44k, ASC_LEN) == FAAM_ERR_INVALID_ARG);
+    CHECK(faam_muxer_set_language(m, 1, "eng") == FAAM_ERR_INVALID_ARG);
+    faam_muxer_close(&m);
+    free(f.buf);
+}
+
+/* ---- language rule ---- */
+
+static void check_language(const char *in, const char *packed_as) {
+    memfile f = {0};
+    mux_opts o = { .frames = 2, .ticks = 1024, .language = in };
+    mux_file(&f, &o);
+    faam_demuxer *d = open_mem(&f, 0);
+    faam_track_info ti = { .struct_size = sizeof(ti) };
+    CHECK(faam_demuxer_get_track_info(d, 0, &ti) == FAAM_OK);
+    CHECK(!strcmp(ti.language, packed_as));
+    faam_demuxer_close(&d);
+    free(f.buf);
+}
+
+static void test_language(void) {
+    check_language("eng", "eng");
+    check_language("ENG", "eng");
+    check_language("DeU", "deu");
+    check_language("engl", "eng");     /* only three characters count */
+    check_language("zzz", "zzz");      /* any three letters, registered or not */
+    check_language("en", "und");
+    check_language("e1g", "und");
+    check_language("e g", "und");
+    check_language("", "und");
+    check_language(NULL, "und");
+
+    /* The late setter follows the same rule. */
+    const char *late[][2] = { { "FRA", "fra" }, { "fr", "und" }, { "f4a", "und" }, { NULL, "und" }, { "spanish", "spa" } };
+    for (unsigned i = 0; i < sizeof(late) / sizeof(late[0]); i++) {
+        memfile f = {0};
+        faam_io io = mem_io(&f);
+        faam_muxer_config cfg;
+        CHECK(faam_muxer_config_init(&cfg, sizeof(cfg)) == FAAM_OK);
+        faam_track_config tc = { .struct_size = sizeof(tc) };
+        tc.track_type = FAAM_TRACK_AUDIO; tc.codec_id = FAAM_CODEC_AAC; tc.track_id = 1;
+        tc.timescale = tc.sample_rate = 44100; tc.channels = 2;
+        CHECK(faam_muxer_config_add_track(&cfg, &tc, NULL) == FAAM_OK);
+        faam_muxer *m = NULL;
+        CHECK(faam_muxer_open(&cfg, &io, &m) == FAAM_OK);
+        CHECK(faam_muxer_set_language(m, 1, late[i][0]) == FAAM_OK);
+        CHECK(faam_muxer_set_codec_data(m, 1, asc_lc_44k, ASC_LEN) == FAAM_OK);
+        uint8_t one = 1;
+        CHECK(faam_muxer_write_frame(m, 1, &one, 1, 1024, 0, true) == FAAM_OK);
+        CHECK(faam_muxer_finalize(m) == FAAM_OK);
+        faam_muxer_close(&m);
+        faam_demuxer *d = open_mem(&f, 0);
+        faam_track_info ti = { .struct_size = sizeof(ti) };
+        CHECK(faam_demuxer_get_track_info(d, 0, &ti) == FAAM_OK && !strcmp(ti.language, late[i][1]));
+        faam_demuxer_close(&d);
+        free(f.buf);
+    }
+
+    /* An unterminated four-character field in the config is read no further than three. */
+    memfile f = {0};
+    faam_muxer_config cfg;
+    CHECK(faam_muxer_config_init(&cfg, sizeof(cfg)) == FAAM_OK);
+    faam_track_config tc = { .struct_size = sizeof(tc) };
+    tc.track_type = FAAM_TRACK_AUDIO; tc.codec_id = FAAM_CODEC_AAC; tc.track_id = 1;
+    tc.timescale = tc.sample_rate = 44100; tc.channels = 2;
+    memcpy(tc.language, "abcd", 4);
+    CHECK(faam_muxer_config_add_track(&cfg, &tc, NULL) == FAAM_OK);
+    faam_io io = mem_io(&f);
+    faam_muxer *m = NULL;
+    CHECK(faam_muxer_open(&cfg, &io, &m) == FAAM_OK);
+    faam_muxer_close(&m);
+    free(f.buf);
+}
+
+int main(void) {
+    test_status_contract();
+    test_short_reads();
+    test_gapless();
+    test_udta_creation();
+    test_chapter_counts();
+    test_creation_time();
+    test_language();
+    printf("libfaam contract tests passed.\n");
+    return 0;
+}

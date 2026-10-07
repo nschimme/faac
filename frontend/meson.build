@@ -85,4 +85,8 @@ if get_option('muxer')
         dependencies: [libshell32, libiconv],
         install: true
     )
+    if get_option('encoder') and get_option('decoder') and not meson.is_cross_build()
+        test('faam_cli_test', find_program('python3'),
+            args: [files('../tests/faam_cli_test.py'), faac, faam, faad], timeout: 300)
+    endif
 endif
