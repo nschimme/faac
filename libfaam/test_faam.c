@@ -221,6 +221,11 @@ static void test_virtual_mux(void) {
         faam_io io = { &v, NULL, virtual_write, virtual_seek, virtual_tell, NULL };
         if (mode == 6) io.seek = NULL;
         faam_muxer *m;
+        if (mode == 6) {
+            /* A progressive muxer needs seek up front, not at finalize. */
+            st = faam_muxer_init(mem, state_size, &cfg, &io, &m); assert(st == FAAM_ERR_UNSUPPORTED && !m);
+            continue;
+        }
         st = faam_muxer_init(mem, state_size, &cfg, &io, &m); assert(st == FAAM_OK);
         st = faam_muxer_write_frame(m, 999, &payload, 1, 1, 0, true); assert(st == FAAM_ERR_NO_TRACK);
         if (mode == 0) {
@@ -265,7 +270,7 @@ static void test_virtual_mux(void) {
             bool edit = false, movie = false, track = false;
             for (uint32_t i = 4; i + 100 <= v.moov_size; i++) {
                 if (!memcmp(v.moov + i, "elst", 4)) {
-                    assert(test_u32(v.moov + i + 12) == 0);
+                    assert(test_u32(v.moov + i + 12) == 44100 - 10); /* derived: ticks minus delay */
                     assert(test_u32(v.moov + i + 16) == 10); edit = true;
                 }
                 if (!memcmp(v.moov + i, "mvhd", 4)) {
