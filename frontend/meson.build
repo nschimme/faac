@@ -19,7 +19,7 @@ c_args_list = has_iconv ? ['-DHAVE_ICONV'] : []
 libshell32 = cc.find_library('shell32', required: target_machine.system() == 'windows')
 
 if get_option('encoder')
-    frontend_link_libs = [libfaac]
+    frontend_link_libs = [libfaac, libfaam_lib]
     libfrontend = static_library('frontend',
         ['input.c', 'mp4write.c', 'charset.c', 'output.c', 'encode_engine.c', 'progress.c', 'help.c',
          'input.h', 'mp4write.h', 'charset.h', 'progress.h', 'output.h', 'encode_engine.h', 'help.h', '../common/endian.h', git_version_h],
@@ -32,7 +32,7 @@ if get_option('encoder')
     faac = executable('faac',
         ['main.c'],
         include_directories: ['..', '../include'],
-        link_with: [libfaac, libfrontend],
+        link_with: [libfaac, libfrontend, libfaam_lib],
         dependencies: [libshell32],
         install: true
     )
@@ -45,7 +45,7 @@ if get_option('encoder')
         faacgui = executable('faacgui',
             ['maingui.c', 'resource.h'] + resource_src,
             include_directories: ['..', '../include'],
-            link_with: [libfaac, libfrontend],
+            link_with: [libfaac, libfrontend, libfaam_lib],
             dependencies: [libcomctl32],
             win_subsystem: 'windows',
             install: true
