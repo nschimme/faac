@@ -296,6 +296,16 @@ FAAMAPI faam_status faam_muxer_init(void *mem_buf, uint32_t mem_bytes,
 FAAMAPI faam_status faam_muxer_set_creation_time(faam_muxer *m, uint32_t unix_time);
 FAAMAPI faam_status faam_muxer_set_gapless(faam_muxer *m, const faam_gapless_info *gapless);
 
+/* Late track configuration for progressive files whose writer learns the decoder config
+ * (an encoder's AudioSpecificConfig) or the language only after the first frame. Both
+ * return FAAM_ERR_UNSUPPORTED on a fragmented muxer, whose moov is already on disk, and
+ * FAAM_ERR_INVALID_ARG after finalize. codec_data is at most 256 bytes and is copied;
+ * language is ISO 639-2/T, only its first three characters count, and NULL or anything
+ * shorter or not alphabetic is stored as und. */
+FAAMAPI faam_status faam_muxer_set_codec_data(faam_muxer *m, uint32_t track_id,
+                                              const uint8_t *data, uint32_t len);
+FAAMAPI faam_status faam_muxer_set_language(faam_muxer *m, uint32_t track_id, const char *language);
+
 /* duration_ticks is the DTS delta to the next frame in track timescale units.
  * cts_offset is PTS - DTS (negative allowed) for B-frame video; pass 0 for audio and
  * I/P-only video, which then writes no ctts box. Non-zero offsets need the muxer-video

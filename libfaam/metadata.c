@@ -75,10 +75,12 @@ static void emit_ilst(tag_writer *w, uint32_t size, const faam_metadata *m,
     text(w, "\251wrt", m->composer); text(w, "soco", m->composer_sort);
     text(w, "\251nam", m->title); text(w, "\251alb", m->album);
     text(w, "aART", m->album_artist); text(w, "soaa", m->album_artist_sort);
-    text(w, "soal", m->album_sort); text(w, "\251day", m->year); text(w, "\251cmt", m->comment);
+    text(w, "soal", m->album_sort); text(w, "\251gen", m->genre_str);
+    text(w, "\251day", m->year); text(w, "\251cmt", m->comment);
+    /* The code and the name are separate atoms; players read whichever they know. */
     if (m->genre_code) {
         uint8_t genre[2]; write_u16_be(genre, m->genre_code); data_tag(w, "gnre", 0, genre, 2);
-    } else text(w, "\251gen", m->genre_str);
+    }
     text(w, "sonm", m->title_sort);
     if (m->compilation) { uint8_t flag = 1; data_tag(w, "cpil", 0x15, &flag, 1); }
     if (m->track_num) index_tag(w, "trkn", m->track_num, m->track_total);
