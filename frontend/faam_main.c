@@ -39,26 +39,13 @@
 #endif
 
 #include "faam.h"
+#include "adts.h"
+#include "annexb.h"
+#include "faam_stdio.h"
 #include "charset.h"
 #include "help.h"
 #include "endian.h"
 #include "asc_codec.h"
-
-static int32_t file_read_cb(void *user_data, void *buf, uint32_t bytes) {
-    return (int32_t)fread(buf, 1, bytes, (FILE *)user_data);
-}
-
-static int32_t file_write_cb(void *user_data, const void *buf, uint32_t bytes) {
-    return (int32_t)fwrite(buf, 1, bytes, (FILE *)user_data);
-}
-
-static bool file_seek_cb(void *user_data, uint64_t offset) {
-    return fseek((FILE *)user_data, (long)offset, SEEK_SET) == 0;
-}
-
-static uint64_t file_tell_cb(void *user_data) {
-    return (uint64_t)ftell((FILE *)user_data);
-}
 
 #define HAS(s) ((s) && (s)[0])
 
@@ -89,6 +76,8 @@ static const help_t help_commands[] = {
 static const help_t help_mux[] = {
     {"-i, --input <file>",
      "Elementary stream to mux: ADTS AAC, or Annex-B H.264 or H.265 (video needs a build with -Dmuxer-video). "
+     "Video is muxed one picture per sample in stream order, and B-frames are not supported: no composition "
+     "time offsets are written, so reordered pictures would play out of order. "
      "Repeat for more tracks (max 8)", NULL},
     {"-o, --output <file>",
      "Output MP4 file (required)", NULL},
@@ -106,13 +95,13 @@ static const help_t help_mux[] = {
     {"--fps <n[/d]>",
      "Video frame rate, a whole number or a fraction such as 30000/1001 (default: 30)", NULL},
     {"--encoder-delay <samples>",
-     "Leading priming samples, for gapless playback of audio", NULL},
+     "Leading priming samples, for gapless playback of audio (needs an audio track)", NULL},
     {"--padding-delay <samples>",
      "Trailing padding samples, for gapless playback of audio; the total length is derived from the "
      "frames muxed", NULL},
     {"--sbr-signaling <mode>",
      "How the AAC track announces SBR/PS, which ADTS cannot say: none (default, decoder detects), "
-     "compatible, explicit, ps or ps-explicit", NULL},
+     "compatible, explicit, ps or ps-explicit (HE-AAC v2, which needs a mono core)", NULL},
     {"--language <code3>",
      "Set ISO 639-2/T 3-letter language code of audio tracks (e.g. eng, ger); default und. "
      "--lang is the same", NULL},
@@ -173,7 +162,8 @@ static const help_t help_chapter[] = {
     {"export <file>",
      "Write the chapters of an MP4 to the -o file; a file without chapters is an error", NULL},
     {"--chapters <file>",
-     "Chapter list to import: one \"HH:MM:SS.mmm<TAB>Title\" line per chapter (max 255)", NULL},
+     "Chapter list to import: one \"HH:MM:SS.mmm<TAB>Title\" line per chapter (max 255); the fraction "
+     "is 1 to 3 digits, .5 being 500 ms", NULL},
     {"-o, --output <file>",
      "Chapter list to write, in the same format", NULL},
     {"--overwrite",
@@ -507,14 +497,14 @@ static int cmd_info(int argc, char **argv)
         return 1;
     }
 
-    faam_io io = { f, file_read_cb, file_write_cb, file_seek_cb, file_tell_cb, NULL };
+    faam_io io = faam_stdio_io(f);
 
     uint32_t demux_size = 0;
     faam_demuxer_get_state_size(&demux_size);
     void *mem = malloc(demux_size);
 
     faam_demuxer *d = NULL;
-    faam_status st = faam_demuxer_init(mem, demux_size, &io, &d);
+    faam_status st = mem ? faam_demuxer_init(mem, demux_size, &io, &d) : FAAM_ERR_INSUFFICIENT_MEM;
     if (st != FAAM_OK) {
         fprintf(stderr, "Error parsing %s: %s\n", filepath, faam_strerror(st));
         free(mem);
@@ -525,10 +515,13 @@ static int cmd_info(int argc, char **argv)
     uint32_t num_tracks = 0;
     faam_demuxer_get_num_tracks(d, &num_tracks);
 
-    faam_gapless_info gapless;
+    faam_gapless_info gapless = {0};
     faam_demuxer_get_gapless(d, &gapless);
 
-    printf("Container: ISO BMFF MP4 / M4A / MP4V\n");
+    char brand[5] = {0};
+    if (faam_demuxer_get_major_brand(d, brand) != FAAM_OK) brand[0] = '\0';
+    for (int i = 3; i >= 0 && brand[i] == ' '; i--) brand[i] = '\0'; /* "M4A " */
+    printf("Container: ISO BMFF (major brand %s)\n", brand[0] ? brand : "unknown");
     printf("Tracks Count: %u\n", num_tracks);
 
     for (uint32_t t = 0; t < num_tracks; t++) {
@@ -552,8 +545,11 @@ static int cmd_info(int argc, char **argv)
                 if (faam_demuxer_get_codec_data(d, ti.track_id, cdata, sizeof(cdata), &cdata_len) == FAAM_OK && cdata_len >= 2) {
                     AscInfo asc;
                     asc_codec_parse(cdata, cdata_len, &asc);
-                    printf("  AAC Object Type: %d (%s)\n", asc.object_type,
-                           asc.object_type == 2 ? "AAC-LC" : asc.object_type == 5 ? "HE-AAC v1" : "HE-AAC v2");
+                    /* The object type is the core's; SBR and PS are what make it HE-AAC. */
+                    const char *label = asc.ps_present ? "HE-AAC v2" : asc.sbr_present ? "HE-AAC v1" :
+                                        asc.object_type == 2 ? "AAC-LC" : NULL;
+                    if (label) printf("  AAC Object Type: %d (%s)\n", asc.object_type, label);
+                    else printf("  AAC Object Type: %d\n", asc.object_type);
                     printf("  SBR Present: %s\n", asc.sbr_present ? "Yes" : "No");
                     printf("  PS Present: %s\n", asc.ps_present ? "Yes" : "No");
                 }
@@ -627,18 +623,19 @@ static inline uint32_t read_u32(const uint8_t *b) {
     return htobe32(val);
 }
 
-static void dump_atoms(const uint8_t *buf, long offset, long end, int indent)
+/* Lists the boxes in [offset, end) of buf, which holds the file from file offset base on. */
+static void dump_atoms(const uint8_t *buf, uint64_t base, size_t offset, size_t end, int indent)
 {
-    long cur = offset;
+    size_t cur = offset;
     while (cur + 8 <= end) {
         uint32_t size = read_u32(buf + cur);
         char type[5] = {0};
         memcpy(type, buf + cur + 4, 4);
 
-        if (size < 8 || cur + size > end) break;
+        if (size < 8 || size > end - cur) break;
 
         for (int i = 0; i < indent; i++) printf("  ");
-        printf("[%s] size=%u offset=%ld\n", type, size, cur);
+        printf("[%s] size=%u offset=%llu\n", type, size, (unsigned long long)(base + cur));
 
         if (memcmp(type, "moov", 4) == 0 || memcmp(type, "trak", 4) == 0 ||
             memcmp(type, "mdia", 4) == 0 || memcmp(type, "minf", 4) == 0 ||
@@ -646,15 +643,17 @@ static void dump_atoms(const uint8_t *buf, long offset, long end, int indent)
             memcmp(type, "meta", 4) == 0 || memcmp(type, "ilst", 4) == 0 ||
             memcmp(type, "stsd", 4) == 0 || memcmp(type, "avc1", 4) == 0 ||
             memcmp(type, "hvc1", 4) == 0 || memcmp(type, "mp4a", 4) == 0) {
-            long sub_off = cur + 8;
+            size_t sub_off = cur + 8;
             if (memcmp(type, "meta", 4) == 0) sub_off += 4;
             if (memcmp(type, "stsd", 4) == 0) sub_off += 8;
-            dump_atoms(buf, sub_off, cur + size, indent + 1);
+            dump_atoms(buf, base, sub_off, cur + size, indent + 1);
         }
 
         cur += size;
     }
 }
+
+#define FAAM_DUMP_MOOV_MAX (256u << 20) /* the same cap the demuxer puts on moov */
 
 static int cmd_dump(int argc, char **argv)
 {
@@ -684,34 +683,60 @@ static int cmd_dump(int argc, char **argv)
         return 1;
     }
 
-    fseek(f, 0, SEEK_END);
-    long len = ftell(f);
-    fseek(f, 0, SEEK_SET);
-
+    uint64_t len = 0;
+    if (!faam_stdio_size(f, &len)) {
+        fclose(f);
+        fprintf(stderr, "Error: cannot find the size of %s\n", filepath);
+        return 1;
+    }
     if (len < 32) {
         fclose(f);
         fprintf(stderr, "Error: File too short\n");
         return 1;
     }
 
-    uint8_t *buf = (uint8_t *)malloc(len);
-    if (!buf) {
-        fclose(f);
-        return 1;
-    }
+    printf("Dumping MP4 Atom Tree for: %s\n", filepath);
 
-    if (fread(buf, 1, len, f) != (size_t)len) {
-        free(buf);
-        fclose(f);
-        return 1;
+    /* Only the top-level headers are read from the file, so a multi-gigabyte mdat costs nothing;
+       a moov is loaded to list what is inside it. */
+    int ret = 0;
+    uint64_t pos = 0;
+    while (pos + 8 <= len) {
+        uint8_t hdr[16];
+        if (!faam_stdio_seek(f, pos) || fread(hdr, 1, 8, f) != 8) break;
+        uint64_t size = read_u32(hdr);
+        uint32_t header = 8;
+        if (size == 1) {
+            if (fread(hdr + 8, 1, 8, f) != 8) break;
+            size = ((uint64_t)read_u32(hdr + 8) << 32) | read_u32(hdr + 12);
+            header = 16;
+        }
+        if (size < header || size > len - pos) break;
+
+        char type[5] = {0};
+        memcpy(type, hdr + 4, 4);
+        printf("[%s] size=%llu offset=%llu\n", type, (unsigned long long)size, (unsigned long long)pos);
+
+        if (memcmp(type, "moov", 4) == 0 && header == 8) {
+            if (size > FAAM_DUMP_MOOV_MAX) {
+                fprintf(stderr, "Error: the moov box of %s is too large to list\n", filepath);
+                ret = 1;
+                break;
+            }
+            uint8_t *buf = (uint8_t *)malloc((size_t)size);
+            if (!buf || !faam_stdio_seek(f, pos) || fread(buf, 1, (size_t)size, f) != (size_t)size) {
+                free(buf);
+                fprintf(stderr, "Error reading the moov box of %s\n", filepath);
+                ret = 1;
+                break;
+            }
+            dump_atoms(buf, pos, 8, (size_t)size, 1);
+            free(buf);
+        }
+        pos += size;
     }
     fclose(f);
-
-    printf("Dumping MP4 Atom Tree for: %s\n", filepath);
-    dump_atoms(buf, 0, len, 0);
-
-    free(buf);
-    return 0;
+    return ret;
 }
 
 /* No --codec:N given for a given -i: infer from file extension, falling
@@ -729,180 +754,31 @@ static const char *mux_infer_codec_from_ext(const char *path)
     return "aac";
 }
 
-/* Reads an entire file into a freshly malloc'd buffer, leaving the file
- * position at EOF. Returns NULL (and *out_len = 0) on an empty file, seek
- * failure, or short read. */
-static uint8_t *read_whole_file(FILE *f, long *out_len)
+/* Reads an entire file into a freshly malloc'd buffer. Returns NULL (*out_len = 0) on an
+ * empty file, a file too large for memory, a seek failure or a short read; *why says which. */
+static uint8_t *read_whole_file(FILE *f, size_t *out_len, const char **why)
 {
+    uint64_t size = 0;
     *out_len = 0;
-    if (fseek(f, 0, SEEK_END) != 0) return NULL;
-    long len = ftell(f);
-    if (fseek(f, 0, SEEK_SET) != 0 || len <= 0) return NULL;
+    *why = NULL;
+    if (!faam_stdio_size(f, &size)) { *why = "cannot read it"; return NULL; }
+    if (size == 0) { *why = "it is empty"; return NULL; }
+    if (size > SIZE_MAX / 2) { *why = "it is too large to read into memory"; return NULL; }
 
-    uint8_t *buf = (uint8_t *)malloc((size_t)len);
-    if (!buf) return NULL;
-    if (fread(buf, 1, (size_t)len, f) != (size_t)len) {
+    uint8_t *buf = (uint8_t *)malloc((size_t)size);
+    if (!buf) { *why = "it is too large to read into memory"; return NULL; }
+    if (fread(buf, 1, (size_t)size, f) != (size_t)size) {
         free(buf);
+        *why = "cannot read it";
         return NULL;
     }
-    *out_len = len;
+    *out_len = (size_t)size;
     return buf;
 }
 
-/* Scans forward from *pos for the next Annex-B start code (00 00 01 or
- * 00 00 00 01), returning the enclosed NAL unit's payload bounds (start
- * code excluded, next start code or EOF excluded) in nal_start and nal_len.
- * *pos is advanced to the start of the next start code (or EOF), so
- * repeated calls walk the whole stream. Codec-agnostic: callers interpret
- * the NAL type themselves (data[*nal_start] & 0x1F for H.264, or the
- * 2-byte HEVC header). Returns false once no NAL remains. */
-static bool next_annexb_nal(const uint8_t *data, long len, long *pos,
-                             long *nal_start, uint32_t *nal_len)
-{
-    long p = *pos;
-    while (p + 4 < len) {
-        if (data[p] == 0 && data[p + 1] == 0 &&
-            (data[p + 2] == 1 || (data[p + 2] == 0 && data[p + 3] == 1))) {
-            uint32_t sc_len = (data[p + 2] == 1) ? 3 : 4;
-            long start = p + sc_len;
-            long next = start;
-            while (next + 3 < len) {
-                if (data[next] == 0 && data[next + 1] == 0 &&
-                    (data[next + 2] == 1 || (data[next + 2] == 0 && data[next + 3] == 1)))
-                    break;
-                next++;
-            }
-            if (next + 3 >= len) next = len;
-            *nal_start = start;
-            *nal_len = (uint32_t)(next - start);
-            *pos = next;
-            return true;
-        }
-        p++;
-    }
-    *pos = len;
-    return false;
-}
-
-/* Copies a NAL's payload while removing every emulation-prevention byte
- * (0x03 immediately following two 0x00 bytes -- the standard Annex-B
- * de-escaping rule). Used ONLY to correctly interpret bit-packed header
- * fields inside the RBSP (e.g. HEVC SPS profile_tier_level below); raw,
- * un-stripped NAL bytes are what must be stored in codec_data boxes. */
-static uint32_t rbsp_strip_epb(const uint8_t *nal, uint32_t nal_len,
-                                uint8_t *out, uint32_t out_cap)
-{
-    uint32_t o = 0;
-    int zero_run = 0;
-    for (uint32_t i = 0; i < nal_len && o < out_cap; i++) {
-        if (zero_run >= 2 && nal[i] == 3) {
-            zero_run = 0;
-            continue; /* drop emulation-prevention byte */
-        }
-        out[o++] = nal[i];
-        zero_run = (nal[i] == 0) ? zero_run + 1 : 0;
-    }
-    return o;
-}
-
-/* Builds an HEVCDecoderConfigurationRecord (ISO/IEC 14496-15 hvcC) payload
- * from raw Annex-B VPS/SPS/PPS NALUs (EPBs intact -- hvcC stores original
- * NAL bytes, same as the existing avcC builder does for H.264).
- *
- * Common-case implementation, not a full HEVC bitstream parser: only the
- * SPS's general profile_tier_level() block is read (ISO/IEC 23008-2
- * SS7.3.2.2 seq_parameter_set_rbsp / SS7.3.3 profile_tier_level -- the
- * general PTL block is always the first 12 bytes of profile_tier_level(),
- * at a fixed RBSP offset right after the 1-byte
- * sps_video_parameter_set_id/sps_max_sub_layers_minus1/
- * sps_temporal_id_nesting_flag header, regardless of sub-layer count, so
- * no per-sub-layer profile/level presence-flag parsing is needed for the
- * fields hvcC actually wants). chroma_format_idc, bit depths,
- * min_spatial_segmentation_idc and parallelismType are NOT parsed from the
- * SPS and are set to spec-conservative defaults (4:2:0, 8-bit, 0, unknown)
- * instead -- these are advisory fields most decoders tolerate being
- * generic. Returns the number of bytes written, or 0 if VPS/SPS/PPS are
- * missing or the SPS is too short to contain a PTL block.
- */
-static uint32_t build_hvcc(const uint8_t *vps, uint32_t vps_len,
-                            const uint8_t *sps, uint32_t sps_len,
-                            const uint8_t *pps, uint32_t pps_len,
-                            uint8_t *out, uint32_t out_cap)
-{
-    if (!vps || !pps || !sps || sps_len < 15) return 0;
-
-    uint8_t rbsp[256];
-    uint32_t strip_in = sps_len > sizeof(rbsp) ? (uint32_t)sizeof(rbsp) : sps_len;
-    uint32_t rbsp_len = rbsp_strip_epb(sps, strip_in, rbsp, sizeof(rbsp));
-    if (rbsp_len < 15) return 0; /* 2 (NAL header) + 1 + 12 (general PTL) */
-
-    uint8_t general_profile_space = (rbsp[3] >> 6) & 0x03;
-    uint8_t general_tier_flag = (rbsp[3] >> 5) & 0x01;
-    uint8_t general_profile_idc = rbsp[3] & 0x1F;
-    const uint8_t *compat_flags = rbsp + 4;     /* 4 bytes */
-    const uint8_t *constraint_flags = rbsp + 8; /* 6 bytes */
-    uint8_t general_level_idc = rbsp[14];
-
-    uint8_t sps_max_sub_layers_minus1 = (rbsp[2] >> 1) & 0x07;
-    uint8_t temporal_id_nesting = rbsp[2] & 0x01;
-    uint8_t num_temporal_layers = sps_max_sub_layers_minus1 + 1;
-    if (num_temporal_layers > 7) num_temporal_layers = 7; /* field is 3 bits */
-
-    uint32_t needed = 23 + (5 + vps_len) + (5 + sps_len) + (5 + pps_len);
-    if (needed > out_cap) return 0;
-
-    uint32_t o = 0;
-    out[o++] = 1; /* configurationVersion */
-    out[o++] = (uint8_t)((general_profile_space << 6) | (general_tier_flag << 5) | general_profile_idc);
-    memcpy(out + o, compat_flags, 4); o += 4;
-    memcpy(out + o, constraint_flags, 6); o += 6;
-    out[o++] = general_level_idc;
-    out[o++] = 0xF0; /* reserved '1111' + min_spatial_segmentation_idc[11:8] = 0 */
-    out[o++] = 0x00; /* min_spatial_segmentation_idc[7:0] */
-    out[o++] = 0xFC; /* reserved '111111' + parallelismType = 0 (unknown) */
-    out[o++] = 0xFD; /* reserved '111111' + chroma_format_idc = 1 (4:2:0) */
-    out[o++] = 0xF8; /* reserved '11111' + bit_depth_luma_minus8 = 0 */
-    out[o++] = 0xF8; /* reserved '11111' + bit_depth_chroma_minus8 = 0 */
-    out[o++] = 0x00; out[o++] = 0x00; /* avgFrameRate = 0 (unspecified) */
-    out[o++] = (uint8_t)((num_temporal_layers << 3) | (temporal_id_nesting << 2) | 0x03); /* constantFrameRate=0, numTemporalLayers, temporalIdNested, lengthSizeMinusOne=3 */
-    out[o++] = 3; /* numOfArrays: VPS, SPS, PPS */
-
-    struct { uint8_t type; const uint8_t *data; uint32_t len; } arrays[3] = {
-        { 32, vps, vps_len }, { 33, sps, sps_len }, { 34, pps, pps_len }
-    };
-    for (int a = 0; a < 3; a++) {
-        out[o++] = (uint8_t)(0x80 | arrays[a].type); /* array_completeness=1, reserved=0, NAL_unit_type */
-        uint16_t num_nalus_be = htobe16(1);
-        memcpy(out + o, &num_nalus_be, 2); o += 2;
-        uint16_t nal_len_be = htobe16((uint16_t)arrays[a].len);
-        memcpy(out + o, &nal_len_be, 2); o += 2;
-        memcpy(out + o, arrays[a].data, arrays[a].len); o += arrays[a].len;
-    }
-    return o;
-}
-
-/* ADTS header fields that decide whether bytes are a frame at all: the 12-bit
- * sync with layer 0, and a sample-rate index that names a rate. */
-static bool adts_header_ok(const uint8_t *h)
-{
-    return h[0] == 0xFF && (h[1] & 0xF6) == 0xF0 && ((h[2] >> 2) & 0x0F) <= 12;
-}
-
-static uint32_t adts_frame_length(const uint8_t *h)
-{
-    return ((uint32_t)(h[3] & 0x03) << 11) | ((uint32_t)h[4] << 3) | ((uint32_t)(h[5] & 0xE0) >> 5);
-}
-
-static uint32_t adts_header_length(const uint8_t *h)
-{
-    return (h[1] & 0x01) ? 7 : 9; /* protection_absent == 0 adds a CRC */
-}
-
 typedef struct {
-    uint8_t aot;
-    uint8_t sr_idx;
-    uint8_t channel_cfg;
-    long start; /* offset of the first frame, past any ID3v2 tag */
+    adts_params params;
+    uint64_t start; /* offset of the first frame, past any ID3v2 tag */
 } adts_info;
 
 /* Validates the first ADTS header of f and leaves the position unspecified.
@@ -910,36 +786,38 @@ typedef struct {
 static const char *adts_probe(FILE *f, adts_info *out)
 {
     uint8_t h[10];
-    long start = 0;
+    uint64_t start = 0;
     size_t got;
 
-    if (fseek(f, 0, SEEK_SET) != 0) return "cannot seek";
+    if (!faam_stdio_seek(f, 0)) return "cannot seek";
     got = fread(h, 1, sizeof(h), f);
     if (got == 0) return "empty input";
     if (got == sizeof(h) && !memcmp(h, "ID3", 3)) {
         /* An ID3v2 tag some players prepend to ADTS files: synchsafe size, optional footer. */
-        start = 10 + (((long)(h[6] & 0x7F) << 21) | ((long)(h[7] & 0x7F) << 14) |
-                      ((long)(h[8] & 0x7F) << 7) | (h[9] & 0x7F)) + ((h[5] & 0x10) ? 10 : 0);
-        if (fseek(f, start, SEEK_SET) != 0) return "not an ADTS stream";
+        start = 10 + (((uint64_t)(h[6] & 0x7F) << 21) | ((uint64_t)(h[7] & 0x7F) << 14) |
+                      ((uint64_t)(h[8] & 0x7F) << 7) | (h[9] & 0x7F)) + ((h[5] & 0x10) ? 10 : 0);
+        if (!faam_stdio_seek(f, start)) return "not an ADTS stream";
         got = fread(h, 1, 7, f);
     }
     if (got < 7 || !adts_header_ok(h)) return "not an ADTS stream (no valid frame header at the start)";
 
-    uint8_t channel_cfg = (uint8_t)(((h[2] & 0x01) << 2) | ((h[3] & 0xC0) >> 6));
-    if (channel_cfg == 0) return "unsupported ADTS stream (channel configuration is in the stream, not the header)";
-    uint32_t len = adts_frame_length(h);
-    if (len < adts_header_length(h)) return "not an ADTS stream (first frame length is impossible)";
-
-    out->aot = (uint8_t)(((h[2] & 0xC0) >> 6) + 1);
-    out->sr_idx = (uint8_t)((h[2] & 0x3C) >> 2);
-    out->channel_cfg = channel_cfg;
+    adts_parse_header(h, &out->params);
+    if (out->params.channel_cfg == 0) return "unsupported ADTS stream (channel configuration is in the stream, not the header)";
+    if (out->params.raw_blocks != 0)
+        return "unsupported ADTS stream (more than one raw data block per frame; each frame is muxed as one 1024-sample unit)";
+    if (adts_frame_length(h) < adts_header_length(h)) return "not an ADTS stream (first frame length is impossible)";
     out->start = start;
     return NULL;
 }
 
 /* Muxes every ADTS frame of f from its current position. Bytes that are not a frame
- * header are skipped, so a damaged stream loses the damage and keeps the rest. */
-static faam_status mux_adts_frames(faam_muxer *m, uint32_t track_id, FILE *f, uint32_t *frames)
+ * header are skipped, so a damaged stream loses the damage and keeps the rest. A header that
+ * disagrees with the stream's first one in profile, rate or channels is as likely to be payload
+ * that looks like a sync word as a frame of something else, and is skipped the same way. A
+ * matching header that announces more than one raw data block is a frame this tool cannot mux
+ * as one sample, so it ends the run: *multi_block is set. */
+static faam_status mux_adts_frames(faam_muxer *m, uint32_t track_id, FILE *f, const adts_params *first,
+                                   uint32_t *frames, bool *multi_block)
 {
     uint8_t buf[65536];
     size_t buf_len = 0;
@@ -951,10 +829,17 @@ static faam_status mux_adts_frames(faam_muxer *m, uint32_t track_id, FILE *f, ui
         size_t off = 0;
         while (off + 7 <= buf_len) {
             const uint8_t *h = buf + off;
+            adts_params p;
             if (!adts_header_ok(h)) { off++; continue; }
+            adts_parse_header(h, &p);
+            if (p.profile != first->profile || p.sr_idx != first->sr_idx || p.channel_cfg != first->channel_cfg) {
+                off++;
+                continue;
+            }
             uint32_t len = adts_frame_length(h);
             uint32_t hlen = adts_header_length(h);
             if (len < hlen) { off++; continue; }
+            if (p.raw_blocks != 0) { *multi_block = true; return FAAM_OK; }
             if (off + len > buf_len) break;
             faam_status st = faam_muxer_write_frame(m, track_id, h + hlen, len - hlen, 1024, 0, true);
             if (st != FAAM_OK) return st;
@@ -983,6 +868,24 @@ static faam_status mux_video_frame(faam_muxer *m, uint32_t track_id, const uint8
     return st;
 }
 
+/* annexb_split() hands over one access unit at a time; the status of the write is kept for the
+ * caller, which the split itself only learns as "stopped". */
+typedef struct {
+    faam_muxer *m;
+    uint32_t track_id;
+    uint32_t *frames;
+    uint32_t fps_num;
+    uint32_t fps_den;
+    faam_status st;
+} video_sink;
+
+static bool video_sample(void *user, const uint8_t *sample, uint32_t len, bool key)
+{
+    video_sink *v = (video_sink *)user;
+    v->st = mux_video_frame(v->m, v->track_id, sample, len, key, v->frames, v->fps_num, v->fps_den);
+    return v->st == FAAM_OK;
+}
+
 static int cmd_mux(int argc, char **argv)
 {
     const char *output_file = NULL;
@@ -990,6 +893,7 @@ static int cmd_mux(int argc, char **argv)
     bool overwrite = false;
     uint32_t delay = 0;
     uint32_t padding = 0;
+    bool gapless_given = false;
     uint32_t width = 0;
     uint32_t height = 0;
     uint32_t fps_num = 30;
@@ -1015,7 +919,6 @@ static int cmd_mux(int argc, char **argv)
     bool out_created = false;
     void *mem = NULL;
     faam_muxer *m = NULL;
-    uint8_t *sample_mem = NULL;
     faam_muxer_config cfg;
     faam_track_config tc[FAAM_MUX_MAX_TRACKS];
     faam_io io;
@@ -1033,17 +936,15 @@ static int cmd_mux(int argc, char **argv)
      * that one call, each needs its own buffer alive simultaneously. */
     uint8_t asc_buf[FAAM_MUX_MAX_TRACKS][16];
     uint32_t asc_len[FAAM_MUX_MAX_TRACKS] = {0};
-    uint8_t avcc_buf[FAAM_MUX_MAX_TRACKS][128];
-    uint32_t avcc_len[FAAM_MUX_MAX_TRACKS] = {0};
-    uint8_t hvcc_buf[FAAM_MUX_MAX_TRACKS][512];
-    uint32_t hvcc_len[FAAM_MUX_MAX_TRACKS] = {0};
+    uint8_t vcfg_buf[FAAM_MUX_MAX_TRACKS][ANNEXB_CONFIG_MAX];
+    uint32_t vcfg_len[FAAM_MUX_MAX_TRACKS] = {0};
 
     /* Video tracks: file is read into memory once here (during codec_data
      * harvesting) and the same buffer is reused by the AU-packetizer pass
      * below, instead of reading the file from disk a second time. Freed
      * as each track's packetizer pass finishes (or on early error exit). */
     uint8_t *vbuf_store[FAAM_MUX_MAX_TRACKS] = {0};
-    long vbuf_len_store[FAAM_MUX_MAX_TRACKS] = {0};
+    size_t vbuf_len_store[FAAM_MUX_MAX_TRACKS] = {0};
 
     memset(&tags, 0, sizeof(tags));
 
@@ -1125,11 +1026,11 @@ static int cmd_mux(int argc, char **argv)
             break;
         case OPT_ENCODER_DELAY:
             if (!parse_uint(optarg, UINT32_MAX, &v)) fail = bad_value(errbuf, sizeof(errbuf), "--encoder-delay", optarg, "a sample count");
-            else delay = (uint32_t)v;
+            else { delay = (uint32_t)v; gapless_given = true; }
             break;
         case OPT_PADDING_DELAY:
             if (!parse_uint(optarg, UINT32_MAX, &v)) fail = bad_value(errbuf, sizeof(errbuf), "--padding-delay", optarg, "a sample count");
-            else padding = (uint32_t)v;
+            else { padding = (uint32_t)v; gapless_given = true; }
             break;
         case OPT_SBR_SIGNALING:
             if (strcmp(optarg, "none") && strcmp(optarg, "compatible") && strcmp(optarg, "explicit") &&
@@ -1179,6 +1080,14 @@ static int cmd_mux(int argc, char **argv)
             goto done;
         }
     }
+    /* Opening the output truncates it, which --overwrite allows, so this is checked first and
+       on its own: the same file reached through a link or another spelling is still an input. */
+    for (int i = 0; i < num_inputs; i++) {
+        if (cli_same_file(input_files[i], output_file)) {
+            fprintf(stderr, "Error: the output %s is the same file as the input %s\n", output_file, input_files[i]);
+            goto done;
+        }
+    }
 
     for (int i = 0; i < num_inputs; i++) {
         fin[i] = cli_fopen(input_files[i], "rb");
@@ -1202,97 +1111,51 @@ static int cmd_mux(int argc, char **argv)
             goto done;
         }
 
-        if (strcmp(codec_str, "h264") == 0 || strcmp(codec_str, "avc") == 0) {
+        if (is_video) {
+            bool hevc = strcmp(codec_str, "h265") == 0 || strcmp(codec_str, "hevc") == 0;
+            const char *why = NULL;
+
             tc[i].track_type = FAAM_TRACK_VIDEO;
-            tc[i].codec_id = FAAM_CODEC_H264;
-            tc[i].timescale = 90000;
+            tc[i].codec_id = hevc ? FAAM_CODEC_H265 : FAAM_CODEC_H264;
+            tc[i].timescale = FAAM_VIDEO_TIMESCALE;
             tc[i].width = (uint16_t)width;
             tc[i].height = (uint16_t)height;
 
-            /* Scan Annex-B file for SPS/PPS NALUs to build avcC. The
-             * buffer is kept (vbuf_store) and reused by the AU-packetizer
-             * pass below instead of re-reading the file from disk. */
-            vbuf_store[i] = read_whole_file(fin[i], &vbuf_len_store[i]);
-            if (vbuf_store[i]) {
-                uint8_t *sps = NULL; uint32_t sps_len = 0;
-                uint8_t *pps = NULL; uint32_t pps_len = 0;
-                long pos = 0, nal_start; uint32_t nal_len;
-                while (next_annexb_nal(vbuf_store[i], vbuf_len_store[i], &pos, &nal_start, &nal_len)) {
-                    uint8_t nal_type = vbuf_store[i][nal_start] & 0x1F;
-                    if (nal_type == 7 && !sps) { sps = vbuf_store[i] + nal_start; sps_len = nal_len; }
-                    else if (nal_type == 8 && !pps) { pps = vbuf_store[i] + nal_start; pps_len = nal_len; }
-                }
-
-                if (sps && pps && sps_len >= 4 && (8 + sps_len + 3 + pps_len) <= sizeof(avcc_buf[i])) {
-                    avcc_buf[i][0] = 1; /* configurationVersion */
-                    avcc_buf[i][1] = sps[1]; /* AVCProfileIndication */
-                    avcc_buf[i][2] = sps[2]; /* profile_compatibility */
-                    avcc_buf[i][3] = sps[3]; /* AVCLevelIndication */
-                    avcc_buf[i][4] = 0xFF;   /* lengthSizeMinusOne = 3 (4 bytes) */
-                    avcc_buf[i][5] = 0xE1;   /* numOfSequenceParameterSets = 1 */
-                    uint16_t sps_be = htobe16((uint16_t)sps_len);
-                    memcpy(avcc_buf[i] + 6, &sps_be, 2);
-                    memcpy(avcc_buf[i] + 8, sps, sps_len);
-                    uint32_t off = 8 + sps_len;
-                    avcc_buf[i][off++] = 1;  /* numOfPictureParameterSets = 1 */
-                    uint16_t pps_be = htobe16((uint16_t)pps_len);
-                    memcpy(avcc_buf[i] + off, &pps_be, 2);
-                    off += 2;
-                    memcpy(avcc_buf[i] + off, pps, pps_len);
-                    off += pps_len;
-                    avcc_len[i] = off;
-                } else {
-                    fprintf(stderr, "Warning: %s: no SPS/PPS found in Annex-B stream, avcC will be empty\n", input_files[i]);
-                }
+            /* The whole stream is read once: first for the avcC/hvcC, then the same buffer is cut
+             * into access units below instead of reading the file again. */
+            vbuf_store[i] = read_whole_file(fin[i], &vbuf_len_store[i], &why);
+            if (!vbuf_store[i]) {
+                fprintf(stderr, "Error: %s: %s\n", input_files[i], why);
+                goto done;
             }
-
-            tc[i].codec_data = avcc_buf[i];
-            tc[i].codec_data_len = avcc_len[i];
-        } else if (strcmp(codec_str, "h265") == 0 || strcmp(codec_str, "hevc") == 0) {
-            tc[i].track_type = FAAM_TRACK_VIDEO;
-            tc[i].codec_id = FAAM_CODEC_H265;
-            tc[i].timescale = 90000;
-            tc[i].width = (uint16_t)width;
-            tc[i].height = (uint16_t)height;
-
-            /* Scan Annex-B file for VPS/SPS/PPS NALUs to build hvcC. Same
-             * buffer-reuse pattern as the H.264 branch above. */
-            vbuf_store[i] = read_whole_file(fin[i], &vbuf_len_store[i]);
-            if (vbuf_store[i]) {
-                uint8_t *vps = NULL; uint32_t vps_len = 0;
-                uint8_t *sps = NULL; uint32_t sps_len = 0;
-                uint8_t *pps = NULL; uint32_t pps_len = 0;
-                long pos = 0, nal_start; uint32_t nal_len;
-                while (next_annexb_nal(vbuf_store[i], vbuf_len_store[i], &pos, &nal_start, &nal_len)) {
-                    if (nal_len < 2) continue;
-                    uint8_t nal_type = (vbuf_store[i][nal_start] >> 1) & 0x3F;
-                    if (nal_type == 32 && !vps) { vps = vbuf_store[i] + nal_start; vps_len = nal_len; }
-                    else if (nal_type == 33 && !sps) { sps = vbuf_store[i] + nal_start; sps_len = nal_len; }
-                    else if (nal_type == 34 && !pps) { pps = vbuf_store[i] + nal_start; pps_len = nal_len; }
-                }
-
-                hvcc_len[i] = build_hvcc(vps, vps_len, sps, sps_len, pps, pps_len, hvcc_buf[i], sizeof(hvcc_buf[i]));
-                if (hvcc_len[i] == 0) {
-                    fprintf(stderr, "Warning: %s: no VPS/SPS/PPS found in Annex-B stream, hvcC will be empty\n", input_files[i]);
-                }
+            const char *cfg_err = annexb_build_config(hevc ? ANNEXB_H265 : ANNEXB_H264, vbuf_store[i], vbuf_len_store[i],
+                                                       vcfg_buf[i], sizeof(vcfg_buf[i]), &vcfg_len[i]);
+            if (cfg_err) {
+                fprintf(stderr, "Error: %s: %s\n", input_files[i], cfg_err);
+                goto done;
             }
-
-            tc[i].codec_data = hvcc_buf[i];
-            tc[i].codec_data_len = hvcc_len[i];
+            tc[i].codec_data = vcfg_buf[i];
+            tc[i].codec_data_len = vcfg_len[i];
         } else {
             const char *perr = adts_probe(fin[i], &adts[i]);
             if (perr) {
                 fprintf(stderr, "Error: %s: %s\n", input_files[i], perr);
                 goto done;
             }
+            /* HE-AAC v2 is a mono core plus parametric stereo. */
+            if (!strncmp(sbr_signaling, "ps", 2) && adts[i].params.channel_cfg != 1) {
+                fprintf(stderr, "Error: %s: --sbr-signaling %s needs a mono core (HE-AAC v2), but the stream has channel configuration %u\n",
+                        input_files[i], sbr_signaling, adts[i].params.channel_cfg);
+                goto done;
+            }
 
             AscBuildInfo build = {0};
-            build.object_type = adts[i].aot;
-            build.sr_idx = adts[i].sr_idx;
-            build.channels = adts[i].channel_cfg;
+            build.object_type = (uint8_t)(adts[i].params.profile + 1);
+            build.sr_idx = adts[i].params.sr_idx;
+            build.channels = adts[i].params.channel_cfg;
             if (strcmp(sbr_signaling, "none") != 0) {
                 build.sbr_present = true;
-                build.sbr_sr_idx = adts[i].sr_idx >= 3 ? adts[i].sr_idx - 3 : 0; /* double rate: table 1.16 steps by 3 */
+                build.sbr_sr_idx = adts[i].params.sr_idx >= 3 ? adts[i].params.sr_idx - 3 : 0; /* double rate: table 1.16 steps by 3 */
                 build.hierarchical = strstr(sbr_signaling, "explicit") != NULL;
                 build.ps_signaled = strncmp(sbr_signaling, "ps", 2) == 0;
                 build.ps_present = build.ps_signaled;
@@ -1306,14 +1169,21 @@ static int cmd_mux(int argc, char **argv)
             static const uint8_t channels_of_config[8] = { 0, 1, 2, 3, 4, 5, 6, 8 };
             tc[i].track_type = FAAM_TRACK_AUDIO;
             tc[i].codec_id = FAAM_CODEC_AAC;
-            tc[i].sample_rate = asc_codec_sample_rates[adts[i].sr_idx];
+            tc[i].sample_rate = asc_codec_sample_rates[adts[i].params.sr_idx];
             tc[i].timescale = tc[i].sample_rate;
-            tc[i].channels = channels_of_config[adts[i].channel_cfg];
+            tc[i].channels = channels_of_config[adts[i].params.channel_cfg];
             memcpy(tc[i].language, language, 3);
             tc[i].codec_data = asc_buf[i];
             tc[i].codec_data_len = asc_len[i];
             has_audio_track = true;
         }
+    }
+
+    /* The delay and padding are properties of an audio track's edit list; with none they would
+       be dropped without a word. */
+    if (gapless_given && !has_audio_track) {
+        fprintf(stderr, "Error: --encoder-delay and --padding-delay need an audio track to apply to\n");
+        goto done;
     }
 
     if (has_audio_track) {
@@ -1343,12 +1213,7 @@ static int cmd_mux(int argc, char **argv)
     }
     out_created = true;
 
-    io.user_data = fout;
-    io.read = file_read_cb;
-    io.write = file_write_cb;
-    io.seek = file_seek_cb;
-    io.tell = file_tell_cb;
-    io.flush = NULL;
+    io = faam_stdio_io(fout);
 
     st = faam_muxer_get_state_size(&cfg, &muxer_size);
     mem = st == FAAM_OK ? malloc(muxer_size) : NULL;
@@ -1364,77 +1229,28 @@ static int cmd_mux(int argc, char **argv)
 
     for (int i = 0; i < num_inputs; i++) {
         if (tc[i].track_type == FAAM_TRACK_AUDIO) {
-            if (fseek(fin[i], adts[i].start, SEEK_SET) != 0) {
+            if (!faam_stdio_seek(fin[i], adts[i].start)) {
                 fprintf(stderr, "Error reading %s\n", input_files[i]);
                 goto done;
             }
-            st = mux_adts_frames(m, track_id[i], fin[i], &frames[i]);
-        } else {
-            /* Robust Annex-B Access-Unit MP4 Packetizer. Reuses the
-             * buffer already read into memory during codec_data setup
-             * for this track (vbuf_store) rather than reading the file
-             * from disk again. */
-            uint8_t *vbuf = vbuf_store[i];
-            long file_size = vbuf_len_store[i];
-            bool is_hevc = (tc[i].codec_id == FAAM_CODEC_H265);
-
-            st = FAAM_OK;
-            if (vbuf && file_size > 0) {
-                sample_mem = (uint8_t *)malloc(file_size + 65536);
-                if (!sample_mem) {
-                    fprintf(stderr, "Error: out of memory\n");
-                    goto done;
-                }
-                uint32_t sample_len = 0;
-                bool sample_is_key = false;
-                bool has_slice = false;
-
-                long pos = 0, nal_start; uint32_t nal_len;
-                while (next_annexb_nal(vbuf, file_size, &pos, &nal_start, &nal_len)) {
-                    bool is_vcl, is_key, is_aud;
-
-                    if (is_hevc) {
-                        if (nal_len < 2) continue;
-                        uint8_t nal_type = (vbuf[nal_start] >> 1) & 0x3F;
-                        is_vcl = (nal_type <= 31); /* VCL NAL unit types are 0-31 */
-                        is_key = (nal_type >= 16 && nal_type <= 23); /* IRAP pictures */
-                        is_aud = (nal_type == 35); /* AUD_NUT */
-                    } else {
-                        uint8_t nal_type = vbuf[nal_start] & 0x1F;
-                        is_vcl = (nal_type >= 1 && nal_type <= 5);
-                        is_key = (nal_type == 5);
-                        is_aud = (nal_type == 9);
-                    }
-
-                    /* If a new VCL slice or AUD starts after we already have a slice, emit current access unit frame */
-                    if ((is_vcl && has_slice) || (is_aud && sample_len > 0)) {
-                        st = mux_video_frame(m, track_id[i], sample_mem, sample_len, sample_is_key,
-                                             &frames[i], fps_num, fps_den);
-                        if (st != FAAM_OK) break;
-                        sample_len = 0;
-                        sample_is_key = false;
-                        has_slice = false;
-                    }
-
-                    if (is_vcl) has_slice = true;
-                    if (is_key) sample_is_key = true;
-
-                    uint32_t nal_be = htobe32(nal_len);
-                    memcpy(sample_mem + sample_len, &nal_be, 4);
-                    sample_len += 4;
-                    memcpy(sample_mem + sample_len, vbuf + nal_start, nal_len);
-                    sample_len += nal_len;
-                }
-
-                if (st == FAAM_OK && sample_len > 0)
-                    st = mux_video_frame(m, track_id[i], sample_mem, sample_len, sample_is_key,
-                                         &frames[i], fps_num, fps_den);
-
-                free(sample_mem);
-                sample_mem = NULL;
+            bool multi_block = false;
+            st = mux_adts_frames(m, track_id[i], fin[i], &adts[i].params, &frames[i], &multi_block);
+            if (multi_block) {
+                fprintf(stderr, "Error: %s: a frame has more than one raw data block, which is not supported "
+                        "(each frame is muxed as one 1024-sample unit)\n", input_files[i]);
+                goto done;
             }
+        } else {
+            video_sink sink = { m, track_id[i], &frames[i], fps_num, fps_den, FAAM_OK };
+            annexb_status as = annexb_split(tc[i].codec_id == FAAM_CODEC_H265 ? ANNEXB_H265 : ANNEXB_H264,
+                                            vbuf_store[i], vbuf_len_store[i], video_sample, &sink);
             free(vbuf_store[i]);
             vbuf_store[i] = NULL;
+            if (as == ANNEXB_NO_MEMORY) {
+                fprintf(stderr, "Error: out of memory\n");
+                goto done;
+            }
+            st = sink.st;
         }
 
         if (st != FAAM_OK) {
@@ -1467,7 +1283,6 @@ static int cmd_mux(int argc, char **argv)
 done:
     if (m) faam_muxer_close(&m);
     free(mem);
-    free(sample_mem);
     for (int i = 0; i < FAAM_MUX_MAX_TRACKS; i++) {
         if (fin[i]) fclose(fin[i]);
         free(vbuf_store[i]);
@@ -1530,7 +1345,7 @@ static int cmd_demux(int argc, char **argv)
         return 1;
     }
 
-    faam_io io_in = { fin, file_read_cb, file_write_cb, file_seek_cb, file_tell_cb, NULL };
+    faam_io io_in = faam_stdio_io(fin);
 
     int ret = 1;
     FILE *fout = NULL;
@@ -1576,9 +1391,39 @@ static int cmd_demux(int argc, char **argv)
         goto done;
     }
 
+    /* Opening an output truncates it, which --overwrite allows: an output that is the input, or
+     * each other, would destroy what is still to be read. Checked on its own, ahead of --overwrite. */
+    if (cli_same_file(input_file, output_file) || (export_asc && cli_same_file(input_file, export_asc))) {
+        fprintf(stderr, "Error: an output file is the same file as the input %s\n", input_file);
+        goto done;
+    }
+    if (export_asc && (!strcmp(output_file, export_asc) || cli_same_file(output_file, export_asc))) {
+        fprintf(stderr, "Error: -o and --export-asc name the same file\n");
+        goto done;
+    }
+
     /* Both files are checked before either is written, so a refusal leaves nothing behind. */
     if (output_refused(output_file, overwrite) || (export_asc && output_refused(export_asc, overwrite)))
         goto done;
+
+    bool is_adts_out = (strstr(output_file, ".aac") != NULL || strstr(output_file, ".adts") != NULL);
+    adts_params adts_p = {0};
+    if (is_adts_out && ti.track_type == FAAM_TRACK_AUDIO && ti.codec_id == FAAM_CODEC_AAC) {
+        uint8_t cdata[256];
+        uint32_t cdata_len = 0;
+        st = faam_demuxer_get_codec_data(d, ti.track_id, cdata, sizeof(cdata), &cdata_len);
+        if (st != FAAM_OK || cdata_len < 2) {
+            fprintf(stderr, "Error: track %u has no AudioSpecificConfig to build ADTS headers from\n", ti.track_id);
+            goto done;
+        }
+        AscInfo asc;
+        asc_codec_parse(cdata, cdata_len, &asc);
+        const char *why = adts_params_from_asc(&asc, false, &adts_p);
+        if (why) {
+            fprintf(stderr, "Error: track %u cannot be written as ADTS, %s\n", ti.track_id, why);
+            goto done;
+        }
+    }
 
     if (export_asc) {
         uint8_t cdata[256];
@@ -1608,24 +1453,6 @@ static int cmd_demux(int argc, char **argv)
         goto done;
     }
     out_created = true;
-
-    bool is_adts_out = (strstr(output_file, ".aac") != NULL || strstr(output_file, ".adts") != NULL);
-
-    uint8_t sr_idx = 4;
-    uint8_t ch = 2;
-    uint8_t aot = 2;
-
-    if (is_adts_out && ti.track_type == FAAM_TRACK_AUDIO && ti.codec_id == FAAM_CODEC_AAC) {
-        uint8_t cdata[256];
-        uint32_t cdata_len = 0;
-        if (faam_demuxer_get_codec_data(d, ti.track_id, cdata, sizeof(cdata), &cdata_len) == FAAM_OK && cdata_len >= 2) {
-            AscInfo asc;
-            asc_codec_parse(cdata, cdata_len, &asc);
-            sr_idx = asc_codec_sr_idx(asc.sample_rate);
-            ch = asc.num_channels;
-            aot = asc.object_type;
-        }
-    }
 
     uint32_t frame_cap = 65536;
     uint32_t frame_bytes = 0;
@@ -1672,16 +1499,13 @@ static int cmd_demux(int argc, char **argv)
             }
         } else {
             if (is_adts_out && ti.codec_id == FAAM_CODEC_AAC) {
-                uint32_t flen = frame_bytes + 7;
-                uint8_t adts[7];
-                adts[0] = 0xFF;
-                adts[1] = 0xF1;
-                adts[2] = (uint8_t)(((aot - 1) << 6) | (sr_idx << 2) | ((ch >> 2) & 1));
-                adts[3] = (uint8_t)(((ch & 3) << 6) | ((flen >> 11) & 0x03));
-                adts[4] = (uint8_t)((flen >> 3) & 0xFF);
-                adts[5] = (uint8_t)(((flen & 7) << 5) | 0x1F);
-                adts[6] = 0xFC;
-                write_failed |= fwrite(adts, 1, 7, fout) != 7;
+                if (frame_bytes > ADTS_MAX_FRAME - ADTS_HEADER_SIZE) {
+                    fprintf(stderr, "Error: a frame of track %u is too large for an ADTS header\n", ti.track_id);
+                    goto done;
+                }
+                uint8_t adts[ADTS_HEADER_SIZE];
+                adts_write_header(&adts_p, frame_bytes, adts);
+                write_failed |= fwrite(adts, 1, sizeof(adts), fout) != sizeof(adts);
             }
             write_failed |= fwrite(frame, 1, frame_bytes, fout) != frame_bytes;
         }
@@ -1780,27 +1604,47 @@ static int cmd_tag(int argc, char **argv)
         return 1;
     }
 
-    faam_io io = { f, file_read_cb, file_write_cb, file_seek_cb, file_tell_cb, NULL };
+    faam_io io = faam_stdio_io(f);
 
     if (!want_clear) {
+        /* The rewrite replaces the whole tag list, so what is kept is only as good as this read:
+         * any failure here must stop, not carry on with an empty list. */
         uint32_t demux_size = 0;
+        uint32_t num_tracks = 0;
+        faam_status rd;
         faam_demuxer_get_state_size(&demux_size);
         dmem = malloc(demux_size);
+        if (!dmem) {
+            fprintf(stderr, "Out of memory.\n");
+            goto done;
+        }
         /* Kept open until the update: the metadata strings are borrowed from it. */
-        if (dmem && faam_demuxer_init(dmem, demux_size, &io, &d) == FAAM_OK) {
-            faam_demuxer_get_metadata(d, meta);
-            /* Copied out of the demuxer's array so added tags can extend it. */
-            const faam_custom_tag *existing = meta->custom_tags;
-            uint32_t count = meta->num_custom_tags;
-            meta->num_custom_tags = 0;
-            meta->custom_tags = NULL;
-            for (uint32_t i = 0; i < count; i++) {
-                if (!tag_reserve(&t)) {
-                    fprintf(stderr, "Couldn't keep the existing tags (out of memory).\n");
-                    goto done;
-                }
-                t.tags[meta->num_custom_tags++] = existing[i];
+        rd = faam_demuxer_init(dmem, demux_size, &io, &d);
+        if (rd != FAAM_OK) {
+            fprintf(stderr, "Error reading the existing tags of %s: %s (nothing was changed)\n", filepath, faam_strerror(rd));
+            goto done;
+        }
+        faam_demuxer_get_num_tracks(d, &num_tracks);
+        if (num_tracks == 0) {
+            fprintf(stderr, "Error: %s has no tracks; it is not an MP4 file this tool can tag (nothing was changed)\n", filepath);
+            goto done;
+        }
+        rd = faam_demuxer_get_metadata(d, meta);
+        if (rd != FAAM_OK) {
+            fprintf(stderr, "Error reading the existing tags of %s: %s (nothing was changed)\n", filepath, faam_strerror(rd));
+            goto done;
+        }
+        /* Copied out of the demuxer's array so added tags can extend it. */
+        const faam_custom_tag *existing = meta->custom_tags;
+        uint32_t count = meta->num_custom_tags;
+        meta->num_custom_tags = 0;
+        meta->custom_tags = NULL;
+        for (uint32_t i = 0; i < count; i++) {
+            if (!tag_reserve(&t)) {
+                fprintf(stderr, "Couldn't keep the existing tags (out of memory).\n");
+                goto done;
             }
+            t.tags[meta->num_custom_tags++] = existing[i];
         }
     }
 
@@ -1849,13 +1693,25 @@ done:
  * either; a chapter's extent is implicitly "until the next chapter starts". */
 static bool parse_chapter_line(const char *line, faam_chapter *out, char *title)
 {
-    unsigned hh, mm, ms;
-    unsigned ss_i;
+    unsigned hh, mm, ss_i;
     int consumed = 0;
-    if (sscanf(line, "%u:%u:%u.%u%n", &hh, &mm, &ss_i, &ms, &consumed) != 4) return false;
+    if (sscanf(line, "%u:%u:%u%n", &hh, &mm, &ss_i, &consumed) != 3) return false;
     if (mm > 59 || ss_i > 59) return false;
 
+    /* The fraction is a decimal fraction of a second, one to three digits: ".5" is 500 ms. */
     const char *rest = line + consumed;
+    if (*rest != '.') return false;
+    rest++;
+    unsigned ms = 0, digits = 0;
+    while (rest[digits] >= '0' && rest[digits] <= '9') {
+        if (digits == 3) return false;
+        ms = ms * 10 + (unsigned)(rest[digits] - '0');
+        digits++;
+    }
+    if (digits == 0) return false;
+    for (unsigned i = digits; i < 3; i++) ms *= 10;
+    rest += digits;
+
     if (*rest != '\t') return false;
     rest++;
 
@@ -1914,7 +1770,7 @@ static int cmd_chapter_import(const char *filepath, const char *chapters_path)
         return 1;
     }
 
-    faam_io io = { f, file_read_cb, file_write_cb, file_seek_cb, file_tell_cb, NULL };
+    faam_io io = faam_stdio_io(f);
     faam_status st = faam_update_chapters_stream(&io, chapters, count);
     fclose(f);
 
@@ -1935,7 +1791,7 @@ static int cmd_chapter_export(const char *filepath, const char *output_path, boo
         return 1;
     }
 
-    faam_io io = { f, file_read_cb, file_write_cb, file_seek_cb, file_tell_cb, NULL };
+    faam_io io = faam_stdio_io(f);
 
     uint32_t demux_size = 0;
     faam_demuxer_get_state_size(&demux_size);
@@ -1959,6 +1815,10 @@ static int cmd_chapter_export(const char *filepath, const char *output_path, boo
     /* An empty list written with exit 0 would look like a successful export. */
     if (count == 0) {
         fprintf(stderr, "No chapters in %s\n", filepath);
+        goto done;
+    }
+    if (cli_same_file(filepath, output_path)) {
+        fprintf(stderr, "Error: the output %s is the same file as the input %s\n", output_path, filepath);
         goto done;
     }
     if (output_refused(output_path, overwrite)) goto done;
