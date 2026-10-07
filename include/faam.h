@@ -231,6 +231,9 @@ FAAMAPI faam_status faam_demuxer_get_codec_data(faam_demuxer *d, uint32_t track_
                                                 uint8_t *out_buf, uint32_t buf_cap,
                                                 uint32_t *out_len);
 
+/* The ftyp major brand as a NUL-terminated string, padding spaces kept; empty without an ftyp. */
+FAAMAPI faam_status faam_demuxer_get_major_brand(faam_demuxer *d, char out_brand[5]);
+
 FAAMAPI faam_status faam_demuxer_get_gapless(faam_demuxer *d, faam_gapless_info *out_gapless);
 
 FAAMAPI faam_status faam_demuxer_get_metadata(faam_demuxer *d, faam_metadata *out_meta);

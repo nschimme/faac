@@ -75,6 +75,7 @@ typedef struct {
     uint32_t samples_cap;
     uint64_t elst_media_time;
     uint64_t elst_segment_duration;
+    uint64_t media_duration; /* mdhd duration in track timescale units */
     bool has_elst;
 } faam_demuxer_track;
 
@@ -99,6 +100,7 @@ struct faam_demuxer {
 
     faam_gapless_info gapless;
     bool has_gapless;
+    char major_brand[4]; /* ftyp major brand, all zero without an ftyp */
 
     uint64_t elst_media_time;
     uint64_t elst_segment_duration;
