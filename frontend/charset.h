@@ -84,6 +84,10 @@ FILE *cli_fopen(const char *path, const char *mode);
 /* True if path can be opened for reading, i.e. writing there would overwrite. */
 bool cli_file_exists(const char *path);
 
+/* True if both paths exist and are one file: the same path spelled two ways, through a
+   symbolic link, or a hard link. Writing the output over such an input would destroy it. */
+bool cli_same_file(const char *path1, const char *path2);
+
 /* remove() a UTF-8 path (same rationale as win32_fopen_utf8()); on POSIX only a
    regular file is removed, so a device given as an output survives a failed run. */
 int cli_remove(const char *path);

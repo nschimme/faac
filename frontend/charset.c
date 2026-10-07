@@ -277,6 +277,35 @@ bool cli_file_exists(const char *path)
     return true;
 }
 
+bool cli_same_file(const char *path1, const char *path2)
+{
+#ifdef _WIN32
+    /* Volume serial and file index name a file whatever path or hard link reached it. */
+    bool same = false;
+    wchar_t *w1 = win32_utf8_to_utf16(path1);
+    wchar_t *w2 = win32_utf8_to_utf16(path2);
+    if (w1 && w2)
+    {
+        const DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+        HANDLE h1 = CreateFileW(w1, 0, share, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+        HANDLE h2 = CreateFileW(w2, 0, share, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+        BY_HANDLE_FILE_INFORMATION i1, i2;
+        if (h1 != INVALID_HANDLE_VALUE && h2 != INVALID_HANDLE_VALUE &&
+            GetFileInformationByHandle(h1, &i1) && GetFileInformationByHandle(h2, &i2))
+            same = i1.dwVolumeSerialNumber == i2.dwVolumeSerialNumber &&
+                   i1.nFileIndexHigh == i2.nFileIndexHigh && i1.nFileIndexLow == i2.nFileIndexLow;
+        if (h1 != INVALID_HANDLE_VALUE) CloseHandle(h1);
+        if (h2 != INVALID_HANDLE_VALUE) CloseHandle(h2);
+    }
+    free(w1);
+    free(w2);
+    return same;
+#else
+    struct stat s1, s2;
+    return stat(path1, &s1) == 0 && stat(path2, &s2) == 0 && s1.st_dev == s2.st_dev && s1.st_ino == s2.st_ino;
+#endif
+}
+
 int cli_remove(const char *path)
 {
 #ifdef _WIN32

@@ -21,8 +21,8 @@ libshell32 = cc.find_library('shell32', required: target_machine.system() == 'wi
 if get_option('encoder')
     frontend_link_libs = [libfaac, libfaam_lib]
     libfrontend = static_library('frontend',
-        ['input.c', 'mp4write.c', 'charset.c', 'output.c', 'encode_engine.c', 'progress.c', 'help.c',
-         'input.h', 'mp4write.h', 'charset.h', 'progress.h', 'output.h', 'encode_engine.h', 'help.h', '../common/endian.h', git_version_h],
+        ['input.c', 'mp4write.c', 'faam_stdio.c', 'charset.c', 'output.c', 'encode_engine.c', 'progress.c', 'help.c',
+         'input.h', 'mp4write.h', 'faam_stdio.h', 'charset.h', 'progress.h', 'output.h', 'encode_engine.h', 'help.h', '../common/endian.h', git_version_h],
         include_directories: ['..', '../include', common_inc],
         link_with: frontend_link_libs,
         c_args: c_args_list,
@@ -62,7 +62,7 @@ if get_option('decoder')
         gc_args += ['-Wl,-dead_strip']
     endif
     faad = executable('faad',
-        ['faad_main.c', 'mp4read.c', 'charset.c', 'help.c', git_version_h],
+        ['faad_main.c', 'mp4read.c', 'adts.c', 'charset.c', 'help.c', git_version_h],
         include_directories: ['..', '../include', common_inc],
         link_with: decoder_link_libs,
         c_args: c_args_list,
@@ -73,11 +73,15 @@ if get_option('decoder')
 endif
 
 if get_option('muxer')
+    # Large-file semantics on 32-bit POSIX for every fopen() and stat() in faam, charset.c's
+    # included: without them a file past 2 GiB cannot be opened, and cli_same_file() could not
+    # see it.
     faam = executable('faam',
-        ['faam_main.c', 'charset.c', 'help.c', git_version_h],
+        ['faam_main.c', 'adts.c', 'annexb.c', 'faam_stdio.c', 'charset.c', 'help.c',
+         'adts.h', 'annexb.h', 'faam_stdio.h', git_version_h],
         include_directories: ['..', '../include', common_inc],
         link_with: [libfaam_lib],
-        c_args: c_args_list,
+        c_args: c_args_list + ['-D_FILE_OFFSET_BITS=64'],
         dependencies: [libshell32, libiconv],
         install: true
     )

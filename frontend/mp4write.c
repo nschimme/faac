@@ -13,8 +13,8 @@
  * Lesser General Public License for more details.
  */
 
-/* 64-bit file offsets: a progressive M4A past 2 GiB must still seek its
-   mdat size and stco back correctly. */
+/* Large-file semantics for the fopen() below, not only for the seeks in faam_stdio.c: on 32-bit
+   POSIX a plain fopen() fails with EFBIG once an M4A passes 2 GiB. */
 #ifndef _FILE_OFFSET_BITS
 #define _FILE_OFFSET_BITS 64
 #endif
@@ -32,6 +32,7 @@
 #endif
 
 #include "faam.h"
+#include "faam_stdio.h"
 #include "mp4write.h"
 #ifdef _WIN32
 #include "charset.h"
@@ -91,28 +92,6 @@ static struct {
     uint32_t customcap;
 } g_mp4 = { 0 };
 
-static int32_t io_write(void *user, const void *buf, uint32_t bytes) {
-    return fwrite(buf, 1, bytes, (FILE *)user) == bytes ? (int32_t)bytes : -1;
-}
-
-static bool io_seek(void *user, uint64_t offset) {
-#ifdef _WIN32
-    return _fseeki64((FILE *)user, (__int64)offset, SEEK_SET) == 0;
-#else
-    return fseeko((FILE *)user, (off_t)offset, SEEK_SET) == 0;
-#endif
-}
-
-static uint64_t io_tell(void *user) {
-#ifdef _WIN32
-    return (uint64_t)_ftelli64((FILE *)user);
-#else
-    return (uint64_t)ftello((FILE *)user);
-#endif
-}
-
-static bool io_flush(void *user) { return fflush((FILE *)user) == 0; }
-
 /* Resets per-output-file write state: the muxer and the open output handle.
    Tag config (named metadata, custom tags via mp4_add_custom_tag()) is set by
    the caller and may happen before *or* after mp4_open() depending on the
@@ -160,7 +139,9 @@ static bool open_muxer(void) {
     track.channels = g_mp4.channels;
     if (faam_muxer_config_add_track(&cfg, &track, NULL) != FAAM_OK) return false;
 
-    faam_io io = { g_mp4.fout, NULL, io_write, io_seek, io_tell, io_flush };
+    /* The muxer only writes; offsets are 64-bit so an M4A past 2 GiB still patches its mdat size and stco. */
+    faam_io io = faam_stdio_io(g_mp4.fout);
+    io.read = NULL;
     if (faam_muxer_open(&cfg, &io, &g_mp4.mux) != FAAM_OK) return false;
     if (g_mp4.bits)
         faam_muxer_set_audio_sample_size(g_mp4.mux, MP4_TRACK_ID, (uint16_t)g_mp4.bits);
