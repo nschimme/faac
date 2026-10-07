@@ -83,7 +83,7 @@ static void print_usage(void)
     printf("Tag options (faam tag <input.mp4> ...):\n");
     printf("  --title/--artist/--album/--albumartist/--composer <text>\n");
     printf("  --titlesort is not supported; --artistsort/--albumsort/--albumartistsort/--composersort <text>\n");
-    printf("  --year/--comment <text>       --genre <0-255 or free text>\n");
+    printf("  --year/--comment <text>       --genre <0-255, ID3 name or free text>\n");
     printf("  --compilation                 --track <n[/total]>   --disc <n[/total]>\n");
     printf("  --cover-art <file.png/.jpg>   --tag <name,value> (repeatable, up to 16)\n");
     printf("  --remove <field>              --clear (wipes all tags before other flags apply)\n\n");
@@ -230,8 +230,8 @@ static int cmd_info(int argc, char **argv)
             if (HAS(meta.album_artist_sort)) printf("  Album Artist Sort: %s\n", meta.album_artist_sort);
             if (HAS(meta.composer)) printf("  Composer: %s\n", meta.composer);
             if (HAS(meta.composer_sort)) printf("  Composer Sort: %s\n", meta.composer_sort);
-            if (meta.genre_code) printf("  Genre: #%u\n", meta.genre_code - 1);
-            else if (HAS(meta.genre_str)) printf("  Genre: %s\n", meta.genre_str);
+            if (HAS(meta.genre_str)) printf("  Genre: %s\n", meta.genre_str);
+            else if (meta.genre_code) printf("  Genre: #%u\n", meta.genre_code - 1);
             if (HAS(meta.year)) printf("  Year: %s\n", meta.year);
             if (HAS(meta.comment)) printf("  Comment: %s\n", meta.comment);
             if (meta.compilation) printf("  Compilation: Yes\n");
@@ -1312,14 +1312,17 @@ static int cmd_tag(int argc, char **argv)
         case OPT_LANG: break;
         case OPT_COMPILATION: meta.compilation = true; break;
         case OPT_GENRE: {
-            char *endptr = NULL;
-            long g = strtol(optarg, &endptr, 10);
-            if (endptr != optarg && *endptr == '\0') {
-                if (g < 0 || g > 255) err_msg = "Genre number out of range (0-255)";
-                else meta.genre_code = (uint16_t)(g + 1);
-            } else {
-                meta.genre_str = own_utf8(&owned, optarg);
+            /* Same parsing as faac: a name or number picks the ID3v1 genre and its
+               text; anything else is free text with no numeric atom, which also
+               replaces a stale numeric genre when updating a file. */
+            uint16_t code = 0;
+            const char *name = NULL;
+            if (!parse_genre(optarg, &code, &name)) {
+                err_msg = "Genre number out of range (0-255)";
+                break;
             }
+            meta.genre_code = code;
+            meta.genre_str = name ? own_utf8(&owned, name) : NULL;
             break;
         }
         case OPT_TRACK:
