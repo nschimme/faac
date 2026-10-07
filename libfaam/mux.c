@@ -422,6 +422,32 @@ FAAMAPI faam_status faam_muxer_set_gapless(faam_muxer *m, const faam_gapless_inf
     return FAAM_OK;
 }
 
+static faam_muxer_track *track_by_id(faam_muxer *m, uint32_t track_id) {
+    for (uint32_t t = 0; t < m->num_tracks; t++)
+        if (m->tracks[t].cfg.track_id == track_id) return &m->tracks[t];
+    return NULL;
+}
+
+faam_status faam_muxer_set_codec_data(faam_muxer *m, uint32_t track_id, const uint8_t *data, uint32_t len) {
+    if (!m || m->finalized || len > sizeof(m->tracks[0].codec_data) || (len && !data)) return FAAM_ERR_INVALID_ARG;
+    if (FRAGMENTED(m)) return FAAM_ERR_UNSUPPORTED;
+    faam_muxer_track *tr = track_by_id(m, track_id);
+    if (!tr) return FAAM_ERR_NO_TRACK;
+    if (len) memcpy(tr->codec_data, data, len);
+    tr->codec_data_len = len;
+    return FAAM_OK;
+}
+
+faam_status faam_muxer_set_language(faam_muxer *m, uint32_t track_id, const char *language) {
+    if (!m || m->finalized) return FAAM_ERR_INVALID_ARG;
+    if (FRAGMENTED(m)) return FAAM_ERR_UNSUPPORTED;
+    faam_muxer_track *tr = track_by_id(m, track_id);
+    if (!tr) return FAAM_ERR_NO_TRACK;
+    memset(tr->cfg.language, 0, sizeof(tr->cfg.language));
+    if (language && strlen(language) >= 3) memcpy(tr->cfg.language, language, 3);
+    return FAAM_OK;
+}
+
 faam_status faam_muxer_set_audio_sample_size(faam_muxer *m, uint32_t track_id, uint16_t bits) {
     if (!m || !bits || m->finalized) return FAAM_ERR_INVALID_ARG;
     if (FRAGMENTED(m)) return FAAM_ERR_UNSUPPORTED;
