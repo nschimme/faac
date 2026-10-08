@@ -202,7 +202,7 @@ static void test_virtual_mux(void) {
         st = faam_muxer_config_add_track(&validation, &invalid, NULL); assert(st == FAAM_OK);
     }
     st = faam_muxer_config_add_track(&validation, &invalid, NULL); assert(st == FAAM_ERR_INVALID_ARG);
-    faam_custom_tag custom_tags[16];
+    faam_custom_tag custom_tags[16] = {0};
     for (unsigned i = 0; i < 16; i++) {
         custom_tags[i].name = "test";
         custom_tags[i].value = "value";
@@ -542,7 +542,7 @@ int main(void)
         big_meta.track_num = 3;
         big_meta.track_total = 12;
         big_meta.compilation = true;
-        faam_custom_tag big_tags[16];
+        faam_custom_tag big_tags[16] = {0};
         char big_names[16][32];
         char big_value[256];
         memset(big_value, 'x', sizeof(big_value) - 1);
