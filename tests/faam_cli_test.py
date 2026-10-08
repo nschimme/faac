@@ -33,17 +33,20 @@ def check(cond, what):
         print("FAIL:", what)
 
 
-def make_wav(path, rate=48000, secs=5, channels=2):
+def make_wav(path, rate=48000, secs=5, channels=2, sine=False):
     rnd = random.Random(1)
     with wave.open(path, "wb") as w:
         w.setnchannels(channels)
         w.setsampwidth(2)
         w.setframerate(rate)
         frames = bytearray()
-        for i in range(rate * secs):
+        for i in range(int(rate * secs)):
             t = i / rate
             left = 8000 * math.sin(2 * math.pi * 440 * t) + 3000 * math.sin(2 * math.pi * 1234 * t) + rnd.randint(-800, 800)
             right = 8000 * math.sin(2 * math.pi * 660 * t) + 3000 * math.sin(2 * math.pi * 2345 * t) + rnd.randint(-800, 800)
+            if sine:
+                left = 8000 * math.sin(2 * math.pi * 440 * t)
+                right = 8000 * math.sin(2 * math.pi * 660 * t)
             frames += struct.pack("<hh", int(left), int(right)) if channels == 2 else struct.pack("<h", int(left))
         w.writeframes(bytes(frames))
 
@@ -156,7 +159,57 @@ def no_output(d, name):
     return not os.path.exists(os.path.join(d, name))
 
 
+def test_gapless_boxes(t, d):
+    make_wav(os.path.join(d, "gapless.wav"), rate=44100, secs=3.1, sine=True)
+    for name, extra, sbr in (("gapless_lc", ["-q", "100"], []),
+                             ("gapless_he", ["--object-type", "he-aac-v1", "-b", "48"],
+                              ["--sbr-signaling", "compatible"])):
+        for ext in ("m4a", "aac"):
+            r = t.run(t.faac, ["-v0"] + extra + ["-o", f"{name}.{ext}", "gapless.wav"], d)
+            check(r.returncode == 0, f"{name}.{ext}: encode")
+            if r.returncode:
+                return
+        r = t.faam_run(["info", f"{name}.m4a"], d)
+        delay = re.search(rb"Encoder Delay: (\d+) samples", r.stdout)
+        padding = re.search(rb"Trailing Padding: (\d+) samples", r.stdout)
+        check(r.returncode == 0 and delay is not None and padding is not None, f"{name}: info gapless values")
+        if r.returncode or delay is None or padding is None:
+            continue
+        r = t.faam_run(["-i", f"{name}.aac", "-o", f"{name}_mux.m4a",
+                        "--encoder-delay", delay[1].decode(), "--padding-delay", padding[1].decode()] + sbr, d)
+        check(r.returncode == 0, f"{name}: remux")
+        if r.returncode:
+            continue
+        ref = read(os.path.join(d, f"{name}.m4a"))
+        mine = read(os.path.join(d, f"{name}_mux.m4a"))
+        for path in (("moov", "trak", "edts", "elst"),
+                     ("moov", "trak", "mdia", "mdhd"),
+                     ("moov", "trak", "mdia", "minf", "stbl", "stts")):
+            a, b = find(ref, path), find(mine, path)
+            check(a is not None and b is not None, f"{name}: {path[-1]} present")
+            if a is None or b is None:
+                continue
+            header = 8 if path[-1] == "elst" else 0
+            x, y = ref[a[0] - header:a[1]], mine[b[0] - header:b[1]]
+            if path[-1] == "mdhd":
+                # Creation and modification times do not describe the audio timeline.
+                times_end = 20 if x[0] == 1 else 12
+                x = x[:4] + bytes(times_end - 4) + x[times_end:]
+                times_end = 20 if y[0] == 1 else 12
+                y = y[:4] + bytes(times_end - 4) + y[times_end:]
+            check(x == y, f"{name}: {path[-1]} payload byte identity")
+        payloads = []
+        for buf in (ref, mine):
+            r = find(buf, ("moov", "udta", "meta", "ilst"))
+            matches = [] if r is None else [buf[a:b] for kind, a, b in boxes(buf, *r)
+                                            if kind == b"----" and b"iTunSMPB" in buf[a:b]]
+            check(len(matches) == 1, f"{name}: one iTunSMPB atom")
+            payloads.append(matches)
+        check(payloads[0] == payloads[1] and bool(payloads[0]), f"{name}: iTunSMPB atom payload byte identity")
+
+
 def run_all(t, d):
+    test_gapless_boxes(t, d)
     wav = os.path.join(d, "s.wav")
     make_wav(wav)
     # tiny GIF/PNG/JPEG stand-ins; only the magic bytes and size matter to the CLI
