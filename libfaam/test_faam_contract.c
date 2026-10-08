@@ -986,10 +986,69 @@ static void test_mdta_unsupported(void) {
     free(f.buf);
 }
 
+static void test_per_track_gapless(void) {
+    memfile f = {0};
+    faam_muxer_config cfg;
+    CHECK(faam_muxer_config_init(&cfg, sizeof(cfg)) == FAAM_OK);
+
+    faam_track_config tc1 = { .struct_size = sizeof(tc1) };
+    tc1.track_type = FAAM_TRACK_AUDIO; tc1.codec_id = FAAM_CODEC_AAC; tc1.track_id = 1;
+    tc1.timescale = tc1.sample_rate = 44100; tc1.channels = 2;
+    tc1.codec_data = asc_lc_44k; tc1.codec_data_len = ASC_LEN;
+    tc1.gapless = (faam_gapless_info){ 1024, 500, 0 };
+    CHECK(faam_muxer_config_add_track(&cfg, &tc1, NULL) == FAAM_OK);
+
+    faam_track_config tc2 = { .struct_size = sizeof(tc2) };
+    tc2.track_type = FAAM_TRACK_AUDIO; tc2.codec_id = FAAM_CODEC_AAC; tc2.track_id = 2;
+    tc2.timescale = tc2.sample_rate = 48000; tc2.channels = 2;
+    tc2.codec_data = asc_lc_44k; tc2.codec_data_len = ASC_LEN;
+    tc2.gapless = (faam_gapless_info){ 1040, 600, 0 };
+    CHECK(faam_muxer_config_add_track(&cfg, &tc2, NULL) == FAAM_OK);
+
+    faam_io io = mem_io(&f);
+    faam_muxer *m = NULL;
+    CHECK(faam_muxer_open(&cfg, &io, &m) == FAAM_OK);
+
+    uint8_t frame[16] = {0};
+    for (int i = 0; i < 110; i++) {
+        CHECK(faam_muxer_write_frame(m, 1, frame, 10, 1024, 0, true) == FAAM_OK);
+        CHECK(faam_muxer_write_frame(m, 2, frame, 10, 1024, 0, true) == FAAM_OK);
+    }
+    CHECK(faam_muxer_finalize(m) == FAAM_OK);
+    faam_muxer_close(&m);
+
+    faam_demuxer *d = open_mem(&f, 0);
+    faam_gapless_info g1 = {0}, g2 = {0};
+    CHECK(faam_demuxer_get_track_gapless(d, 1, &g1) == FAAM_OK);
+    CHECK(faam_demuxer_get_track_gapless(d, 2, &g2) == FAAM_OK);
+
+    /* 110 frames * 1024 = 112640 total samples stored in mdat */
+    /* Track 1: delay 1024, padding 500 => derived total_samples = 112640 - 1024 - 500 = 111116 */
+    /* Track 2: delay 1040, padding 600 => derived total_samples = 112640 - 1040 - 600 = 111000 */
+    CHECK(g1.encoder_delay == 1024 && g1.end_padding == 500 && g1.total_samples == 111116);
+    CHECK(g2.encoder_delay == 1040 && g2.end_padding == 600 && g2.total_samples == 111000);
+
+    /* Verify per-track edit lists in raw container bytes */
+    long e1 = find_tag(&f, "elst", 0);
+    CHECK(e1 > 0);
+    /* Track 1 segment_duration in movie_timescale (44100): 111116 */
+    CHECK(be32(f.buf + e1 + 12) == 111116 && be32(f.buf + e1 + 16) == 1024);
+
+    long e2 = find_tag(&f, "elst", e1 + 4);
+    CHECK(e2 > 0);
+    /* Track 2 segment_duration in movie_timescale (44100): 111000 * 44100 / 48000 = 101981 */
+    uint32_t exp2_dur = (uint32_t)(111000ULL * 44100 / 48000);
+    CHECK(be32(f.buf + e2 + 12) == exp2_dur && be32(f.buf + e2 + 16) == 1040);
+
+    faam_demuxer_close(&d);
+    free(f.buf);
+}
+
 int main(void) {
     test_status_contract();
     test_short_reads();
     test_gapless();
+    test_per_track_gapless();
     test_udta_creation();
     test_chapter_counts();
     test_creation_time();
