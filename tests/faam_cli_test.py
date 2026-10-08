@@ -480,9 +480,37 @@ def run_all(t, d):
     run_info_and_chapters(t, d, have_video)
     run_tag_safety(t, d)
     run_same_file(t, d)
+    run_unmodeled_preservation(t, d)
     if have_video:
         run_video_packetizer(t, d)
     run_large_files(t, d)
+
+
+def run_unmodeled_preservation(t, d):
+    if subprocess.run(["which", "ffmpeg"], capture_output=True).returncode == 0:
+        wav = os.path.join(d, "s.wav")
+        ff_out = os.path.join(d, "ff_meta.m4a")
+        r = subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", wav, "-c:a", "aac",
+                            "-metadata", "grouping=GGroup", "-metadata", "description=DDesc",
+                            "-metadata", "composer=CComp", ff_out], capture_output=True)
+        if r.returncode == 0:
+            # 1. Edit title on ffmpeg file with unmodeled tags (grouping, description)
+            r = t.faam_run(["tag", "ff_meta.m4a", "--title", "New FF Title"], d)
+            check(r.returncode == 0, "faam tag on ffmpeg file with grouping/description succeeds")
+            m_bytes = read(ff_out)
+            check(b"GGroup" in m_bytes, "ffmpeg grouping atom (©grp) preserved after faam tag")
+            check(b"DDesc" in m_bytes, "ffmpeg description atom (desc) preserved after faam tag")
+            check(b"New FF Title" in m_bytes, "title updated on ffmpeg file")
+
+        # 2. ffmpeg file with QuickTime keys (-movflags use_metadata_tags) -> mdta handler
+        ff_mdta = os.path.join(d, "ff_mdta.m4a")
+        r = subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", wav, "-c:a", "aac",
+                            "-metadata", "grouping=GGroup", "-movflags", "use_metadata_tags", ff_mdta], capture_output=True)
+        if r.returncode == 0:
+            before = read(ff_mdta)
+            r = t.faam_run(["tag", "ff_mdta.m4a", "--title", "Should Fail"], d)
+            check(r.returncode != 0, "faam tag on mdta QuickTime keys returns error")
+            check(read(ff_mdta) == before, "mdta QuickTime keys file untouched on error")
 
 
 def slurp(path):

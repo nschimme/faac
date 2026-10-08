@@ -21,7 +21,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "faam.h"
+#include "libfaam_internal.h"
 
 #define CHECK(c) do { if (!(c)) { \
     fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #c); exit(1); } } while (0)
@@ -84,11 +84,16 @@ static uint32_t be32(const uint8_t *b) {
 static uint64_t be64(const uint8_t *b) { return ((uint64_t)be32(b) << 32) | be32(b + 4); }
 static void put32(uint8_t *b, uint32_t v) { b[0] = v >> 24; b[1] = v >> 16; b[2] = v >> 8; b[3] = (uint8_t)v; }
 
-/* Offset of the first occurrence of a four-character atom name, or -1. */
-static long find_tag(const memfile *f, const char *tag, long from) {
-    for (size_t i = (size_t)from; i + 4 <= f->len; i++)
+/* Offset of the first occurrence of a four-character atom name in [from, to), or -1. */
+static long find_tag_in_range(const memfile *f, const char *tag, long from, long to) {
+    size_t limit = (to > 0 && (size_t)to <= f->len) ? (size_t)to : f->len;
+    for (size_t i = (size_t)from; i + 4 <= limit; i++)
         if (!memcmp(f->buf + i, tag, 4)) return (long)i;
     return -1;
+}
+
+static long find_tag(const memfile *f, const char *tag, long from) {
+    return find_tag_in_range(f, tag, from, 0);
 }
 
 enum { ASC_LEN = 2 };
@@ -802,6 +807,185 @@ static void test_extended_moov(void) {
     free(f.buf);
 }
 
+/* ---- 8. preservation of unmodeled atoms, custom tag namespace, and mdta ---- */
+
+/* Chapter edits must preserve opaque metadata that the demuxer cannot model. */
+static void test_chapters_preserve_ilst(memfile *f) {
+    long pos = find_tag(f, "ilst", 0);
+    CHECK(pos >= 4);
+    uint32_t size = be32(f->buf + pos - 4);
+    uint8_t *saved = (uint8_t *)malloc(size);
+    CHECK(saved);
+    memcpy(saved, f->buf + pos - 4, size);
+    faam_io io = mem_io(f);
+    faam_chapter chapters[2] = { { 0, "Intro" }, { 50, "End" } };
+    f->pos = 0;
+    CHECK(faam_update_chapters_stream(&io, chapters, 2) == FAAM_OK);
+    pos = find_tag(f, "ilst", 0);
+    CHECK(pos >= 4);
+    CHECK(be32(f->buf + pos - 4) == size);
+    CHECK(!memcmp(saved, f->buf + pos - 4, size));
+    free(saved);
+
+    faam_metadata meta = {0};
+    meta.title = "After chapters";
+    f->pos = 0;
+    CHECK(faam_update_tags_stream_ext(&io, &meta, 0) == FAAM_OK);
+    faam_demuxer *d = open_mem(f, 0);
+    faam_chapter got[2];
+    uint32_t count = 0;
+    CHECK(faam_demuxer_get_chapters(d, got, 2, &count) == FAAM_OK && count == 2);
+    for (uint32_t i = 0; i < count; i++) {
+        CHECK(got[i].start_ms == chapters[i].start_ms);
+        CHECK(!strcmp(got[i].title, chapters[i].title));
+    }
+    faam_demuxer_close(&d);
+}
+
+static void test_unmodeled_atoms_preservation(void) {
+    memfile f = {0};
+    mux_opts o = { .frames = 5, .ticks = 1024 };
+    mux_file(&f, &o);
+
+    /* First create udta/meta/ilst via tag update */
+    faam_io io = mem_io(&f);
+    faam_metadata init_meta = {0}; init_meta.title = "Seed";
+    CHECK(faam_update_tags_stream(&io, &init_meta) == FAAM_OK);
+
+    /* Construct custom ilst bytes containing modeled + unmodeled atoms */
+    uint8_t custom_ilst[] = {
+        /* ilst header placeholder */
+        0, 0, 0, 0, 'i', 'l', 's', 't',
+        /* 1. \251nam (Title: "Original Title") */
+        0, 0, 0, 32, '\251', 'n', 'a', 'm',
+          0, 0, 0, 24, 'd', 'a', 't', 'a',
+          0, 0, 0, 1, 0, 0, 0, 0, 'O', 'r', 'i', 'g', 'i', 'n', 'a', 'l',
+        /* 2. \251grp (Grouping: "Grp") -> unmodeled */
+        0, 0, 0, 27, '\251', 'g', 'r', 'p',
+          0, 0, 0, 19, 'd', 'a', 't', 'a',
+          0, 0, 0, 1, 0, 0, 0, 0, 'G', 'r', 'p',
+        /* 3. desc (Description: "Dsc") -> unmodeled */
+        0, 0, 0, 27, 'd', 'e', 's', 'c',
+          0, 0, 0, 19, 'd', 'a', 't', 'a',
+          0, 0, 0, 1, 0, 0, 0, 0, 'D', 's', 'c',
+        /* 4. ---- (mean: "com.custom.namespace", name: "MYKEY", data: "MYVAL") */
+        0, 0, 0, 78, '-', '-', '-', '-',
+          0, 0, 0, 32, 'm', 'e', 'a', 'n', 0, 0, 0, 0, 'c', 'o', 'm', '.', 'c', 'u', 's', 't', 'o', 'm', '.', 'n', 'a', 'm', 'e', 's', 'p', 'a', 'c', 'e',
+          0, 0, 0, 17, 'n', 'a', 'm', 'e', 0, 0, 0, 0, 'M', 'Y', 'K', 'E', 'Y',
+          0, 0, 0, 21, 'd', 'a', 't', 'a', 0, 0, 0, 1, 0, 0, 0, 0, 'M', 'Y', 'V', 'A', 'L',
+        /* 5. covr (1st cover art: "IMG1") */
+        0, 0, 0, 28, 'c', 'o', 'v', 'r',
+          0, 0, 0, 20, 'd', 'a', 't', 'a', 0, 0, 0, 13, 0, 0, 0, 0, 'I', 'M', 'G', '1',
+        /* 6. covr (2nd cover art: "IMG2") -> extra cover */
+        0, 0, 0, 28, 'c', 'o', 'v', 'r',
+          0, 0, 0, 20, 'd', 'a', 't', 'a', 0, 0, 0, 13, 0, 0, 0, 0, 'I', 'M', 'G', '2',
+        /* 7. xyz1 (unknown 4cc: "RAW1234") -> unmodeled */
+        0, 0, 0, 15, 'x', 'y', 'z', '1', 'R', 'A', 'W', '1', '2', '3', '4'
+    };
+    uint32_t ilst_len = (uint32_t)sizeof(custom_ilst);
+    put32(custom_ilst, ilst_len);
+
+    /* Inject custom ilst into file */
+    long ilst_pos = find_tag(&f, "ilst", 0);
+    CHECK(ilst_pos > 8);
+    faam_atom_ref moov = {0}, mdat = {0};
+    uint64_t fsz = f.len;
+    CHECK(faam_atom_scan_top(&io, &moov, &mdat, &fsz) == FAAM_OK);
+    long meta_pos = find_tag(&f, "meta", 0);
+    long udta_pos = find_tag(&f, "udta", 0);
+    uint64_t ancestors[3] = { (uint64_t)(meta_pos - 4), (uint64_t)(udta_pos - 4), moov.offset };
+    uint32_t old_ilst_sz = be32(f.buf + ilst_pos - 4);
+    CHECK(faam_atom_resize(&io, (uint64_t)(ilst_pos - 4), old_ilst_sz, custom_ilst, ilst_len, ancestors, 3, &moov, &mdat, fsz) == FAAM_OK);
+
+    memfile chapter_file = {0};
+    CHECK(mem_write(&chapter_file, f.buf, (uint32_t)f.len) == (int32_t)f.len);
+    test_chapters_preserve_ilst(&chapter_file);
+    free(chapter_file.buf);
+
+    /* 1. Demuxer must report custom tag mean namespace */
+    faam_demuxer *d = open_mem(&f, 0);
+    faam_metadata meta_got;
+    CHECK(faam_demuxer_get_metadata(d, &meta_got) == FAAM_OK);
+    CHECK(meta_got.num_custom_tags == 1);
+    CHECK(!strcmp(meta_got.custom_tags[0].name, "MYKEY"));
+    CHECK(!strcmp(meta_got.custom_tags[0].value, "MYVAL"));
+    CHECK(meta_got.custom_tags[0].mean && !strcmp(meta_got.custom_tags[0].mean, "com.custom.namespace"));
+
+    /* 2. Update tags via faam_update_tags_stream (changing title) */
+    faam_metadata update_meta = meta_got;
+    update_meta.title = "New Updated Title";
+    f.pos = 0;
+    CHECK(faam_update_tags_stream(&io, &update_meta) == FAAM_OK);
+    faam_demuxer_close(&d);
+
+    /* Verify unmodeled atoms (\251grp, desc, xyz1, 2nd covr) and custom mean were preserved */
+    CHECK(find_tag(&f, "\251grp", 0) > 0);
+    CHECK(find_tag(&f, "desc", 0) > 0);
+    CHECK(find_tag(&f, "xyz1", 0) > 0);
+    long covr1 = find_tag(&f, "covr", 0);
+    CHECK(covr1 > 0);
+    long covr2 = find_tag(&f, "covr", covr1 + 4);
+    CHECK(covr2 > 0); /* 2nd covr preserved! */
+    CHECK(find_tag(&f, "com.custom.namespace", 0) > 0); /* custom mean preserved! */
+
+    d = open_mem(&f, 0);
+    CHECK(faam_demuxer_get_metadata(d, &meta_got) == FAAM_OK);
+    CHECK(!strcmp(meta_got.title, "New Updated Title"));
+    CHECK(meta_got.num_custom_tags == 1);
+    CHECK(meta_got.custom_tags[0].mean && !strcmp(meta_got.custom_tags[0].mean, "com.custom.namespace"));
+    faam_demuxer_close(&d);
+
+    /* 3. faam_update_tags_stream_ext with FAAM_TAG_UPDATE_CLEAR must drop unmodeled atoms from ilst */
+    faam_metadata clear_meta = {0};
+    clear_meta.title = "Clear Title";
+    f.pos = 0;
+    CHECK(faam_update_tags_stream_ext(&io, &clear_meta, FAAM_TAG_UPDATE_CLEAR) == FAAM_OK);
+    long new_ilst = find_tag(&f, "ilst", 0);
+    CHECK(new_ilst > 4);
+    uint32_t new_ilst_sz = be32(f.buf + new_ilst - 4);
+    long ilst_end = new_ilst - 4 + new_ilst_sz;
+    CHECK(find_tag_in_range(&f, "\251grp", new_ilst - 4, ilst_end) < 0);
+    CHECK(find_tag_in_range(&f, "desc", new_ilst - 4, ilst_end) < 0);
+    CHECK(find_tag_in_range(&f, "xyz1", new_ilst - 4, ilst_end) < 0);
+    CHECK(find_tag_in_range(&f, "covr", new_ilst - 4, ilst_end) < 0);
+    CHECK(find_tag_in_range(&f, "com.custom.namespace", new_ilst - 4, ilst_end) < 0);
+
+    free(f.buf);
+}
+
+static void test_mdta_unsupported(void) {
+    memfile f = {0};
+    mux_opts o = { .frames = 5, .ticks = 1024 };
+    mux_file(&f, &o);
+
+    /* First update tags to ensure udta/meta/hdlr exist */
+    faam_io io_init = mem_io(&f);
+    faam_metadata init_meta = {0}; init_meta.title = "Seed";
+    CHECK(faam_update_tags_stream(&io_init, &init_meta) == FAAM_OK);
+
+    /* Patch meta's hdlr from 'mdir' / 'mdirappl' to 'mdta' */
+    long meta_pos = find_tag(&f, "meta", 0);
+    CHECK(meta_pos > 0);
+    long hdlr_pos = find_tag(&f, "hdlr", meta_pos);
+    CHECK(hdlr_pos > 0);
+    /* hdlr payload: 4-byte ver/flags, 4-byte pre_defined, then 4-byte handler_type */
+    memcpy(f.buf + hdlr_pos + 12, "mdta", 4);
+
+    memfile ref = f;
+    ref.buf = (uint8_t *)malloc(f.len);
+    CHECK(ref.buf);
+    memcpy(ref.buf, f.buf, f.len);
+
+    faam_io io = mem_io(&f);
+    faam_metadata meta = {0}; meta.title = "Attempted Edit";
+    CHECK(faam_update_tags_stream(&io, &meta) == FAAM_ERR_UNSUPPORTED);
+    /* Buffer must be untouched! */
+    CHECK(f.len == ref.len && !memcmp(f.buf, ref.buf, f.len));
+
+    free(ref.buf);
+    free(f.buf);
+}
+
 int main(void) {
     test_status_contract();
     test_short_reads();
@@ -812,6 +996,8 @@ int main(void) {
     test_language();
     test_seek_failures();
     test_extended_moov();
+    test_unmodeled_atoms_preservation();
+    test_mdta_unsupported();
     printf("libfaam contract tests passed.\n");
     return 0;
 }
