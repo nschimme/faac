@@ -56,10 +56,15 @@ extern "C" {
 #define FAAD_VERSION_HEX \
     ((FAAD_VERSION_MAJOR << 16) | (FAAD_VERSION_MINOR << 8) | FAAD_VERSION_PATCH)
 
-/* Export/visibility marker. */
+/* Windows exports from the DLL build only (FAAD_BUILDING). No dllimport: the API
+ * has no data, so DLL and static consumers link the same way with no define. */
 #ifndef FAADAPI
 # if defined(_WIN32)
-#  define FAADAPI __declspec(dllexport)
+#  ifdef FAAD_BUILDING
+#   define FAADAPI __declspec(dllexport)
+#  else
+#   define FAADAPI
+#  endif
 # elif defined(__GNUC__) && (__GNUC__ >= 4)
 #  define FAADAPI __attribute__((visibility("default")))
 # else
