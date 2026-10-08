@@ -55,6 +55,7 @@ static void index_tag(tag_writer *w, const char *name, uint16_t value, uint16_t 
 }
 static void custom(tag_writer *w, const char *mean, const char *name, const char *value) {
     if (!name || !value) return;
+    if (!mean || !*mean) mean = "faac";
     size_t m = strlen(mean), n = strlen(name), v = strlen(value);
     if (m > UINT32_MAX - 48 || n > UINT32_MAX - 48 - m || v > UINT32_MAX - 48 - m - n) {
         w->error = FAAM_ERR_UNSUPPORTED; return;
@@ -66,7 +67,8 @@ static void custom(tag_writer *w, const char *mean, const char *name, const char
 }
 
 static void emit_ilst(tag_writer *w, uint32_t size, const faam_metadata *m,
-                      const faam_gapless_info *gapless, const uint8_t *smpb, uint32_t smpb_bytes) {
+                      const faam_gapless_info *gapless, const uint8_t *smpb, uint32_t smpb_bytes,
+                      const uint8_t *extra, uint32_t extra_bytes) {
     static const faam_metadata empty = {0};
     if (!m) m = &empty;
     header(w, size, "ilst");
@@ -96,19 +98,27 @@ static void emit_ilst(tag_writer *w, uint32_t size, const faam_metadata *m,
     } else if (smpb_bytes) bytes(w, smpb, smpb_bytes);
     if (m->num_custom_tags && !m->custom_tags) { w->error = FAAM_ERR_INVALID_ARG; return; }
     for (uint32_t i = 0; i < m->num_custom_tags && !w->error; i++)
-        custom(w, "faac", m->custom_tags[i].name, m->custom_tags[i].value);
+        custom(w, m->custom_tags[i].mean, m->custom_tags[i].name, m->custom_tags[i].value);
+    if (extra_bytes && extra) bytes(w, extra, extra_bytes);
+}
+
+faam_status faam_write_ilst_ext(const faam_metadata *metadata, const faam_gapless_info *gapless,
+                                const uint8_t *smpb, uint32_t smpb_bytes,
+                                const uint8_t *extra, uint32_t extra_bytes,
+                                faam_bytes_writer write, void *user, uint32_t *out_size) {
+    if (!out_size || (smpb_bytes && !smpb) || (extra_bytes && !extra)) return FAAM_ERR_INVALID_ARG;
+    tag_writer count = {0};
+    emit_ilst(&count, 0, metadata, gapless, smpb, smpb_bytes, extra, extra_bytes);
+    if (count.error) return count.error;
+    *out_size = (uint32_t)count.size;
+    if (!write) return FAAM_OK;
+    tag_writer output = {0}; output.write = write; output.user = user;
+    emit_ilst(&output, *out_size, metadata, gapless, smpb, smpb_bytes, extra, extra_bytes);
+    return output.error;
 }
 
 faam_status faam_write_ilst(const faam_metadata *metadata, const faam_gapless_info *gapless,
                             const uint8_t *smpb, uint32_t smpb_bytes,
                             faam_bytes_writer write, void *user, uint32_t *out_size) {
-    if (!out_size || (smpb_bytes && !smpb)) return FAAM_ERR_INVALID_ARG;
-    tag_writer count = {0};
-    emit_ilst(&count, 0, metadata, gapless, smpb, smpb_bytes);
-    if (count.error) return count.error;
-    *out_size = (uint32_t)count.size;
-    if (!write) return FAAM_OK;
-    tag_writer output = {0}; output.write = write; output.user = user;
-    emit_ilst(&output, *out_size, metadata, gapless, smpb, smpb_bytes);
-    return output.error;
+    return faam_write_ilst_ext(metadata, gapless, smpb, smpb_bytes, NULL, 0, write, user, out_size);
 }

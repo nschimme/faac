@@ -109,6 +109,7 @@ static bool esds_decoder_config(const uint8_t *p, uint32_t n, const uint8_t **as
 }
 
 static const char *own_string(faam_demuxer *d, const uint8_t *text, uint32_t len) {
+    if (!text) return NULL;
     if ((size_t)len > SIZE_MAX - sizeof(faam_owned_string) - 1) {
         d->error = FAAM_ERR_INSUFFICIENT_MEM;
         return NULL;
@@ -116,7 +117,7 @@ static const char *own_string(faam_demuxer *d, const uint8_t *text, uint32_t len
     faam_owned_string *s = (faam_owned_string *)AllocMemory(sizeof(*s) + (size_t)len + 1);
     if (!s) { d->error = FAAM_ERR_INSUFFICIENT_MEM; return NULL; }
     s->next = d->strings;
-    memcpy(s->text, text, len);
+    if (len) memcpy(s->text, text, len);
     s->text[len] = '\0';
     d->strings = s;
     return s->text;
@@ -138,6 +139,8 @@ static void parse_ilst_children(const uint8_t *buf, long offset, long end, struc
         long data_off = cur + 8;
 
         if (memcmp(name, "----", 4) == 0) {
+            const uint8_t *tagmean = NULL;
+            uint32_t tagmean_len = 0;
             const uint8_t *tagname = NULL;
             uint32_t tagname_len = 0;
             const uint8_t *tval = NULL;
@@ -148,7 +151,10 @@ static void parse_ilst_children(const uint8_t *buf, long offset, long end, struc
                 char sub_type[4];
                 memcpy(sub_type, buf + p + 4, 4);
                 if (sub_size < 8 || p + (long)sub_size > content_end) break;
-                if (memcmp(sub_type, "name", 4) == 0 && sub_size > 12) {
+                if (memcmp(sub_type, "mean", 4) == 0 && sub_size > 12) {
+                    tagmean = buf + p + 12;
+                    tagmean_len = sub_size - 12;
+                } else if (memcmp(sub_type, "name", 4) == 0 && sub_size > 12) {
                     tagname = buf + p + 12;
                     tagname_len = sub_size - 12;
                 } else if (memcmp(sub_type, "data", 4) == 0 && sub_size >= 16) {
@@ -175,6 +181,7 @@ static void parse_ilst_children(const uint8_t *buf, long offset, long end, struc
                     else {
                         d->custom_tags = tags;
                         meta->custom_tags = tags;
+                        tags[count].mean = tagmean_len ? own_string(d, tagmean, tagmean_len) : NULL;
                         tags[count].name = own_string(d, tagname, tagname_len);
                         tags[count].value = own_string(d, tval, tval_len);
                         meta->num_custom_tags++;

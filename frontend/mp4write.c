@@ -215,6 +215,7 @@ int mp4_add_custom_tag(const char *name, const char *value) {
         free(value_copy);
         return -1;
     }
+    g_mp4.custom[g_mp4.customcnt].mean = NULL;
     g_mp4.custom[g_mp4.customcnt].name = name_copy;
     g_mp4.custom[g_mp4.customcnt].value = value_copy;
     g_mp4.customcnt++;

@@ -152,7 +152,7 @@ static const help_t help_tag[] = {
      "album, albumsort, albumartist, albumartistsort, composer, composersort, year, comment, genre, "
      "compilation, track, disc, cover-art or custom. Repeatable", NULL},
     {"--clear",
-     "tag only: remove every existing tag before the other options apply", NULL},
+     "tag only: remove every existing tag before the other options apply (drops all metadata, including preserved/unmodeled tags)", NULL},
     {NULL, NULL, NULL}
 };
 
@@ -432,6 +432,7 @@ static const char *tag_apply(tag_ctx *t, int opt, char *arg)
         const char *n = own_utf8(&t->owned, name);
         const char *v = own_utf8(&t->owned, value);
         if (!n || !v) return "Couldn't add tag (out of memory).\n";
+        t->tags[meta->num_custom_tags].mean = NULL;
         t->tags[meta->num_custom_tags].name = n;
         t->tags[meta->num_custom_tags].value = v;
         meta->num_custom_tags++;
@@ -1671,7 +1672,7 @@ static int cmd_tag(int argc, char **argv)
         goto done;
     }
 
-    faam_status st = faam_update_tags_stream(&io, meta);
+    faam_status st = faam_update_tags_stream_ext(&io, meta, want_clear ? FAAM_TAG_UPDATE_CLEAR : 0);
     if (st != FAAM_OK) {
         fprintf(stderr, "Error updating tags on %s: %s\n", filepath, faam_strerror(st));
         goto done;
