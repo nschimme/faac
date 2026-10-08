@@ -95,9 +95,10 @@ static const help_t help_mux[] = {
     {"--fps <n[/d]>",
      "Video frame rate, a whole number or a fraction such as 30000/1001 (default: 30)", NULL},
     {"--encoder-delay <samples>",
-     "Leading priming samples, for gapless playback of audio (needs an audio track)", NULL},
+     "Leading priming samples, for gapless playback of audio (needs an audio track); counted in the "
+     "track's sample rate, which for HE-AAC is the core rate, as faam info prints it for a faac file", NULL},
     {"--padding-delay <samples>",
-     "Trailing padding samples, for gapless playback of audio; the total length is derived from the "
+     "Trailing padding samples in the same units as --encoder-delay; the total length is derived from the "
      "frames muxed", NULL},
     {"--sbr-signaling <mode>",
      "How the AAC track announces SBR/PS, which ADTS cannot say: none (default, decoder detects), "

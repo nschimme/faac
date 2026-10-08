@@ -953,10 +953,65 @@ faam_status faam_demuxer_get_major_brand(faam_demuxer *d, char out_brand[5])
     return FAAM_OK;
 }
 
+faam_status faam_demuxer_get_track_gapless(faam_demuxer *d, uint32_t track_id, faam_gapless_info *out_gapless)
+{
+    if (!d || !out_gapless) return FAAM_ERR_INVALID_ARG;
+    memset(out_gapless, 0, sizeof(*out_gapless));
+
+    faam_demuxer_track *tr = NULL;
+    for (uint32_t t = 0; t < d->num_tracks; t++) {
+        if (d->tracks[t].info.track_id == track_id) {
+            tr = &d->tracks[t];
+            break;
+        }
+    }
+    if (!tr) return FAAM_ERR_NO_TRACK;
+
+    /* iTunSMPB is file-level and counts in the first audio track's units, so it
+     * describes only that track; any other track has to rely on its own edit list. */
+    const faam_demuxer_track *first_audio = NULL;
+    for (uint32_t t = 0; t < d->num_tracks && !first_audio; t++)
+        if (d->tracks[t].info.track_type == FAAM_TRACK_AUDIO) first_audio = &d->tracks[t];
+    if (d->has_gapless && (tr == first_audio || !first_audio)) {
+        *out_gapless = d->gapless;
+        return FAAM_OK;
+    }
+
+    if (tr->has_elst && tr->elst_media_time < 0xFFFFFFFFULL) {
+        uint32_t delay = (uint32_t)tr->elst_media_time;
+        uint64_t edit = 0;
+        if (tr->info.timescale && d->movie_timescale) {
+            edit = (tr->elst_segment_duration * tr->info.timescale + d->movie_timescale / 2) / d->movie_timescale;
+        }
+        uint64_t used = delay + edit;
+        uint32_t padding = 0;
+        if (edit && tr->media_duration > used) {
+            padding = (uint32_t)(tr->media_duration - used);
+        }
+        out_gapless->encoder_delay = delay;
+        out_gapless->end_padding = padding;
+        out_gapless->total_samples = edit;
+    }
+    return FAAM_OK;
+}
+
 faam_status faam_demuxer_get_gapless(faam_demuxer *d, faam_gapless_info *out_gapless)
 {
     if (!d || !out_gapless) return FAAM_ERR_INVALID_ARG;
-    *out_gapless = d->gapless;
+    uint32_t first_audio_id = 0;
+    for (uint32_t t = 0; t < d->num_tracks; t++) {
+        if (d->tracks[t].info.track_type == FAAM_TRACK_AUDIO) {
+            first_audio_id = d->tracks[t].info.track_id;
+            break;
+        }
+    }
+    if (first_audio_id != 0) {
+        return faam_demuxer_get_track_gapless(d, first_audio_id, out_gapless);
+    }
+    if (d->num_tracks > 0) {
+        return faam_demuxer_get_track_gapless(d, d->tracks[0].info.track_id, out_gapless);
+    }
+    memset(out_gapless, 0, sizeof(*out_gapless));
     return FAAM_OK;
 }
 
