@@ -1081,6 +1081,203 @@ static void test_per_track_gapless(int mode) {
     free(f.buf);
 }
 
+/* ---- 9. corrupt sizes must not wrap ---- */
+
+/* A moov whose last child declares a size that is huge as an unsigned value: parsing must
+ * reject it instead of stepping with a wrapped (negative) length. The 32-bit size matters
+ * where long is 32 bits wide, the 64-bit one everywhere. */
+static void open_with_bad_child(const uint8_t *hdr, size_t hdr_len) {
+    memfile f = {0};
+    uint8_t ftyp[16];
+    put32(ftyp, 16); memcpy(ftyp + 4, "ftyp", 4); memcpy(ftyp + 8, "M4A ", 4); put32(ftyp + 12, 0);
+    mem_write(&f, ftyp, sizeof(ftyp));
+    uint8_t zeros[16] = {0};
+    uint8_t moov[8];
+    put32(moov, (uint32_t)(8 + 8 + hdr_len + sizeof(zeros))); memcpy(moov + 4, "moov", 4);
+    mem_write(&f, moov, sizeof(moov));
+    uint8_t filler[8];
+    put32(filler, 8); memcpy(filler + 4, "free", 4);
+    mem_write(&f, filler, sizeof(filler));
+    mem_write(&f, hdr, hdr_len);
+    mem_write(&f, zeros, sizeof(zeros));
+
+    f.pos = 0;
+    faam_io io = mem_io(&f);
+    faam_demuxer *d = NULL;
+    if (faam_demuxer_open(&io, &d) == FAAM_OK) {
+        uint32_t nt = 1;
+        CHECK(faam_demuxer_get_num_tracks(d, &nt) == FAAM_OK && nt == 0);
+        faam_demuxer_close(&d);
+    }
+    free(f.buf);
+}
+
+static void test_oversized_child_box(void) {
+    uint8_t big64[16] = { 0, 0, 0, 1, 't', 'r', 'a', 'k', 0x80, 0, 0, 0, 0, 0, 0, 0x10 };
+    open_with_bad_child(big64, sizeof(big64));
+    uint8_t max64[16] = { 0, 0, 0, 1, 't', 'r', 'a', 'k', 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xF8 };
+    open_with_bad_child(max64, sizeof(max64));
+    uint8_t big32[8] = { 0x90, 0, 0, 0, 't', 'r', 'a', 'k' };
+    open_with_bad_child(big32, sizeof(big32));
+}
+
+/* A co64 entry close to the signed limit plus a growing tag list moves it past INT64_MAX:
+ * the shift is modular arithmetic on the unsigned offset, not signed overflow. */
+static void test_chunk_offset_wrap(void) {
+    memfile f = {0};
+    mux_opts o = { .frames = 64, .ticks = 1024 };
+    mux_file(&f, &o);
+    make_faststart(&f);
+    /* The muxer writes one chunk, so no stco box has room for a wide entry; a constant-rate
+     * stts is exactly a one-entry co64 in size and is not read by a tag update. */
+    long i = find_tag(&f, "stts", 0);
+    CHECK(i > 0 && be32(f.buf + i - 4) == 24);
+    memcpy(f.buf + i, "co64", 4);
+    put32(f.buf + i + 8, 1);
+    const uint64_t big = 0x7FFFFFFFFFFFFFF0ULL;
+    put32(f.buf + i + 12, (uint32_t)(big >> 32));
+    put32(f.buf + i + 16, (uint32_t)big);
+
+    size_t before = f.len;
+    faam_io io = mem_io(&f);
+    faam_metadata meta = {0};
+    meta.title = "A title long enough that the tag list grows by more than sixteen bytes";
+    f.pos = 0;
+    CHECK(faam_update_tags_stream(&io, &meta) == FAAM_OK);
+    CHECK(f.len > before + 16);
+    uint64_t delta = f.len - before;
+
+    i = find_tag(&f, "co64", 0);
+    CHECK(i > 0 && be32(f.buf + i + 8) == 1);
+    CHECK(be64(f.buf + i + 12) == big + delta);
+    free(f.buf);
+}
+
+/* A tag edit that has to append to a container whose last child overruns it would write into
+ * that child; it must refuse and leave the file as it was. */
+static void test_overrunning_child_refused(void) {
+    memfile f = {0};
+    mux_opts o = { .frames = 8, .ticks = 1024 };
+    mux_file(&f, &o);
+    faam_io io = mem_io(&f);
+    faam_metadata meta = {0}; meta.title = "Seed";
+    f.pos = 0;
+    CHECK(faam_update_tags_stream(&io, &meta) == FAAM_OK);
+
+    /* The ilst is no longer recognised, and its size now runs one byte past meta. */
+    long i = find_tag(&f, "ilst", 0);
+    CHECK(i >= 4);
+    memcpy(f.buf + i, "free", 4);
+    put32(f.buf + i - 4, be32(f.buf + i - 4) + 1);
+
+    memfile ref = f;
+    ref.buf = (uint8_t *)malloc(f.len);
+    CHECK(ref.buf);
+    memcpy(ref.buf, f.buf, f.len);
+
+    meta.title = "A longer title for the second edit";
+    f.pos = 0;
+    CHECK(faam_update_tags_stream(&io, &meta) == FAAM_ERR_BAD_CONTAINER);
+    CHECK(f.len == ref.len && !memcmp(f.buf, ref.buf, f.len));
+    free(ref.buf);
+    free(f.buf);
+
+    /* Both editors append to moov when it has no udta, and the last track overruns it here. */
+    memfile g = {0};
+    mux_file(&g, &o);
+    long t = find_tag(&g, "trak", 0);
+    CHECK(t >= 4);
+    put32(g.buf + t - 4, be32(g.buf + t - 4) + 1);
+    memfile gref = g;
+    gref.buf = (uint8_t *)malloc(g.len);
+    CHECK(gref.buf);
+    memcpy(gref.buf, g.buf, g.len);
+    faam_io gio = mem_io(&g);
+    faam_chapter ch[1] = { { 0, "Chapter" } };
+    g.pos = 0;
+    CHECK(faam_update_chapters_stream(&gio, ch, 1) == FAAM_ERR_BAD_CONTAINER);
+    CHECK(g.len == gref.len && !memcmp(g.buf, gref.buf, g.len));
+    g.pos = 0;
+    CHECK(faam_update_tags_stream(&gio, &meta) == FAAM_ERR_BAD_CONTAINER);
+    CHECK(g.len == gref.len && !memcmp(g.buf, gref.buf, g.len));
+    free(gref.buf);
+    free(g.buf);
+
+    /* A udta whose size says "to the end" has no room after it for a sibling either. */
+    memfile h = {0};
+    mux_file(&h, &o);
+    faam_io hio = mem_io(&h);
+    h.pos = 0;
+    CHECK(faam_update_tags_stream(&hio, &meta) == FAAM_OK);
+    long u = find_tag(&h, "udta", 0);
+    CHECK(u >= 4);
+    put32(h.buf + u - 4, 0);
+    memfile href = h;
+    href.buf = (uint8_t *)malloc(h.len);
+    CHECK(href.buf);
+    memcpy(href.buf, h.buf, h.len);
+    h.pos = 0;
+    CHECK(faam_update_chapters_stream(&hio, ch, 1) == FAAM_ERR_BAD_CONTAINER);
+    CHECK(h.len == href.len && !memcmp(h.buf, href.buf, h.len));
+    free(href.buf);
+    free(h.buf);
+}
+
+/* A real file of equal-sized samples has far more of them than its moov has bytes, so the
+ * bound on a claimed count must come from the whole stream, not from the moov. */
+static void test_fixed_size_samples_beyond_moov(void) {
+    memfile f = {0};
+    mux_opts o = { .frames = 8, .ticks = 1024 };
+    mux_file(&f, &o);
+    long m = find_tag(&f, "moov", 0);
+    long z = find_tag(&f, "stsz", 0);
+    long c = find_tag(&f, "stsc", 0);
+    CHECK(m > 4 && z > 0 && c > 0);
+    CHECK(be32(f.buf + m - 4) < 1500);
+
+    /* The stream carries 4000 more bytes after moov, enough for 1500 one-byte samples. */
+    size_t old_len = f.len;
+    f.buf = (uint8_t *)realloc(f.buf, old_len + 4000);
+    CHECK(f.buf);
+    memset(f.buf + old_len, 0, 4000);
+    put32(f.buf + old_len, 4000);
+    memcpy(f.buf + old_len + 4, "free", 4);
+    f.len = f.cap = old_len + 4000;
+    put32(f.buf + z + 8, 1);
+    put32(f.buf + z + 12, 1500);
+    put32(f.buf + c + 4 + 4 + 4 + 4, 1500);
+
+    faam_demuxer *d = open_mem(&f, 0);
+    faam_track_info ti;
+    ti.struct_size = sizeof(ti);
+    CHECK(faam_demuxer_get_track_info(d, 0, &ti) == FAAM_OK);
+    CHECK(ti.total_frames == 1500);
+    faam_demuxer_close(&d);
+    free(f.buf);
+}
+
+/* Equal-sized samples and a chunk table can together claim far more samples than the file
+ * has bytes; the index must be sized by what could really be there. */
+static void test_claimed_samples_bounded(void) {
+    memfile f = {0};
+    mux_opts o = { .frames = 8, .ticks = 1024 };
+    mux_file(&f, &o);
+    long z = find_tag(&f, "stsz", 0);
+    long c = find_tag(&f, "stsc", 0);
+    CHECK(z > 0 && c > 0);
+    put32(f.buf + z + 8, 1);           /* every sample one byte */
+    put32(f.buf + z + 12, 50000000);   /* claimed sample count */
+    put32(f.buf + c + 4 + 4 + 4 + 4, 50000000); /* first entry: samples per chunk */
+
+    faam_demuxer *d = open_mem(&f, 0);
+    faam_track_info ti;
+    ti.struct_size = sizeof(ti);
+    CHECK(faam_demuxer_get_track_info(d, 0, &ti) == FAAM_OK);
+    CHECK(ti.total_frames <= f.len);
+    faam_demuxer_close(&d);
+    free(f.buf);
+}
+
 int main(void) {
     test_status_contract();
     test_short_reads();
@@ -1096,6 +1293,11 @@ int main(void) {
     test_extended_moov();
     test_unmodeled_atoms_preservation();
     test_mdta_unsupported();
+    test_oversized_child_box();
+    test_chunk_offset_wrap();
+    test_overrunning_child_refused();
+    test_fixed_size_samples_beyond_moov();
+    test_claimed_samples_bounded();
     printf("libfaam contract tests passed.\n");
     return 0;
 }
