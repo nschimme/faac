@@ -1927,6 +1927,7 @@ static int cmd_chapter(int argc, char **argv)
 
 int main(int argc, char **argv)
 {
+    cli_init_console();
 #ifdef _WIN32
     int wargc = 0;
     wchar_t **wargv = CommandLineToArgvW(GetCommandLineW(), &wargc);

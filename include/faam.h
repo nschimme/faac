@@ -68,8 +68,12 @@ extern "C" {
     FAAM_STR(FAAM_VERSION_MAJOR) "." FAAM_STR(FAAM_VERSION_MINOR) "." FAAM_STR(FAAM_VERSION_PATCH)
 
 #ifndef FAAMAPI
-# if defined(_WIN32)
+/* libfaam is a static library; define FAAM_DLL (and FAAM_BUILDING while building it) only
+ * for a shared build, so consumers of the static library never see dllimport. */
+# if defined(_WIN32) && defined(FAAM_DLL) && defined(FAAM_BUILDING)
 #  define FAAMAPI __declspec(dllexport)
+# elif defined(_WIN32) && defined(FAAM_DLL)
+#  define FAAMAPI __declspec(dllimport)
 # elif defined(__GNUC__) && (__GNUC__ >= 4)
 #  define FAAMAPI __attribute__((visibility("default")))
 # else
