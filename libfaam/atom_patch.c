@@ -116,7 +116,9 @@ static bool shift_chunk_offsets(const faam_io *io, uint64_t box_offset, uint32_t
         uint64_t off = entries_off + (uint64_t)i * entry_size;
         if (!io->seek(io->user_data, off) || faam_io_read_full(io, buf, entry_size) != (int32_t)entry_size) return false;
         uint64_t val = (entry_size == 8) ? read_u64_be(buf) : read_u32_be(buf);
-        val = (uint64_t)((int64_t)val + delta);
+        /* Chunk offsets wrap modulo 2^64 like the rest of the file arithmetic; a signed add
+         * on a corrupt offset would be undefined behavior. */
+        val += (uint64_t)delta;
         if (entry_size == 8) write_u64_be(buf, val); else write_u32_be(buf, (uint32_t)val);
         if (!io->seek(io->user_data, off) || io->write(io->user_data, buf, entry_size) != (int32_t)entry_size) return false;
     }
@@ -222,10 +224,29 @@ faam_status faam_atom_resize(const faam_io *io,
     return FAAM_OK;
 }
 
+/* A new child goes at the end of its container, so the children already there must end
+ * exactly where the container does; one that overruns would take the insertion into
+ * its own content. */
+bool faam_atom_children_fill(const faam_io *io, uint64_t pos, uint64_t end)
+{
+    while (pos < end) {
+        uint8_t hdr[8];
+        if (end - pos < 8 || !io->seek(io->user_data, pos) || faam_io_read_full(io, hdr, 8) != 8) return false;
+        uint32_t size = read_u32_be(hdr);
+        /* A size of 0 ("to the end") leaves nowhere after it to append. */
+        if (size < 8 || size > end - pos) return false;
+        pos += size;
+    }
+    return pos == end;
+}
+
 faam_status faam_atom_append_udta_child(const faam_io *io, const faam_atom_ref *udta,
                                         const faam_atom_ref *moov, const faam_atom_ref *mdat,
                                         uint64_t file_size, const uint8_t *child, uint32_t child_len)
 {
+    const faam_atom_ref *parent = udta->size >= 8 ? udta : moov;
+    if (!faam_atom_children_fill(io, parent->offset + 8, parent->offset + parent->size))
+        return FAAM_ERR_BAD_CONTAINER;
     if (udta->size >= 8) {
         uint64_t ancestors[2] = { udta->offset, moov->offset };
         return faam_atom_resize(io, udta->offset + udta->size, 0, child, child_len,
