@@ -170,6 +170,7 @@ typedef struct faam_track_config {
     const uint8_t  *codec_data;       /* Decoder config (AAC ASC / avcC / hvcC payload), at most 256 bytes */
     uint32_t        codec_data_len;   /* Length of codec extradata in bytes */
     uint32_t        flags;            /* FAAM_TRACK_* bits */
+    faam_gapless_info gapless;        /* Per-track priming/padding metadata for this track's edit list */
 } faam_track_config;
 
 /* FAAM_TRACK_ANNEXB (video only, needs the muxer-video build option): write_frame takes one
@@ -277,6 +278,12 @@ FAAMAPI faam_status faam_demuxer_get_codec_data(faam_demuxer *d, uint32_t track_
 FAAMAPI faam_status faam_demuxer_get_major_brand(faam_demuxer *d, char out_brand[5]);
 
 FAAMAPI faam_status faam_demuxer_get_gapless(faam_demuxer *d, faam_gapless_info *out_gapless);
+
+/* Reports gapless parameters for one track. The first audio track gets the file's iTunSMPB
+ * when present; every track otherwise uses its own edit list, with delay, padding and total
+ * in that track's timescale units. All zeros when neither exists. faam_demuxer_get_gapless()
+ * is this call for the first audio track. */
+FAAMAPI faam_status faam_demuxer_get_track_gapless(faam_demuxer *d, uint32_t track_id, faam_gapless_info *out_gapless);
 
 FAAMAPI faam_status faam_demuxer_get_metadata(faam_demuxer *d, faam_metadata *out_meta);
 

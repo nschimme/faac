@@ -879,16 +879,22 @@ static uint32_t movie_timescale_of(const faam_muxer *m)
 /* A writer that learns only the delay and padding (the frame count is final at
  * finalize, not at open) still gets an exact edit: whatever the first audio track
  * holds beyond them is the programme. */
+static const faam_gapless_info *track_gapless_info(const faam_muxer *m, const faam_muxer_track *tr)
+{
+    if (tr->cfg.gapless.encoder_delay || tr->cfg.gapless.end_padding || tr->cfg.gapless.total_samples)
+        return &tr->cfg.gapless;
+    return &m->cfg.gapless;
+}
+
 static void derive_total_samples(faam_muxer *m)
 {
-    faam_gapless_info *g = &m->cfg.gapless;
-    if (g->total_samples || !(g->encoder_delay || g->end_padding)) return;
     for (uint32_t t = 0; t < m->num_tracks; t++) {
-        const faam_muxer_track *tr = &m->tracks[t];
+        faam_muxer_track *tr = &m->tracks[t];
         if (tr->cfg.track_type != FAAM_TRACK_AUDIO) continue;
+        faam_gapless_info *g = (tr->cfg.gapless.encoder_delay || tr->cfg.gapless.end_padding || tr->cfg.gapless.total_samples) ? &tr->cfg.gapless : &m->cfg.gapless;
+        if (g->total_samples || !(g->encoder_delay || g->end_padding)) continue;
         uint64_t skip = (uint64_t)g->encoder_delay + g->end_padding;
         if (tr->bitrate_window.samples > skip) g->total_samples = tr->bitrate_window.samples - skip;
-        return;
     }
 }
 
@@ -951,15 +957,16 @@ static void write_moov(faam_muxer *m, bool frag)
 
         bool edit = false;
         uint64_t edit_duration = 0, edit_start = 0;
+        const faam_gapless_info *g = track_gapless_info(m, tr);
         /* A progressive file's programme length is always known by now (given, or derived
          * from the sample count), so an empty programme gets the empty edit that master's
          * writer produces. A fragmented file only knows the length when the caller said
          * so up front; a zero-length edit there would play nothing. */
-        if (tr->cfg.track_type == FAAM_TRACK_AUDIO && m->cfg.gapless.encoder_delay > 0 &&
-            (m->cfg.gapless.total_samples || !frag)) {
+        if (tr->cfg.track_type == FAAM_TRACK_AUDIO && g->encoder_delay > 0 &&
+            (g->total_samples || !frag)) {
             edit = true;
-            edit_duration = m->cfg.gapless.total_samples;
-            edit_start = m->cfg.gapless.encoder_delay;
+            edit_duration = ts ? (g->total_samples * (uint64_t)movie_timescale + ts / 2) / ts : 0;
+            edit_start = g->encoder_delay;
         }
 #ifdef FAAM_MUXER_VIDEO
         else if (edit_media_time(tr)) {
