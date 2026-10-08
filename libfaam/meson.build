@@ -56,7 +56,7 @@ if default_lib == 'shared' or default_lib == 'both'
     kwargs: libfaam_args + {
       'c_args': libfaam_args['c_args'] + ['-DFAAM_BUILDING'],
       # Same version as libfaac until the libraries are versioned together.
-      'version': '2.0.0',
+      'version': '3.0.0',
       'vs_module_defs': 'libfaam.def',
       'install': true,
     },
