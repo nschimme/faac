@@ -315,4 +315,8 @@ faam_status faam_atom_append_udta_child(const faam_io *io, const faam_atom_ref *
                                         const faam_atom_ref *moov, const faam_atom_ref *mdat,
                                         uint64_t file_size, const uint8_t *child, uint32_t child_len);
 
+/* True when the boxes in [pos, end) tile it exactly, so a child appended at `end` cannot land
+ * inside one that overruns its container. */
+bool faam_atom_children_fill(const faam_io *io, uint64_t pos, uint64_t end);
+
 #endif /* LIBFAAM_INTERNAL_H */
