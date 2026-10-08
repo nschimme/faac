@@ -155,6 +155,7 @@ static void test_ctts(void) {
     check_video_roundtrip(&f, NULL, 7);
 
     /* B-frames: ctts v0 with run-length entries, edit list starts at the first displayed frame. */
+    free(f.buf);
     memset(&f, 0, sizeof(f));
     mux_video(&f, k_cts, 7);
     const uint8_t *ctts = find_box(&f, "ctts", 0);
@@ -171,6 +172,7 @@ static void test_ctts(void) {
     /* Negative offsets switch to ctts version 1 and need no edit (earliest PTS is 0). */
     int32_t neg[7];
     for (unsigned i = 0; i < 7; i++) neg[i] = k_cts[i] - 6000;
+    free(f.buf);
     memset(&f, 0, sizeof(f));
     mux_video(&f, neg, 7);
     ctts = find_box(&f, "ctts", 0);
