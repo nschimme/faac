@@ -27,10 +27,11 @@
 
 
 static unsigned g_allocs;
+static long g_live;  /* blocks handed out and not yet freed */
 
-void *faam_counted_alloc(size_t size) { g_allocs++; return malloc(size); }
-void *faam_counted_realloc(void *block, size_t size) { g_allocs++; return realloc(block, size); }
-void faam_counted_free(void *block) { free(block); }
+void *faam_counted_alloc(size_t size) { g_allocs++; g_live++; return malloc(size); }
+void *faam_counted_realloc(void *block, size_t size) { g_allocs++; if (!block) g_live++; return realloc(block, size); }
+void faam_counted_free(void *block) { if (block) g_live--; free(block); }
 
 #define CHECK(c) do { if (!(c)) { \
     fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #c); exit(1); } } while (0)
@@ -75,8 +76,67 @@ static void write_frames(faam_muxer *m, bool video)
     }
 }
 
+/* A growing in-memory file for both directions. */
+typedef struct { uint8_t *buf; size_t len, cap, pos; } memfile;
+
+static int32_t mem_write(void *user, const void *data, uint32_t n)
+{
+    memfile *f = (memfile *)user;
+    if (f->pos + n > f->cap) {
+        f->cap = (f->pos + n) * 2;
+        f->buf = (uint8_t *)realloc(f->buf, f->cap);
+        CHECK(f->buf);
+    }
+    memcpy(f->buf + f->pos, data, n);
+    f->pos += n;
+    if (f->pos > f->len) f->len = f->pos;
+    return (int32_t)n;
+}
+static int32_t mem_read(void *user, void *out, uint32_t n)
+{
+    memfile *f = (memfile *)user;
+    size_t avail = f->pos < f->len ? f->len - f->pos : 0;
+    if (n > avail) n = (uint32_t)avail;
+    memcpy(out, f->buf + f->pos, n);
+    f->pos += n;
+    return (int32_t)n;
+}
+static bool mem_seek(void *user, uint64_t pos) { ((memfile *)user)->pos = (size_t)pos; return true; }
+static uint64_t mem_tell(void *user) { return ((memfile *)user)->pos; }
+
+/* A track that repeats a sample-table box (here a second stco, made out of its stsc) is
+ * corrupt, but opening and closing it must still return every block the demuxer took. */
+static void test_repeated_table_box(void)
+{
+    faam_muxer_config cfg;
+    CHECK(faam_muxer_config_init(&cfg, sizeof(cfg)) == FAAM_OK);
+    add_tracks(&cfg);
+    cfg.num_tracks = 1;
+    memfile f = {0};
+    faam_io io = { &f, mem_read, mem_write, mem_seek, mem_tell, NULL };
+    faam_muxer *m;
+    CHECK(faam_muxer_open(&cfg, &io, &m) == FAAM_OK);
+    write_frames(m, false);
+    CHECK(faam_muxer_finalize(m) == FAAM_OK);
+    faam_muxer_close(&m);
+
+    size_t at = 0;
+    for (; at + 4 <= f.len; at++) if (!memcmp(f.buf + at, "stsc", 4)) break;
+    CHECK(at + 4 <= f.len);
+    memcpy(f.buf + at, "stco", 4);
+
+    long before = g_live;
+    f.pos = 0;
+    faam_demuxer *d = NULL;
+    if (faam_demuxer_open(&io, &d) == FAAM_OK) faam_demuxer_close(&d);
+    CHECK(g_live == before);
+    free(f.buf);
+}
+
 int main(void)
 {
+    test_repeated_table_box();
+
     faam_muxer_config cfg;
     CHECK(faam_muxer_config_init(&cfg, sizeof(cfg)) == FAAM_OK);
     add_tracks(&cfg);
