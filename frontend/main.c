@@ -782,6 +782,20 @@ int main(int argc, char *argv[])
         goto cleanup;
     }
 
+    /* Refuse before encoding: the time is only applied once the MP4 is finalised. */
+    if (opts.container_mp4)
+    {
+        char time_msg[512];
+        uint32_t creation_time;
+        if (!resolve_creation_time(opts.creation_time_str, opts.input_filename,
+                                   &creation_time, time_msg, sizeof(time_msg)))
+        {
+            fprintf(stderr, "Error: %s", time_msg);
+            ret = 1;
+            goto cleanup;
+        }
+    }
+
     if (opts.verbose > 0 && libinfo.version)
     {
         char ver_buf[128];
