@@ -75,7 +75,7 @@ that compiles the sources directly must define the same macros: `PACKAGE`,
 `PACKAGE_VERSION`, `WORDS_BIGENDIAN` (`1` on big-endian targets, `0`
 otherwise), `MAX_CHANNELS` (`-Dmax-channels`, default 8) and, for a combined
 build with the encoder, `FAAC_SBR_DECIMATION`. Add `common/` and `include/`
-to the include path.
+to the include path. Define `FAAD_BUILDING` when building a Windows DLL.
 
 ## Supported streams
 
