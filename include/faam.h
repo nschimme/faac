@@ -212,6 +212,7 @@ typedef struct faam_frame_loc {
 typedef struct faam_custom_tag {
     const char *name;
     const char *value;
+    const char *mean;         /* Freeform namespace ('mean' atom), NULL = library default ("faac") */
 } faam_custom_tag;
 
 /* Strings, artwork, arrays, and their contents are borrowed until finalize/update.
@@ -408,7 +409,10 @@ FAAMAPI const char *faam_strerror(faam_status status);
  * borrowing rules. FAAM_ERR_BAD_CONTAINER means the file has no moov; a moov or one of
  * the boxes being edited with a 64-bit size header is FAAM_ERR_UNSUPPORTED, and the file
  * is left as it was. */
+#define FAAM_TAG_UPDATE_CLEAR 0x1 /* Drop all existing ilst atoms, including unmodeled ones */
+
 FAAMAPI faam_status faam_update_tags_stream(const faam_io *io, const faam_metadata *meta);
+FAAMAPI faam_status faam_update_tags_stream_ext(const faam_io *io, const faam_metadata *meta, uint32_t flags);
 FAAMAPI faam_status faam_update_chapters_stream(const faam_io *io, const faam_chapter *chapters, uint32_t count);
 
 #ifdef __cplusplus
