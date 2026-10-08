@@ -72,6 +72,15 @@ force archive selection. For a custom prefix, set `PKG_CONFIG_PATH` and the
 platform's shared-library runtime search path. Remove old FAAC include and
 library paths when migrating.
 
+### Building without Meson
+
+The Meson build writes a `config.h` that every source includes. A build system
+that compiles the sources directly must define the same macros: `PACKAGE`,
+`PACKAGE_VERSION`, `WORDS_BIGENDIAN` (`1` on big-endian targets, `0`
+otherwise), `MAX_CHANNELS` (`-Dmax-channels`, default 8), `FAAC_SBR_DECIMATION`
+(`-Dsbr-decimation`, default 1) and `FAAC_STATS` (`-Dstats`). Add `common/` and
+`include/` to the include path. Define `FAAC_BUILDING` when building a Windows DLL.
+
 ## Supported streams
 
 | Feature | Support and requirements |
