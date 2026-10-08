@@ -433,7 +433,7 @@ The muxer's behavior:
   with the values as given.
 - With a delay of 0 and a padding or total, only `iTunSMPB` is written, no edit
   list.
-- Each audio track receives its own edit list, with the segment duration scaled to the movie timescale and the media time in that track's timescale units.
+- Each audio track receives its own edit list, with the segment duration scaled to the movie timescale and the media time in that track's timescale units. The movie timescale is the highest audio track timescale, so every track's edit length converts back to its exact sample count.
 - Per-track gapless info can be provided via `faam_track_config.gapless`.
 
 The demuxer reports `iTunSMPB` when present (second field the delay, third the

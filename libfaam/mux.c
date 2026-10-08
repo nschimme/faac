@@ -867,13 +867,16 @@ static void update_bitrates(faam_muxer_track *tr) {
 }
 
 /* The audio rate keeps the gapless edit sample-exact; milliseconds would
- * truncate segment_duration. */
+ * truncate segment_duration. With several audio rates the highest one is used:
+ * an edit converted up to a finer tick and rounded back to the track's own rate
+ * returns the original sample count, while converting down loses it. */
 static uint32_t movie_timescale_of(const faam_muxer *m)
 {
+    uint32_t best = 0;
     for (uint32_t t = 0; t < m->num_tracks; t++)
-        if (m->tracks[t].cfg.track_type == FAAM_TRACK_AUDIO && m->tracks[t].cfg.timescale)
-            return m->tracks[t].cfg.timescale;
-    return 1000;
+        if (m->tracks[t].cfg.track_type == FAAM_TRACK_AUDIO && m->tracks[t].cfg.timescale > best)
+            best = m->tracks[t].cfg.timescale;
+    return best ? best : 1000;
 }
 
 /* A writer that learns only the delay and padding (the frame count is final at
