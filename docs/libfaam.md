@@ -443,6 +443,12 @@ by `faam_demuxer_get_track_gapless()` from that track's own edit list (media tim
 segment duration converted to track timescale as total, and `mdhd` media duration beyond
 media time plus segment as padding). `faam_demuxer_get_gapless()` queries the first audio track.
 
+On macOS, `afinfo` and `afconvert` did not apply the gapless information of
+the `isom` files tested (a progressive file with a video track, and fragmented
+files): they reported the generic AAC decoder delay, 2112 priming and no
+remainder samples, although `encoder_delay` and `end_padding` were set. The
+same information in an M4A file is applied. The values are still written.
+
 `faam_metadata` holds the iTunes tags: title, artist, album, album artist,
 composer and their sort forms, genre, year, comment, encoder, compilation flag,
 track and disc numbers with totals, cover art and any number of custom
