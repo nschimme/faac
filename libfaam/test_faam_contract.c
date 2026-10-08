@@ -403,6 +403,28 @@ static void test_gapless(void) {
     faam_demuxer_close(&d);
     free(tiny.buf);
 
+    /* Saturation must also hold beyond a single frame; a nonempty one-frame
+     * programme must retain its exact sample count. */
+    for (unsigned i = 0; i < 2; i++) {
+        memfile short_file = {0};
+        mux_opts os = { .frames = i ? 1 : 2, .ticks = 1024,
+                        .gapless = { i ? 100 : 2000, i ? 200 : 1000, 0 } };
+        uint64_t total = i ? 724 : 0;
+        mux_file(&short_file, &os);
+        e = find_tag(&short_file, "elst", 0);
+        CHECK(e > 0 && be32(short_file.buf + e + 12) == total);
+        CHECK(be32(short_file.buf + e + 16) == os.gapless.encoder_delay);
+        d = open_mem(&short_file, 0);
+        CHECK(faam_demuxer_get_gapless(d, &g) == FAAM_OK);
+        CHECK(g.encoder_delay == os.gapless.encoder_delay &&
+              g.end_padding == os.gapless.end_padding && g.total_samples == total);
+        CHECK(faam_demuxer_get_track_gapless(d, 1, &g) == FAAM_OK);
+        CHECK(g.encoder_delay == os.gapless.encoder_delay &&
+              g.end_padding == os.gapless.end_padding && g.total_samples == total);
+        faam_demuxer_close(&d);
+        free(short_file.buf);
+    }
+
     /* No frames at all behaves the same. */
     memfile none = {0};
     mux_opts on = { .frames = 0, .ticks = 1024, .gapless = { 1024, 0, 0 } };
@@ -986,10 +1008,86 @@ static void test_mdta_unsupported(void) {
     free(f.buf);
 }
 
+static void test_per_track_gapless(int mode) {
+    memfile f = {0};
+    faam_muxer_config cfg;
+    CHECK(faam_muxer_config_init(&cfg, sizeof(cfg)) == FAAM_OK);
+
+    faam_track_config tc1 = { .struct_size = sizeof(tc1) };
+    tc1.track_type = FAAM_TRACK_AUDIO; tc1.codec_id = FAAM_CODEC_AAC; tc1.track_id = 1;
+    tc1.timescale = tc1.sample_rate = 44100; tc1.channels = 2;
+    tc1.codec_data = asc_lc_44k; tc1.codec_data_len = ASC_LEN;
+    if (mode != 2) tc1.gapless = (faam_gapless_info){ 1024, 500, 0 };
+    CHECK(faam_muxer_config_add_track(&cfg, &tc1, NULL) == FAAM_OK);
+
+    faam_track_config tc2 = { .struct_size = sizeof(tc2) };
+    tc2.track_type = FAAM_TRACK_AUDIO; tc2.codec_id = FAAM_CODEC_AAC; tc2.track_id = 2;
+    tc2.timescale = tc2.sample_rate = 48000; tc2.channels = 2;
+    static const uint8_t asc_lc_48k[ASC_LEN] = { 0x11, 0x90 };
+    tc2.codec_data = asc_lc_48k; tc2.codec_data_len = ASC_LEN;
+    tc2.gapless = (faam_gapless_info){ 1040, 600, 0 };
+    CHECK(faam_muxer_config_add_track(&cfg, &tc2, NULL) == FAAM_OK);
+
+    faam_io io = mem_io(&f);
+    faam_muxer *m = NULL;
+    CHECK(faam_muxer_open(&cfg, &io, &m) == FAAM_OK);
+
+    /* Distinct file-level values make accidental reuse on track 2 observable. */
+    faam_gapless_info file_gapless = { 2112, 700, 109828 };
+    if (mode == 1) CHECK(faam_muxer_set_gapless(m, &file_gapless) == FAAM_OK);
+
+    uint8_t frame[16] = {0};
+    for (int i = 0; i < 110; i++) {
+        CHECK(faam_muxer_write_frame(m, 1, frame, 10, 1024, 0, true) == FAAM_OK);
+        CHECK(faam_muxer_write_frame(m, 2, frame, 10, 1024, 0, true) == FAAM_OK);
+    }
+    CHECK(faam_muxer_finalize(m) == FAAM_OK);
+    faam_muxer_close(&m);
+
+    faam_demuxer *d = open_mem(&f, 0);
+    faam_gapless_info g1 = {0}, g2 = {0};
+    CHECK(faam_demuxer_get_track_gapless(d, 1, &g1) == FAAM_OK);
+    CHECK(faam_demuxer_get_track_gapless(d, 2, &g2) == FAAM_OK);
+
+    if (mode == 1) {
+        CHECK(find_tag(&f, "iTunSMPB", 0) > 0);
+        CHECK(g1.encoder_delay == file_gapless.encoder_delay &&
+              g1.end_padding == file_gapless.end_padding && g1.total_samples == file_gapless.total_samples);
+    } else if (mode == 2) {
+        CHECK(find_tag(&f, "iTunSMPB", 0) < 0);
+        CHECK(g1.encoder_delay == 0 && g1.end_padding == 0 && g1.total_samples == 0);
+        faam_gapless_info g = { 1, 2, 3 };
+        CHECK(faam_demuxer_get_gapless(d, &g) == FAAM_OK);
+        CHECK(g.encoder_delay == 0 && g.end_padding == 0 && g.total_samples == 0);
+    } else {
+        CHECK(g1.encoder_delay == 1024 && g1.end_padding == 500 && g1.total_samples == 111116);
+    }
+    CHECK(g2.encoder_delay == 1040 && g2.end_padding == 600 && g2.total_samples == 111000);
+
+    long e1 = find_tag(&f, "elst", 0);
+    CHECK(e1 > 0);
+    long e2 = e1;
+    if (mode != 2) {
+        CHECK(be32(f.buf + e1 + 12) == 111116 && be32(f.buf + e1 + 16) == 1024);
+        e2 = find_tag(&f, "elst", e1 + 4);
+        CHECK(e2 > 0);
+    }
+    /* Movie ticks must round back to track 2's own 48000 Hz sample units. */
+    uint32_t exp2_dur = (uint32_t)((111000ULL * 44100 + 48000 / 2) / 48000);
+    CHECK(be32(f.buf + e2 + 12) == exp2_dur && be32(f.buf + e2 + 16) == 1040);
+    if (mode == 2) CHECK(find_tag(&f, "elst", e2 + 4) < 0);
+
+    faam_demuxer_close(&d);
+    free(f.buf);
+}
+
 int main(void) {
     test_status_contract();
     test_short_reads();
     test_gapless();
+    test_per_track_gapless(0);
+    test_per_track_gapless(1);
+    test_per_track_gapless(2);
     test_udta_creation();
     test_chapter_counts();
     test_creation_time();
