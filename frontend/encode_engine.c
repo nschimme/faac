@@ -329,8 +329,13 @@ static bool finalize_mp4(faac_encoder *hEncoder, const encode_options_t *opts, u
         mp4_set_decoder_config((unsigned char *)asc_data, asc_size);
     }
     char time_warn[512];
-    uint32_t creation_time = resolve_creation_time(opts->creation_time_str, opts->input_filename,
-                                                   time_warn, sizeof(time_warn));
+    uint32_t creation_time;
+    if (!resolve_creation_time(opts->creation_time_str, opts->input_filename,
+                               &creation_time, time_warn, sizeof(time_warn)))
+    {
+        finalize_log(log_cb, user_data, 1, "%s", time_warn);
+        return false;
+    }
     if (time_warn[0] && opts->verbose)
         finalize_log(log_cb, user_data, 0, "%s", time_warn);
     mp4_set_creation_time(creation_time);

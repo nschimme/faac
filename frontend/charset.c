@@ -251,23 +251,49 @@ const char *load_cover_art(const char *path, uint8_t **data, uint64_t *size)
     return err;
 }
 
-uint32_t resolve_creation_time(const char *spec, const char *input_filename,
-                               char *warn, size_t warn_size)
+/* The muxer takes 32-bit Unix seconds; a wider or negative value would wrap
+   into a different date, so it is refused instead. */
+static bool unix_seconds_fit(long long v)
+{
+    return v >= 0 && (unsigned long long)v <= 0xFFFFFFFFULL;
+}
+
+/* 0: parsed into *t, 1: not a number, 2: does not fit 32-bit Unix seconds. */
+static int parse_unix_seconds(const char *str, uint32_t *t)
+{
+    char *endptr;
+    errno = 0;
+    long long v = strtoll(str, &endptr, 10);
+    if (errno == ERANGE)
+        return 2;
+    if (errno != 0 || *endptr != '\0')
+        return 1;
+    if (!unix_seconds_fit(v))
+        return 2;
+    *t = (uint32_t)v;
+    return 0;
+}
+
+bool resolve_creation_time(const char *spec, const char *input_filename,
+                           uint32_t *out, char *msg, size_t msg_size)
 {
     uint32_t t = 0;
-    char *endptr;
 
-    warn[0] = '\0';
+    msg[0] = '\0';
     if (!spec)
     {
         const char *sde = getenv("SOURCE_DATE_EPOCH");
         if (sde)
         {
-            errno = 0;
-            t = (uint32_t)strtoul(sde, &endptr, 10);
-            if (errno != 0 || *endptr != '\0')
+            int rc = parse_unix_seconds(sde, &t);
+            if (rc == 2)
             {
-                snprintf(warn, warn_size, "invalid SOURCE_DATE_EPOCH %s, ignoring\n", sde);
+                snprintf(msg, msg_size, "SOURCE_DATE_EPOCH %s is out of range (0 to 4294967295)\n", sde);
+                return false;
+            }
+            if (rc == 1)
+            {
+                snprintf(msg, msg_size, "invalid SOURCE_DATE_EPOCH %s, ignoring\n", sde);
                 t = 0;
             }
         }
@@ -285,30 +311,48 @@ uint32_t resolve_creation_time(const char *spec, const char *input_filename,
             mtime = st.st_mtime;
 #endif
             if (ok)
+            {
+                if (!unix_seconds_fit((long long)mtime))
+                {
+                    snprintf(msg, msg_size, "creation time of %s is out of range (0 to 4294967295)\n", input_filename);
+                    return false;
+                }
                 t = (uint32_t)mtime;
+            }
             else
-                snprintf(warn, warn_size, "couldn't stat() input file %s, defaulting to 0\n", input_filename);
+                snprintf(msg, msg_size, "couldn't stat() input file %s, defaulting to 0\n", input_filename);
         }
         else
         {
-            snprintf(warn, warn_size, "cannot use --creation-time auto with stdin, defaulting to 0\n");
+            snprintf(msg, msg_size, "cannot use --creation-time auto with stdin, defaulting to 0\n");
         }
     }
     else if (!strcmp(spec, "now"))
     {
-        t = (uint32_t)time(NULL);
+        long long now = (long long)time(NULL);
+        if (!unix_seconds_fit(now))
+        {
+            snprintf(msg, msg_size, "the clock is out of range for a creation time (0 to 4294967295)\n");
+            return false;
+        }
+        t = (uint32_t)now;
     }
     else
     {
-        errno = 0;
-        t = (uint32_t)strtoul(spec, &endptr, 10);
-        if (errno != 0 || *endptr != '\0')
+        int rc = parse_unix_seconds(spec, &t);
+        if (rc == 2)
         {
-            snprintf(warn, warn_size, "invalid creation time %s, defaulting to 0\n", spec);
+            snprintf(msg, msg_size, "creation time %s is out of range (0 to 4294967295)\n", spec);
+            return false;
+        }
+        if (rc == 1)
+        {
+            snprintf(msg, msg_size, "invalid creation time %s, defaulting to 0\n", spec);
             t = 0;
         }
     }
-    return t;
+    *out = t;
+    return true;
 }
 
 bool cli_file_exists(const char *path)

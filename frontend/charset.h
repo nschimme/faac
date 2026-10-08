@@ -50,10 +50,11 @@ const char *load_cover_art(const char *path, uint8_t **data, uint64_t *size);
 
 /* Resolve a --creation-time value to Unix seconds: "auto" is the mtime of
    input_filename, "now" the current time, otherwise decimal seconds; NULL
-   spec uses SOURCE_DATE_EPOCH. A value that cannot be used gives 0 and a
-   newline-terminated reason in warn (empty when all is well). */
-uint32_t resolve_creation_time(const char *spec, const char *input_filename,
-                               char *warn, size_t warn_size);
+   spec uses SOURCE_DATE_EPOCH. Returns false, with a newline-terminated error
+   in msg, for a value outside 0..4294967295, which the file cannot hold. Text
+   that is not a number gives 0 and a warning in msg (empty when all is well). */
+bool resolve_creation_time(const char *spec, const char *input_filename,
+                           uint32_t *out, char *msg, size_t msg_size);
 
 /* Parse a genre argument (number or string name) into ID3v1 genre_id and genre_name */
 bool parse_genre(const char *arg, uint16_t *genre_id, const char **genre_name);

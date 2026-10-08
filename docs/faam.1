@@ -177,7 +177,8 @@ Creation and modification time of the file.
 .B auto
 uses the modification time of the first input,
 .B now
-the current time, and a number is a Unix time in seconds that fits 32 bits.
+the current time, and a number is a Unix time in seconds that fits 32 bits;
+larger or negative values are refused.
 Without the option the
 .B SOURCE_DATE_EPOCH
 environment variable is used when set, otherwise the time is left unset (0).

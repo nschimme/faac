@@ -1194,7 +1194,10 @@ static int cmd_mux(int argc, char **argv)
     }
 
     /* The first input stands in for "auto"; it is the file the user is converting. */
-    cfg.creation_time = resolve_creation_time(creation_spec, input_files[0], time_warn, sizeof(time_warn));
+    if (!resolve_creation_time(creation_spec, input_files[0], &cfg.creation_time, time_warn, sizeof(time_warn))) {
+        fprintf(stderr, "Error: %s", time_warn);
+        goto done;
+    }
     if (time_warn[0]) fprintf(stderr, "Warning: %s", time_warn);
 
     if (tags.given) cfg.metadata = &tags.meta;
