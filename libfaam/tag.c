@@ -200,6 +200,10 @@ faam_status faam_update_tags_stream_ext(const faam_io *io, const faam_metadata *
         /* No existing ilst: insert it as a new child at the end of meta's
          * current content instead of at meta_offset+12, so an existing hdlr
          * (or anything else already inside meta) isn't clobbered. */
+        if (!faam_atom_children_fill(io, meta_atom.offset + 12, meta_atom.offset + meta_atom.size)) {
+            FreeMemory(buf);
+            return FAAM_ERR_BAD_CONTAINER;
+        }
         ancestors[0] = meta_atom.offset;
         ancestors[1] = udta.offset;
         ancestors[2] = moov.offset;

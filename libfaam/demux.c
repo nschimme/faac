@@ -255,14 +255,17 @@ static void parse_boxes_recursive(const uint8_t *buf, long offset, long end, str
         memcpy(type, buf + cur + 4, 4);
 
         long header_size = 8;
-        if (box_size == 1 && cur + 16 <= end) {
+        if (box_size == 1) {
+            if (cur + 16 > end) break;
             box_size = read_u64_be(buf + cur + 8);
             header_size = 16;
         } else if (box_size == 0) {
-            box_size = end - cur;
+            box_size = (uint64_t)(end - cur);
         }
 
-        if (box_size < (uint64_t)header_size || cur + (long)box_size > end) break;
+        /* Compared unsigned: a size above LONG_MAX (64-bit sizes, or any size where long
+         * is 32 bits) would turn negative as a long and pass the check. */
+        if (box_size < (uint64_t)header_size || box_size > (uint64_t)(end - cur)) break;
 
         long payload_offset = cur + header_size;
         long payload_end = cur + (long)box_size;
@@ -416,7 +419,9 @@ static void parse_boxes_recursive(const uint8_t *buf, long offset, long end, str
                 memcpy(tr->codec_data, asc, asc_len);
                 tr->codec_data_len = asc_len;
             }
-        } else if (memcmp(type, "stts", 4) == 0 && current_trak_idx >= 0 && payload_offset + 8 <= payload_end) {
+        } else if (memcmp(type, "stts", 4) == 0 && current_trak_idx >= 0 && !tb->stts[current_trak_idx] && payload_offset + 8 <= payload_end) {
+            /* A track's sample tables come once; a repeated box is corrupt, and replacing the
+             * table would drop the earlier allocation, so the first one wins like the edit list. */
             uint32_t entries = read_u32_be(buf + payload_offset + 4);
             if (entries > 0 && entries <= (uint64_t)(payload_end - payload_offset - 8) / 8) {
                 tb->num_stts[current_trak_idx] = entries;
@@ -428,7 +433,7 @@ static void parse_boxes_recursive(const uint8_t *buf, long offset, long end, str
                 }
             }
 #ifdef FAAM_MUXER_VIDEO
-        } else if (memcmp(type, "stss", 4) == 0 && current_trak_idx >= 0 && payload_offset + 8 <= payload_end) {
+        } else if (memcmp(type, "stss", 4) == 0 && current_trak_idx >= 0 && !tb->stss[current_trak_idx] && payload_offset + 8 <= payload_end) {
             uint32_t entries = read_u32_be(buf + payload_offset + 4);
             if (entries > 0 && entries <= (uint64_t)(payload_end - payload_offset - 8) / 4) {
                 tb->num_stss[current_trak_idx] = entries;
@@ -438,7 +443,7 @@ static void parse_boxes_recursive(const uint8_t *buf, long offset, long end, str
                     tb->stss[current_trak_idx][e] = read_u32_be(buf + payload_offset + 8 + (uint64_t)e * 4);
                 }
             }
-        } else if (memcmp(type, "ctts", 4) == 0 && current_trak_idx >= 0 && payload_offset + 8 <= payload_end) {
+        } else if (memcmp(type, "ctts", 4) == 0 && current_trak_idx >= 0 && !tb->ctts[current_trak_idx] && payload_offset + 8 <= payload_end) {
             uint32_t entries = read_u32_be(buf + payload_offset + 4);
             if (entries > 0 && entries <= (uint64_t)(payload_end - payload_offset - 8) / 8) {
                 tb->ctts[current_trak_idx] = (STTSEntry *)AllocMemory(entries * sizeof(STTSEntry));
@@ -473,7 +478,7 @@ static void parse_boxes_recursive(const uint8_t *buf, long offset, long end, str
                 d->tracks[current_trak_idx].has_elst = true;
                 break;
             }
-        } else if (memcmp(type, "stsz", 4) == 0 && current_trak_idx >= 0 && payload_offset + 12 <= payload_end) {
+        } else if (memcmp(type, "stsz", 4) == 0 && current_trak_idx >= 0 && !tb->num_stsz[current_trak_idx] && payload_offset + 12 <= payload_end) {
             tb->fixed_size[current_trak_idx] = read_u32_be(buf + payload_offset + 4);
             uint32_t sample_count = read_u32_be(buf + payload_offset + 8);
             if (sample_count > 0 && (tb->fixed_size[current_trak_idx] || sample_count <= (uint64_t)(payload_end - payload_offset - 12) / 4) && (uint64_t)sample_count * sizeof(faam_sample) <= SIZE_MAX) {
@@ -487,7 +492,7 @@ static void parse_boxes_recursive(const uint8_t *buf, long offset, long end, str
                     }
                 }
             }
-        } else if (memcmp(type, "stsc", 4) == 0 && current_trak_idx >= 0 && payload_offset + 8 <= payload_end) {
+        } else if (memcmp(type, "stsc", 4) == 0 && current_trak_idx >= 0 && !tb->stsc[current_trak_idx] && payload_offset + 8 <= payload_end) {
             uint32_t entries = read_u32_be(buf + payload_offset + 4);
             if (entries > 0 && entries <= (uint64_t)(payload_end - payload_offset - 8) / 12) {
                 tb->num_stsc[current_trak_idx] = entries;
@@ -499,7 +504,7 @@ static void parse_boxes_recursive(const uint8_t *buf, long offset, long end, str
                     tb->stsc[current_trak_idx][e].sample_description_index = read_u32_be(buf + payload_offset + 8 + (uint64_t)e * 12 + 8);
                 }
             }
-        } else if (memcmp(type, "stco", 4) == 0 && current_trak_idx >= 0 && payload_offset + 8 <= payload_end) {
+        } else if (memcmp(type, "stco", 4) == 0 && current_trak_idx >= 0 && !tb->stco[current_trak_idx] && payload_offset + 8 <= payload_end) {
             uint32_t chunks = read_u32_be(buf + payload_offset + 4);
             if (chunks > 0 && chunks <= (uint64_t)(payload_end - payload_offset - 8) / 4 && (uint64_t)chunks * sizeof(uint64_t) <= SIZE_MAX) {
                 tb->num_stco[current_trak_idx] = chunks;
@@ -510,7 +515,7 @@ static void parse_boxes_recursive(const uint8_t *buf, long offset, long end, str
                     }
                 }
             }
-        } else if (memcmp(type, "co64", 4) == 0 && current_trak_idx >= 0 && payload_offset + 8 <= payload_end) {
+        } else if (memcmp(type, "co64", 4) == 0 && current_trak_idx >= 0 && !tb->stco[current_trak_idx] && payload_offset + 8 <= payload_end) {
             uint32_t chunks = read_u32_be(buf + payload_offset + 4);
             if (chunks > 0 && chunks <= (uint64_t)(payload_end - payload_offset - 8) / 8) {
                 tb->num_stco[current_trak_idx] = chunks;
@@ -561,6 +566,9 @@ static faam_status faam_parse_stream(struct faam_demuxer *d, const uint8_t *buf,
             placed += per_chunk;
         }
         if (placed < n_samples) n_samples = (uint32_t)placed;
+        /* Equal-sized samples also have to fit in the file, however many the chunk tables claim. */
+        if (tb->fixed_size[t] && n_samples > (uint64_t)file_size / tb->fixed_size[t])
+            n_samples = (uint32_t)((uint64_t)file_size / tb->fixed_size[t]);
         if (n_samples == 0) continue;
 
         tr->samples = (faam_sample *)AllocMemory(n_samples * sizeof(faam_sample));
