@@ -121,6 +121,13 @@ def mvhd_ctime(buf):
     return struct.unpack_from(">I", buf, r[0] + 4)[0]
 
 
+def mvhd_ctime_any(buf):
+    r = find(buf, ("moov", "mvhd"))
+    if buf[r[0]] == 1:
+        return struct.unpack_from(">Q", buf, r[0] + 4)[0]
+    return struct.unpack_from(">I", buf, r[0] + 4)[0]
+
+
 def stts(buf):
     r = find(buf, ("moov", "trak", "mdia", "minf", "stbl", "stts"))
     n = struct.unpack_from(">I", buf, r[0] + 4)[0]
@@ -331,6 +338,24 @@ def run_all(t, d):
     r = t.faam_run(["-i", "lc.aac", "-o", "badct.m4a", "--creation-time", "soon"], d)
     check(r.returncode == 0 and b"invalid creation time" in r.stderr and mvhd_ctime(read(os.path.join(d, "badct.m4a"))) == 0,
           "invalid creation time warns and stores 0 like faac")
+
+    # Unix times past 2040 fit as version-1 boxes up to 2^32 - 1; anything else is refused, never truncated
+    r = t.faam_run(["-i", "lc.aac", "-o", "y2100.m4a", "--creation-time", "4102444800"], d)
+    check(r.returncode == 0 and mvhd_ctime_any(read(os.path.join(d, "y2100.m4a"))) == 4102444800 + 2082844800,
+          "creation time in 2100 stored in full")
+    for what, spec in {"year 2200": "7258118400", "2^32": "4294967296", "negative": "-1"}.items():
+        for exe, args, out in ((t.faam, ["-i", "lc.aac", "-o", "oor.m4a"], "oor.m4a"),
+                               (t.faac, ["-v0", "-q", "100", "-o", "oor_faac.m4a", "s.wav"], "oor_faac.m4a")):
+            name = os.path.basename(exe)
+            r = t.run(exe, args + ["--creation-time", spec], d)
+            check(r.returncode != 0 and b"creation time" in r.stderr and b"out of range" in r.stderr and
+                  not os.path.exists(os.path.join(d, out)), f"{name} refuses --creation-time {what}")
+            r = t.run(exe, args, d, {"SOURCE_DATE_EPOCH": spec})
+            check(r.returncode != 0 and b"SOURCE_DATE_EPOCH" in r.stderr and
+                  not os.path.exists(os.path.join(d, out)), f"{name} refuses SOURCE_DATE_EPOCH {what}")
+    r = t.faam_run(["-i", "lc.aac", "-o", "max32.m4a", "--creation-time", "4294967295"], d)
+    check(r.returncode == 0 and mvhd_ctime_any(read(os.path.join(d, "max32.m4a"))) == 4294967295 + 2082844800,
+          "largest 32-bit Unix time stored in full")
 
     # 3. overwrite protection
     r1 = t.faam_run(["-i", "lc.aac", "-o", "ow.m4a"], d)
