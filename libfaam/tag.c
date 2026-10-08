@@ -33,7 +33,56 @@ static faam_status append_ilst(void *user, const void *data, uint32_t bytes) {
     return FAAM_OK;
 }
 
-faam_status faam_update_tags_stream(const faam_io *io, const faam_metadata *meta)
+static faam_status read_atom(const faam_io *io, uint64_t offset, uint32_t size,
+                             uint8_t **out)
+{
+    uint8_t *atom = (uint8_t *)AllocMemory(size);
+    if (!atom) return FAAM_ERR_INSUFFICIENT_MEM;
+    if (!io->seek(io->user_data, offset) ||
+        faam_io_read_full(io, atom, size) != (int32_t)size) {
+        FreeMemory(atom);
+        return FAAM_ERR_IO_READ;
+    }
+    *out = atom;
+    return FAAM_OK;
+}
+
+static faam_status append_bytes(uint8_t **buffer, uint32_t *length,
+                                uint32_t *capacity, const uint8_t *data, uint32_t size)
+{
+    /* Atom lengths are 32-bit, so neither addition nor capacity growth may wrap. */
+    if (size > UINT32_MAX - *length) return FAAM_ERR_UNSUPPORTED;
+    uint32_t needed = *length + size;
+    if (needed > *capacity) {
+        uint32_t grown = *capacity ? *capacity : 256;
+        while (grown < needed) {
+            if (grown > UINT32_MAX / 2) { grown = needed; break; }
+            grown *= 2;
+        }
+        uint8_t *tmp = (uint8_t *)ReallocMemory(*buffer, grown);
+        if (!tmp) return FAAM_ERR_INSUFFICIENT_MEM;
+        *buffer = tmp;
+        *capacity = grown;
+    }
+    memcpy(*buffer + *length, data, size);
+    *length = needed;
+    return FAAM_OK;
+}
+
+static bool is_modeled_type(const char type[4]) {
+    static const char modeled[][4] = {
+        {'\251', 't', 'o', 'o'}, {'\251', 'A', 'R', 'T'}, {'s', 'o', 'a', 'r'}, {'\251', 'w', 'r', 't'}, {'s', 'o', 'c', 'o'},
+        {'\251', 'n', 'a', 'm'}, {'s', 'o', 'n', 'm'}, {'\251', 'a', 'l', 'b'}, {'s', 'o', 'a', 'l'}, {'a', 'A', 'R', 'T'},
+        {'s', 'o', 'a', 'a'}, {'\251', 'g', 'e', 'n'}, {'g', 'n', 'r', 'e'}, {'\251', 'd', 'a', 'y'}, {'\251', 'c', 'm', 't'},
+        {'c', 'p', 'i', 'l'}, {'t', 'r', 'k', 'n'}, {'d', 'i', 's', 'k'}
+    };
+    for (size_t i = 0; i < sizeof(modeled) / sizeof(modeled[0]); i++) {
+        if (!memcmp(type, modeled[i], 4)) return true;
+    }
+    return false;
+}
+
+faam_status faam_update_tags_stream_ext(const faam_io *io, const faam_metadata *meta, uint32_t flags)
 {
     if (!io || !meta) return FAAM_ERR_INVALID_ARG;
     if (!io->read || !io->write || !io->seek || !io->tell) return FAAM_ERR_UNSUPPORTED;
@@ -48,6 +97,22 @@ faam_status faam_update_tags_stream(const faam_io *io, const faam_metadata *meta
     int found = faam_atom_find_child(io, moov.offset + 8, moov.offset + moov.size, "udta", &udta);
     if (found > 0)
         found = faam_atom_find_child(io, udta.offset + 8, udta.offset + udta.size, "meta", &meta_atom);
+
+    if (meta_atom.size >= 12) {
+        faam_atom_ref hdlr_atom = { 0, 0 };
+        int hfound = faam_atom_find_child(io, meta_atom.offset + 12, meta_atom.offset + meta_atom.size, "hdlr", &hdlr_atom);
+        if (hfound == -2) return FAAM_ERR_UNSUPPORTED;
+        if (hfound > 0 && hdlr_atom.size >= 20) {
+            uint8_t hhdr[4];
+            if (!io->seek(io->user_data, hdlr_atom.offset + 16) || faam_io_read_full(io, hhdr, 4) != 4)
+                return FAAM_ERR_IO_READ;
+            if (!memcmp(hhdr, "mdta", 4))
+                return FAAM_ERR_UNSUPPORTED;
+        } else if (hfound < 0) {
+            return hfound == -2 ? FAAM_ERR_UNSUPPORTED : FAAM_ERR_IO_READ;
+        }
+    }
+
     if (found > 0)
         found = faam_atom_find_child(io, meta_atom.offset + 12, meta_atom.offset + meta_atom.size, "ilst", &ilst);
     if (found == -2) return FAAM_ERR_UNSUPPORTED;
@@ -55,45 +120,71 @@ faam_status faam_update_tags_stream(const faam_io *io, const faam_metadata *meta
 
     uint8_t *smpb = NULL;
     uint32_t smpb_len = 0;
-    for (uint64_t pos = ilst.offset + 8; ilst.size >= 8 && pos + 8 <= ilst.offset + ilst.size;) {
-        uint8_t hdr[8];
-        if (!io->seek(io->user_data, pos) || faam_io_read_full(io, hdr, 8) != 8)
-            return FAAM_ERR_IO_READ;
-        uint32_t size = read_u32_be(hdr);
-        if (size < 8 || size > ilst.offset + ilst.size - pos) break;
-        if (!memcmp(hdr + 4, "----", 4)) {
-            uint8_t *atom = (uint8_t *)AllocMemory(size);
-            if (!atom) return FAAM_ERR_INSUFFICIENT_MEM;
-            if (!io->seek(io->user_data, pos) || faam_io_read_full(io, atom, size) != (int32_t)size) {
-                FreeMemory(atom); return FAAM_ERR_IO_READ;
+    uint8_t *extra_buf = NULL;
+    uint32_t extra_len = 0, extra_cap = 0;
+
+    if (ilst.size >= 8 && !(flags & FAAM_TAG_UPDATE_CLEAR)) {
+        uint32_t covr_count = 0;
+        for (uint64_t pos = ilst.offset + 8; pos + 8 <= ilst.offset + ilst.size;) {
+            uint8_t hdr[8];
+            if (!io->seek(io->user_data, pos) || faam_io_read_full(io, hdr, 8) != 8) {
+                FreeMemory(smpb); FreeMemory(extra_buf); return FAAM_ERR_IO_READ;
             }
-            bool apple = false, name = false;
-            for (uint32_t off = 8; off + 12 <= size;) {
-                uint32_t sub = read_u32_be(atom + off);
-                if (sub < 12 || sub > size - off) break;
-                if (!memcmp(atom + off + 4, "mean", 4) && sub == 28 &&
-                    !memcmp(atom + off + 12, "com.apple.iTunes", 16)) apple = true;
-                if (!memcmp(atom + off + 4, "name", 4) && sub == 20 &&
-                    !memcmp(atom + off + 12, "iTunSMPB", 8)) name = true;
-                off += sub;
+            uint32_t size = read_u32_be(hdr);
+            if (size < 8 || size > ilst.offset + ilst.size - pos) break;
+
+            char type[4];
+            memcpy(type, hdr + 4, 4);
+
+            if (!memcmp(type, "----", 4)) {
+                uint8_t *atom = NULL;
+                faam_status st = read_atom(io, pos, size, &atom);
+                if (st != FAAM_OK) {
+                    FreeMemory(smpb); FreeMemory(extra_buf); return st;
+                }
+                bool apple = false, name = false;
+                for (uint32_t off = 8; off + 12 <= size;) {
+                    uint32_t sub = read_u32_be(atom + off);
+                    if (sub < 12 || sub > size - off) break;
+                    if (!memcmp(atom + off + 4, "mean", 4) && sub == 28 &&
+                        !memcmp(atom + off + 12, "com.apple.iTunes", 16)) apple = true;
+                    if (!memcmp(atom + off + 4, "name", 4) && sub == 20 &&
+                        !memcmp(atom + off + 12, "iTunSMPB", 8)) name = true;
+                    off += sub;
+                }
+                if (apple && name) {
+                    if (!smpb) { smpb = atom; smpb_len = size; atom = NULL; }
+                }
+                if (atom) FreeMemory(atom);
+            } else if ((!memcmp(type, "covr", 4) && ++covr_count > 1) ||
+                       (memcmp(type, "covr", 4) && !is_modeled_type(type))) {
+                uint8_t *atom = NULL;
+                faam_status st = read_atom(io, pos, size, &atom);
+                if (st == FAAM_OK)
+                    st = append_bytes(&extra_buf, &extra_len, &extra_cap, atom, size);
+                FreeMemory(atom);
+                if (st != FAAM_OK) {
+                    FreeMemory(smpb); FreeMemory(extra_buf); return st;
+                }
             }
-            if (apple && name) { smpb = atom; smpb_len = size; break; }
-            FreeMemory(atom);
+
+            pos += size;
         }
-        pos += size;
     }
+
     uint32_t ilst_len;
-    faam_status build = faam_write_ilst(meta, NULL, smpb, smpb_len, NULL, NULL, &ilst_len);
-    if (build != FAAM_OK) { FreeMemory(smpb); return build; }
-    if (ilst_len > UINT32_MAX - MFULL_PREFIX) { FreeMemory(smpb); return FAAM_ERR_UNSUPPORTED; }
+    faam_status build = faam_write_ilst_ext(meta, NULL, smpb, smpb_len, extra_buf, extra_len, NULL, NULL, &ilst_len);
+    if (build != FAAM_OK) { FreeMemory(smpb); FreeMemory(extra_buf); return build; }
+    if (ilst_len > UINT32_MAX - MFULL_PREFIX) { FreeMemory(smpb); FreeMemory(extra_buf); return FAAM_ERR_UNSUPPORTED; }
     /* A new meta needs its version/flags and handler ahead of the ilst; an existing
      * meta already has them, so the same buffer serves both by offset. */
     uint8_t *buf = (uint8_t *)AllocMemory(MFULL_PREFIX + ilst_len);
-    if (!buf) { FreeMemory(smpb); return FAAM_ERR_INSUFFICIENT_MEM; }
+    if (!buf) { FreeMemory(smpb); FreeMemory(extra_buf); return FAAM_ERR_INSUFFICIENT_MEM; }
     uint8_t *ilst_buf = buf + MFULL_PREFIX;
     ilst_buffer buffer = {ilst_buf, 0};
-    build = faam_write_ilst(meta, NULL, smpb, smpb_len, append_ilst, &buffer, &ilst_len);
+    build = faam_write_ilst_ext(meta, NULL, smpb, smpb_len, extra_buf, extra_len, append_ilst, &buffer, &ilst_len);
     FreeMemory(smpb);
+    FreeMemory(extra_buf);
     if (build != FAAM_OK) { FreeMemory(buf); return build; }
 
     uint64_t ancestors[3];
@@ -128,4 +219,9 @@ faam_status faam_update_tags_stream(const faam_io *io, const faam_metadata *meta
 
     FreeMemory(buf);
     return rc;
+}
+
+faam_status faam_update_tags_stream(const faam_io *io, const faam_metadata *meta)
+{
+    return faam_update_tags_stream_ext(io, meta, 0);
 }

@@ -293,7 +293,8 @@ rewrites the tags of
 .I file
 in place.
 Existing tags are kept unless removed, so only the given fields change;
-tags libfaam does not model, such as grouping or description, are not kept.
+tags libfaam does not model (such as grouping or description) and extra cover art images are preserved byte-for-byte in original relative order.
+Files using QuickTime keys metadata (mdta handler) are refused without modification.
 A file that cannot be read as an MP4 is refused and left untouched.
 The edit is not crash-safe: work on a copy of a file that matters.
 Text is converted to UTF-8.
@@ -343,7 +344,7 @@ Repeatable, up to 32 times.
 An unknown field is an error.
 .TP
 .BR \-\-clear
-Remove every existing tag before the other options apply.
+Remove every existing tag and preserved atom before the other options apply.
 
 .SH CHAPTER OPTIONS
 .TP

@@ -221,6 +221,10 @@ typedef faam_status (*faam_bytes_writer)(void *user, const void *data, uint32_t 
 faam_status faam_write_ilst(const faam_metadata *metadata, const faam_gapless_info *gapless,
                             const uint8_t *smpb, uint32_t smpb_bytes,
                             faam_bytes_writer write, void *user, uint32_t *out_size);
+faam_status faam_write_ilst_ext(const faam_metadata *metadata, const faam_gapless_info *gapless,
+                                const uint8_t *smpb, uint32_t smpb_bytes,
+                                const uint8_t *extra, uint32_t extra_bytes,
+                                faam_bytes_writer write, void *user, uint32_t *out_size);
 
 /* Endian utilities */
 static inline uint16_t read_u16_be(const uint8_t *b) {

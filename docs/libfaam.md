@@ -243,7 +243,11 @@ faam_status faam_muxer_get_info(const faam_muxer *m, uint32_t track_id, faam_mux
 void        faam_muxer_close(faam_muxer **m);                  /* sets *m = NULL */
 
 /* Editing finished files in place */
+#define FAAM_TAG_UPDATE_CLEAR 0x1 /* Drop all existing ilst atoms, including unmodeled ones */
+
 faam_status faam_update_tags_stream(const faam_io *io, const faam_metadata *meta);
+faam_status faam_update_tags_stream_ext(const faam_io *io, const faam_metadata *meta,
+                                        uint32_t flags);
 faam_status faam_update_chapters_stream(const faam_io *io, const faam_chapter *chapters,
                                         uint32_t count);
 ```
@@ -480,12 +484,16 @@ and writing. Their behavior:
   leave a damaged file. Work on a copy when the file matters.
 - A tag update keeps the chapters and the `iTunSMPB` atom; a chapter update
   keeps the tags.
-- The whole `ilst` is rebuilt from the `faam_metadata`, so tags not in it are
-  gone. Read the current tags with the demuxer first and change only what
-  should change (see the `tag` example below). That keeps the modeled fields
-  only: atoms libfaam does not model, such as grouping or description, are
-  dropped, and a freeform (`----`) tag of any namespace is returned as a custom
-  tag and written back under `faac`.
+- Modeled fields in `faam_metadata` are replaced or cleared as requested, while
+  atoms libfaam does not model (such as grouping `©grp`, description `desc`,
+  or unknown 4cc atoms) and extra cover art images beyond the 1st modeled cover
+  are preserved byte-for-byte in their original relative order. Freeform
+  (`----`) tags retain their original `mean` (`namespace`) atom as read into
+  `faam_custom_tag.mean` and written back unchanged (or "faac" if NULL).
+- Files whose `meta` uses the `mdta` handler (QuickTime keys metadata) return
+  `FAAM_ERR_UNSUPPORTED` without modifying the file.
+- Calling `faam_update_tags_stream_ext(io, meta, FAAM_TAG_UPDATE_CLEAR)` (or
+  `faam tag --clear`) intentionally drops all existing tags and unmodeled atoms.
 - A chapter update with a count of 0 writes an empty `chpl` atom. More than
   255 chapters, or a NULL title, is `FAAM_ERR_INVALID_ARG`.
 
