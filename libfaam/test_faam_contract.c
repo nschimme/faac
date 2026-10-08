@@ -611,6 +611,86 @@ static void test_chapter_counts(void) {
     free(f.buf);
 }
 
+/* ---- 6b. per-track gapless across different sample rates ---- */
+
+/* Payload offset of the n-th occurrence of a box type, or -1. */
+static long nth_tag(const memfile *f, const char *tag, unsigned n) {
+    long pos = 0;
+    for (unsigned i = 0; i <= n; i++) {
+        pos = find_tag(f, tag, pos);
+        if (pos < 0) return -1;
+        if (i < n) pos += 4;
+    }
+    return pos;
+}
+
+static void mux_two_rates(memfile *f, bool low_first, const faam_gapless_info *g1, uint32_t n1,
+                          const faam_gapless_info *g2, uint32_t n2) {
+    static const uint8_t asc_lc_48k[ASC_LEN] = { 0x11, 0x90 };
+    faam_muxer_config cfg;
+    CHECK(faam_muxer_config_init(&cfg, sizeof(cfg)) == FAAM_OK);
+    faam_track_config lo = { .struct_size = sizeof(lo) }, hi = lo;
+    lo.track_type = hi.track_type = FAAM_TRACK_AUDIO;
+    lo.codec_id = hi.codec_id = FAAM_CODEC_AAC;
+    lo.channels = hi.channels = 2;
+    lo.track_id = 1; lo.timescale = lo.sample_rate = 44100;
+    lo.codec_data = asc_lc_44k; lo.codec_data_len = ASC_LEN; lo.gapless = *g1;
+    hi.track_id = 2; hi.timescale = hi.sample_rate = 48000;
+    hi.codec_data = asc_lc_48k; hi.codec_data_len = ASC_LEN; hi.gapless = *g2;
+    CHECK(faam_muxer_config_add_track(&cfg, low_first ? &lo : &hi, NULL) == FAAM_OK);
+    CHECK(faam_muxer_config_add_track(&cfg, low_first ? &hi : &lo, NULL) == FAAM_OK);
+    faam_io io = mem_io(f);
+    faam_muxer *m = NULL;
+    CHECK(faam_muxer_open(&cfg, &io, &m) == FAAM_OK);
+    uint8_t frame[16] = {0};
+    for (uint32_t i = 0; i < n1 || i < n2; i++) {
+        if (i < n1) CHECK(faam_muxer_write_frame(m, 1, frame, 10, 1024, 0, true) == FAAM_OK);
+        if (i < n2) CHECK(faam_muxer_write_frame(m, 2, frame, 10, 1024, 0, true) == FAAM_OK);
+    }
+    CHECK(faam_muxer_finalize(m) == FAAM_OK);
+    faam_muxer_close(&m);
+}
+
+static void test_multitrack_gapless(void) {
+    /* The edit length is stored in movie ticks; both tracks' totals have to survive that
+     * conversion for arbitrary programme lengths, whichever track is first. */
+    for (uint32_t k = 0; k < 400; k++) {
+        bool low_first = k < 200;
+        uint32_t n1 = 110, n2 = 100 + k % 3;
+        uint32_t total2 = 99000 + k % 200;
+        faam_gapless_info g1 = { 1105, 700, n1 * 1024 - 1105 - 700 };
+        faam_gapless_info g2 = { 1067, n2 * 1024 - 1067 - total2, total2 };
+        memfile f = {0};
+        mux_two_rates(&f, low_first, &g1, n1, &g2, n2);
+
+        faam_demuxer *d = open_mem(&f, 0);
+        faam_gapless_info r1 = {0}, r2 = {0};
+        CHECK(faam_demuxer_get_track_gapless(d, 1, &r1) == FAAM_OK);
+        CHECK(faam_demuxer_get_track_gapless(d, 2, &r2) == FAAM_OK);
+        CHECK(r1.encoder_delay == g1.encoder_delay && r1.end_padding == g1.end_padding && r1.total_samples == g1.total_samples);
+        CHECK(r2.encoder_delay == g2.encoder_delay && r2.end_padding == g2.end_padding && r2.total_samples == g2.total_samples);
+        faam_demuxer_close(&d);
+
+        /* Each track's own durations are in its own timescale; the movie ticks are the finest rate. */
+        long mv = find_tag(&f, "mvhd", 0);
+        uint32_t movie_ts = 48000;
+        uint32_t d1 = (uint32_t)((uint64_t)n1 * 1024 * movie_ts / 44100), d2 = n2 * 1024;
+        CHECK(be32(f.buf + mv + 16) == movie_ts && be32(f.buf + mv + 20) == (d1 > d2 ? d1 : d2));
+        uint32_t media[2] = { n1 * 1024, n2 * 1024 }, rate[2] = { 44100, 48000 };
+        for (unsigned box = 0; box < 2; box++) {
+            unsigned t = low_first ? box : 1 - box;  /* index of the track stored at this position */
+            long md = nth_tag(&f, "mdhd", box), tk = nth_tag(&f, "tkhd", box), el = nth_tag(&f, "elst", box);
+            CHECK(md > 0 && tk > 0 && el > 0);
+            CHECK(be32(f.buf + md + 16) == rate[t] && be32(f.buf + md + 20) == media[t]);
+            CHECK(be32(f.buf + tk + 24) == (uint32_t)((uint64_t)media[t] * movie_ts / rate[t]));
+            const faam_gapless_info *g = t ? &g2 : &g1;
+            CHECK(be32(f.buf + el + 12) == (uint32_t)(((uint64_t)g->total_samples * movie_ts + rate[t] / 2) / rate[t]));
+            CHECK(be32(f.buf + el + 16) == g->encoder_delay);
+        }
+        free(f.buf);
+    }
+}
+
 /* ---- 7. creation time ---- */
 
 static void test_creation_time(void) {
@@ -1068,13 +1148,12 @@ static void test_per_track_gapless(int mode) {
     CHECK(e1 > 0);
     long e2 = e1;
     if (mode != 2) {
-        CHECK(be32(f.buf + e1 + 12) == 111116 && be32(f.buf + e1 + 16) == 1024);
+        /* Movie ticks are the finest audio rate, 48000 Hz here. */
+        CHECK(be32(f.buf + e1 + 12) == (uint32_t)((111116ULL * 48000 + 44100 / 2) / 44100) && be32(f.buf + e1 + 16) == 1024);
         e2 = find_tag(&f, "elst", e1 + 4);
         CHECK(e2 > 0);
     }
-    /* Movie ticks must round back to track 2's own 48000 Hz sample units. */
-    uint32_t exp2_dur = (uint32_t)((111000ULL * 44100 + 48000 / 2) / 48000);
-    CHECK(be32(f.buf + e2 + 12) == exp2_dur && be32(f.buf + e2 + 16) == 1040);
+    CHECK(be32(f.buf + e2 + 12) == 111000 && be32(f.buf + e2 + 16) == 1040);
     if (mode == 2) CHECK(find_tag(&f, "elst", e2 + 4) < 0);
 
     faam_demuxer_close(&d);
@@ -1287,6 +1366,7 @@ int main(void) {
     test_per_track_gapless(2);
     test_udta_creation();
     test_chapter_counts();
+    test_multitrack_gapless();
     test_creation_time();
     test_language();
     test_seek_failures();
