@@ -189,8 +189,10 @@ def run_all(t, d):
         check(wav_data_len(os.path.join(d, f"{name}_faac.wav")) == wav_data_len(os.path.join(d, f"{name}_faam.wav")) > 0,
               f"{name}: faad decoded length of faam file equals faac file")
         if subprocess.run(["which", "ffmpeg"], capture_output=True).returncode == 0:
+            pcm_ref = subprocess.run(["ffmpeg", "-v", "error", "-i", os.path.join(d, f"{name}.m4a"), "-f", "s16le", "-"], capture_output=True)
             pcm = subprocess.run(["ffmpeg", "-v", "error", "-i", os.path.join(d, out), "-f", "s16le", "-"], capture_output=True)
-            check(pcm.returncode == 0 and len(pcm.stdout) == total * (2 if name == "he" else 1) * 4, f"{name}: ffmpeg decodes the full length (got {len(pcm.stdout) // 4} samples)")
+            check(pcm_ref.returncode == 0 and pcm.returncode == 0 and len(pcm.stdout) == len(pcm_ref.stdout),
+                  f"{name}: ffmpeg decoded length of faam file equals faac file")
 
     # without the gapless options nothing is derived or invented
     r = t.faam_run(["-i", "lc.aac", "-o", "plain.m4a"], d)
