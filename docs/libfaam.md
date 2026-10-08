@@ -213,6 +213,7 @@ faam_status faam_demuxer_get_codec_data(faam_demuxer *d, uint32_t track_id,
                                         uint8_t *out_buf, uint32_t buf_cap, uint32_t *out_len);
 faam_status faam_demuxer_get_major_brand(faam_demuxer *d, char out_brand[5]);
 faam_status faam_demuxer_get_gapless(faam_demuxer *d, faam_gapless_info *out_gapless);
+faam_status faam_demuxer_get_track_gapless(faam_demuxer *d, uint32_t track_id, faam_gapless_info *out_gapless);
 faam_status faam_demuxer_get_metadata(faam_demuxer *d, faam_metadata *out_meta);
 faam_status faam_demuxer_get_chapters(faam_demuxer *d, faam_chapter *out_chapters,
                                       uint32_t cap, uint32_t *out_count);
@@ -432,17 +433,15 @@ The muxer's behavior:
   with the values as given.
 - With a delay of 0 and a padding or total, only `iTunSMPB` is written, no edit
   list.
-- The same edit list is written into every audio track, with the segment
-  duration in the movie timescale (the first audio track's rate) and the media
-  time unscaled, so it is right only when the audio tracks share a rate.
+- Each audio track receives its own edit list, with the segment duration scaled to the movie timescale and the media time in that track's timescale units.
+- Per-track gapless info can be provided via `faam_track_config.gapless`.
 
 The demuxer reports `iTunSMPB` when present (second field the delay, third the
-padding, fourth the total). Otherwise it uses the edit list of the first audio
-track that has one: the delay is its media time, the total is the segment
-duration converted to the first audio track's timescale, and the padding is the
-`mdhd` duration beyond media time plus segment, when positive. A video track's
-edit list is ignored. `faam_demuxer_get_gapless()` returns all zeros when
-neither exists.
+padding, fourth the total) for the first audio track, which is the track it
+counts in. Every other track, and a first track without `iTunSMPB`, is computed
+by `faam_demuxer_get_track_gapless()` from that track's own edit list (media time as delay,
+segment duration converted to track timescale as total, and `mdhd` media duration beyond
+media time plus segment as padding). `faam_demuxer_get_gapless()` queries the first audio track.
 
 `faam_metadata` holds the iTunes tags: title, artist, album, album artist,
 composer and their sort forms, genre, year, comment, encoder, compilation flag,
