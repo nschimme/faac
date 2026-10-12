@@ -355,10 +355,15 @@ int faacEncApplyConfig(faacEncStruct* hEncoder,
      * the low bands, where the de-emphasis leaves the most audible error. */
     hEncoder->aacquantCfg.treble_slope = (hEncoder->config.bitRate >= TREBLE_SLOPE_BITRATE)
         ? TREBLE_SLOPE_RICH : 1.0f;
-    /* The slope is per line, so it scales with the rate to keep the same
-     * de-emphasis in Hz as 44.1 kHz. */
-    if (hEncoder->sampleRate > 48000)
-        hEncoder->aacquantCfg.treble_slope *= ((float)hEncoder->sampleRate / 44100.0f);
+    /* The slope is per line, so it scales with the core rate to keep the same
+     * de-emphasis in Hz as 44.1 kHz. HE-AAC cores run at half the input rate. */
+    {
+        unsigned int coreRate = hEncoder->sampleRate;
+        if (hEncoder->config.aacObjectType == HE_V1)
+            coreRate /= 2;
+        if (coreRate > 48000)
+            hEncoder->aacquantCfg.treble_slope *= ((float)coreRate / 44100.0f);
+    }
 
     if (hEncoder->config.aacObjectType == HE_V1) {
         SBRContext *sCtx = hEncoder->sbrContext;
