@@ -397,6 +397,9 @@ struct faad_decoder {
         uint32_t sample_rate, channels, frame_samples, channel_mask, decoder_delay;
     } emitted_format;
     bool ps_seen;
+    bool spectral_downmix_active;
+    uint32_t spectral_downmix_channels;
+    uint32_t spectral_downmix_layout;
     uint32_t core_channels;
     uint32_t max_output_bytes;
 
@@ -435,6 +438,16 @@ struct faad_decoder {
 
     float *pcm; /* core output, then SBR output in place */
 };
+
+static inline uint32_t faad_downmix_lfe_channel(const struct faad_decoder *dec, uint32_t num_chs)
+{
+    if (dec->config.stream_format != FAAD_STREAM_RAW || !dec->asc_parsed
+        || dec->config.downmix_mode == FAAD_DOWNMIX_NONE)
+        return UINT32_MAX;
+    if (dec->asc.num_channels == 6 && num_chs == 6) return 5;
+    if (dec->asc.num_channels == 7 && num_chs == 8) return 7;
+    return UINT32_MAX;
+}
 
 /* Core-rate QMF delay; public metadata converts it to output samples. */
 #define FAAD_SBR_CORE_DELAY 481u
