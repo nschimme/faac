@@ -111,6 +111,16 @@ static inline void put_time(faam_muxer *m, uint64_t val, bool use64) {
 static inline void put_u8(faam_muxer *m, uint8_t val) { mem_write(m, &val, 1); }
 static inline void put_data(faam_muxer *m, const void *data, size_t size) { mem_write(m, data, size); }
 
+/* Run reserved fields through one copy path instead of repeating scalar stores. */
+static void put_zeros(faam_muxer *m, size_t size) {
+    static const uint8_t zeros[32] = {0};
+    while (size) {
+        size_t n = size < sizeof(zeros) ? size : sizeof(zeros);
+        mem_write(m, zeros, n);
+        size -= n;
+    }
+}
+
 static uint64_t start_atom(faam_muxer *m, const char *name) {
     uint64_t pos = m->io.tell(m->io.user_data) + m->staged_bytes;
     put_u32(m, 0);
@@ -959,11 +969,11 @@ static void write_moov(faam_muxer *m, bool frag)
     put_u32(m, use64_time ? (1U << 24) : 0);
     put_time(m, now, use64_time); put_time(m, now, use64_time);
     put_u32(m, movie_timescale); put_time(m, max_movie_dur, use64_time);
-    put_u32(m, MP4_FP1616_ONE); put_u16(m, MP4_FP0808_ONE); put_u16(m, 0); put_u32(m, 0); put_u32(m, 0);
-    put_u32(m, MP4_FP1616_ONE); put_u32(m, 0); put_u32(m, 0);
-    put_u32(m, 0); put_u32(m, MP4_FP1616_ONE); put_u32(m, 0);
-    put_u32(m, 0); put_u32(m, 0); put_u32(m, MP4_FP0230_ONE);
-    put_u32(m, 0); put_u32(m, 0); put_u32(m, 0); put_u32(m, 0); put_u32(m, 0); put_u32(m, 0);
+    put_u32(m, MP4_FP1616_ONE); put_u16(m, MP4_FP0808_ONE); put_zeros(m, 10);
+    put_u32(m, MP4_FP1616_ONE); put_zeros(m, 8);
+    put_zeros(m, 4); put_u32(m, MP4_FP1616_ONE); put_zeros(m, 4);
+    put_zeros(m, 8); put_u32(m, MP4_FP0230_ONE);
+    put_zeros(m, 24);
     uint32_t max_id = 0;
     for (uint32_t t = 0; t < m->num_tracks; t++)
         if (m->tracks[t].cfg.track_id > max_id) max_id = m->tracks[t].cfg.track_id;
@@ -979,10 +989,10 @@ static void write_moov(faam_muxer *m, bool frag)
         uint64_t tkhd = start_atom(m, "tkhd");
         put_u32(m, (use64_time ? (1U << 24) : 0) | 1);
         put_time(m, now, use64_time); put_time(m, now, use64_time);
-        put_u32(m, tr->cfg.track_id); put_u32(m, 0);
+        put_u32(m, tr->cfg.track_id); put_zeros(m, 4);
         put_time(m, track_dur_mv, use64_time);
-        put_u32(m, 0); put_u32(m, 0);
-        put_u16(m, 0); put_u16(m, 0); put_u16(m, tr->cfg.track_type == FAAM_TRACK_AUDIO ? MP4_FP0808_ONE : 0); put_u16(m, 0);
+        put_zeros(m, 8);
+        put_zeros(m, 4); put_u16(m, tr->cfg.track_type == FAAM_TRACK_AUDIO ? MP4_FP0808_ONE : 0); put_zeros(m, 2);
         {
             /* Display matrix: a, b, u, c, d, v, x, y, w. A clockwise quarter turn is
              * (0, 1, -1, 0), a half turn (-1, 0, 0, -1). */
@@ -1038,30 +1048,30 @@ static void write_moov(faam_muxer *m, bool frag)
         put_u32(m, use64_time ? (1U << 24) : 0);
         put_time(m, now, use64_time); put_time(m, now, use64_time);
         put_u32(m, ts); put_time(m, frag ? 0 : tr->bitrate_window.samples, use64_time);
-        put_u16(m, pack_language(tr->cfg.language)); put_u16(m, 0);
+        put_u16(m, pack_language(tr->cfg.language)); put_zeros(m, 2);
         end_atom(m, mdhd);
 
         uint64_t hdlr = start_atom(m, "hdlr");
-        put_u32(m, 0); put_u32(m, 0);
+        put_zeros(m, 8);
 #ifdef FAAM_MUXER_VIDEO
         if (tr->cfg.track_type == FAAM_TRACK_VIDEO) put_data(m, "vide", 4);
         else
 #endif
         put_data(m, "soun", 4);
-        put_u32(m, 0); put_u32(m, 0); put_u32(m, 0); put_u8(m, 0);
+        put_zeros(m, 13);
         end_atom(m, hdlr);
 
         uint64_t minf = start_atom(m, "minf");
 #ifdef FAAM_MUXER_VIDEO
         if (tr->cfg.track_type == FAAM_TRACK_VIDEO) {
             uint64_t vmhd = start_atom(m, "vmhd");
-            put_u32(m, 1); put_u16(m, 0); put_u16(m, 0); put_u16(m, 0); put_u16(m, 0);
+            put_u32(m, 1); put_zeros(m, 8);
             end_atom(m, vmhd);
         } else
 #endif
         {
             uint64_t smhd = start_atom(m, "smhd");
-            put_u32(m, 0); put_u16(m, 0); put_u16(m, 0);
+            put_zeros(m, 8);
             end_atom(m, smhd);
         }
 
@@ -1085,15 +1095,14 @@ static void write_moov(faam_muxer *m, bool frag)
                                                                        : (inband ? "avc3" : "avc1");
             const char *cfg_tag = (tr->cfg.codec_id == FAAM_CODEC_H265) ? "hvcC" : "avcC";
             uint64_t v_box = start_atom(m, v_tag);
-            put_u8(m, 0); put_u8(m, 0); put_u8(m, 0); put_u8(m, 0); put_u8(m, 0); put_u8(m, 0);
-            put_u16(m, 1); put_u16(m, 0); put_u16(m, 0);
-            put_u32(m, 0); put_u32(m, 0); put_u32(m, 0);
+            put_zeros(m, 6);
+            put_u16(m, 1); put_zeros(m, 4);
+            put_zeros(m, 12);
             put_u16(m, tr->cfg.width ? tr->cfg.width : 1920);
             put_u16(m, tr->cfg.height ? tr->cfg.height : 1080);
             put_u32(m, 0x00480000); put_u32(m, 0x00480000);
             put_u32(m, 0); put_u16(m, 1);
-            put_u8(m, 0); put_data(m, "FAAM Video", 10);
-            for (int k = 10; k < 31; k++) put_u8(m, 0);
+            put_zeros(m, 1); put_data(m, "FAAM Video", 10); put_zeros(m, 21);
             put_u16(m, 0x0018); put_u16(m, 0xFFFF);
 
             if (tr->codec_data_len > 0) {
@@ -1106,18 +1115,18 @@ static void write_moov(faam_muxer *m, bool frag)
 #endif
         {
             uint64_t mp4a = start_atom(m, "mp4a");
-            put_u8(m, 0); put_u8(m, 0); put_u8(m, 0); put_u8(m, 0); put_u8(m, 0); put_u8(m, 0);
-            put_u16(m, 1); put_u32(m, 0); put_u32(m, 0);
+            put_zeros(m, 6);
+            put_u16(m, 1); put_zeros(m, 8);
             put_u16(m, (uint16_t)(tr->cfg.channels ? tr->cfg.channels : 2));
             put_u16(m, tr->audio_sample_size);
-            put_u16(m, 0); put_u16(m, 0);
+            put_zeros(m, 4);
             put_u16(m, (uint16_t)(ts > UINT16_MAX ? UINT16_MAX : ts));
-            put_u16(m, 0);
+            put_zeros(m, 2);
 
             uint64_t esds = start_atom(m, "esds");
-            put_u32(m, 0);
+            put_zeros(m, 4);
             put_descriptor(m, 3, 3 + MP4_DESC_HDR + 13 + MP4_DESC_HDR + tr->codec_data_len + MP4_DESC_HDR + 1);
-            put_u16(m, 0); put_u8(m, 0);
+            put_zeros(m, 3);
             put_descriptor(m, 4, 13 + MP4_DESC_HDR + tr->codec_data_len);
             put_u8(m, MP4_OBJECT_TYPE_AUDIO_ISO_14496_3); put_u8(m, MP4_STREAM_TYPE_AUDIO);
             uint32_t bufferSizeDB = MP4_DECODER_BUFFER_BYTES_PER_CH * (tr->cfg.channels ? tr->cfg.channels : 2);
@@ -1167,7 +1176,7 @@ static void write_moov(faam_muxer *m, bool frag)
         end_atom(m, stsc);
 
         uint64_t stsz = start_atom(m, "stsz");
-        put_u32(m, 0); put_u32(m, 0); put_u32(m, tr->sample_count);
+        put_zeros(m, 8); put_u32(m, tr->sample_count);
         for (uint32_t i = 0; i < tr->sample_count; i++) {
             put_u32(m, tr->sample_sizes[i]);
         }
@@ -1210,12 +1219,12 @@ static void write_moov(faam_muxer *m, bool frag)
         uint64_t mehd = start_atom(m, "mehd");
         put_u32(m, 1U << 24);
         m->mehd_pos = mehd + 12;
-        put_u64(m, 0);
+        put_zeros(m, 8);
         end_atom(m, mehd);
         for (uint32_t t = 0; t < m->num_tracks; t++) {
             uint64_t trex = start_atom(m, "trex");
             put_u32(m, 0); put_u32(m, m->tracks[t].cfg.track_id);
-            put_u32(m, 1); put_u32(m, 0); put_u32(m, 0); put_u32(m, 0);
+            put_u32(m, 1); put_zeros(m, 12);
             end_atom(m, trex);
         }
         end_atom(m, mvex);
@@ -1243,8 +1252,8 @@ static void write_moov(faam_muxer *m, bool frag)
     uint64_t meta = start_atom(m, "meta");
     put_u32(m, 0);
     uint64_t hdlr2 = start_atom(m, "hdlr");
-    put_u32(m, 0); put_u32(m, 0); put_data(m, "mdirappl", 8);
-    put_u32(m, 0); put_u32(m, 0); put_u8(m, 0);
+    put_zeros(m, 8); put_data(m, "mdirappl", 8);
+    put_zeros(m, 9);
     end_atom(m, hdlr2);
 
     uint32_t ilst_size;
