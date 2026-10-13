@@ -30,6 +30,8 @@
 #define CHECK(c) do { if (!(c)) { \
     fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #c); exit(1); } } while (0)
 
+enum { DEMUXER_OPEN_MEMORY_LIMIT = 1500 };
+
 static unsigned g_allocs, g_fail_at;
 static long g_live;
 static size_t g_limit = SIZE_MAX, g_bytes, g_peak, g_largest;
@@ -166,6 +168,32 @@ static void test_repeated_table_box(void)
     free(f.buf);
 }
 
+static void test_demuxer_track_memory(void)
+{
+    faam_muxer_config cfg;
+    faam_track_config tracks[8];
+    CHECK(faam_muxer_config_init(&cfg, sizeof(cfg)) == FAAM_OK);
+    add_tracks(&cfg, tracks);
+    cfg.num_tracks = 1;
+
+    memfile f = {0};
+    faam_io io = { sizeof(faam_io), &f, mem_read, mem_write, mem_seek, mem_tell, NULL };
+    faam_muxer *m = NULL;
+    CHECK(faam_muxer_open(&cfg, &io, &m) == FAAM_OK);
+    CHECK(faam_muxer_finalize(m) == FAAM_OK);
+    faam_muxer_close(&m);
+    CHECK(!g_live);
+
+    reset(0);
+    faam_demuxer *d = NULL;
+    CHECK(faam_demuxer_open(NULL, &io, &d) == FAAM_OK);
+    /* A single-track file should not reserve all eight demux track records. */
+    CHECK(g_peak <= DEMUXER_OPEN_MEMORY_LIMIT);
+    faam_demuxer_close(&d);
+    CHECK(!g_live);
+    free(f.buf);
+}
+
 /* Exercise table growth, codec storage and open I/O cleanup under every
  * possible allocation failure. The sink never allocates itself. */
 static int32_t failing_write(void *, const void *, uint32_t);
@@ -292,6 +320,7 @@ int main(void)
     reset(0);
     test_repeated_table_box();
     CHECK(!g_live);
+    test_demuxer_track_memory();
 
     faam_muxer_config cfg;
     faam_track_config tracks[8];
