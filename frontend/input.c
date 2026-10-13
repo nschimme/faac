@@ -29,6 +29,7 @@
 
 #define PCM_16BIT_FLOAT_SCALE 32768.0f
 #define PCM_32BIT_FLOAT_SCALE 65536.0f
+#define INPUT_IO_BUFSIZE 65536
 
 
 typedef struct
@@ -224,6 +225,7 @@ pcmfile_t *wav_open_read(const char *name, bool rawinput)
       return NULL;
     }
   }
+  setvbuf(wave_f, NULL, _IOFBF, INPUT_IO_BUFSIZE);
 
   if (!rawinput) // header input
   {
