@@ -124,8 +124,9 @@ struct faam_demuxer {
     faam_chapter *chapters;  /* heap, sized by the chpl atom (at most 255) */
     uint32_t num_chapters;
 
-    faam_demuxer_track tracks[FAAM_MAX_TRACKS];
+    faam_demuxer_track *tracks;
     uint32_t num_tracks;
+    uint32_t tracks_capacity;
     uint32_t total_tracks;   /* trak boxes in the file, num_tracks of them held */
     uint32_t movie_timescale;
 
