@@ -255,6 +255,22 @@ static void parse_ilst_children(const uint8_t *buf, long offset, long end, struc
 }
 #undef FAAM_ILST_SET_STR
 
+static bool reserve_tracks(faam_demuxer *d, uint32_t need)
+{
+    if (need <= d->tracks_capacity) return true;
+    uint32_t capacity = d->tracks_capacity ? d->tracks_capacity * 2 : 1;
+    if (capacity < need) capacity = need;
+    if (capacity > FAAM_MAX_TRACKS) capacity = FAAM_MAX_TRACKS;
+    faam_demuxer_track *tracks = (faam_demuxer_track *)faam_grow_memory(
+        d->tracks, (size_t)d->num_tracks * sizeof(*tracks), (size_t)capacity * sizeof(*tracks));
+    if (!tracks) return false;
+    memset(tracks + d->tracks_capacity, 0,
+           (size_t)(capacity - d->tracks_capacity) * sizeof(*tracks));
+    d->tracks = tracks;
+    d->tracks_capacity = capacity;
+    return true;
+}
+
 /* Real files nest moov > trak > mdia > minf > stbl > stsd > mp4a and
  * udta > meta; a crafted file must not be able to exhaust the stack. */
 #define MAX_BOX_DEPTH 12
@@ -288,6 +304,10 @@ static void parse_boxes_recursive(const uint8_t *buf, long offset, long end, str
         if (memcmp(type, "trak", 4) == 0) {
             if (d->num_tracks < FAAM_MAX_TRACKS) {
                 current_trak_idx = (int)d->num_tracks;
+                if (!reserve_tracks(d, d->num_tracks + 1)) {
+                    d->error = FAAM_ERR_INSUFFICIENT_MEM;
+                    return;
+                }
                 d->num_tracks++;
                 d->tracks[current_trak_idx].info.struct_size = sizeof(faam_track_info);
                 memcpy(d->tracks[current_trak_idx].info.language, "und", 4);
@@ -918,6 +938,7 @@ faam_status faam_demuxer_close(faam_demuxer **handle)
         if (d->tracks[t].samples) FreeMemory(d->tracks[t].samples);
         FreeMemory(d->tracks[t].codec_data);
     }
+    FreeMemory(d->tracks);
     FreeMemory(d->cover_art_owned);
     FreeMemory(d->chapters);
     FreeMemory(d->custom_tags);
