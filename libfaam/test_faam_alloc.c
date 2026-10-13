@@ -35,7 +35,8 @@ enum { DEMUXER_OPEN_MEMORY_LIMIT = 1500 };
 static unsigned g_allocs, g_fail_at;
 static long g_live;
 static size_t g_limit = SIZE_MAX, g_bytes, g_peak, g_largest;
-typedef union { max_align_t align; struct { size_t size; } v; } allocation;
+/* Wide enough for any scalar the library stores; MSVC's C mode has no max_align_t. */
+typedef union { long double ld; double d; void *ptr; unsigned long long ull; struct { size_t size; } v; } allocation;
 
 void *faam_counted_alloc(size_t size)
 {
