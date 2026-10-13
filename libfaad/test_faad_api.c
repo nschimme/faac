@@ -551,7 +551,8 @@ static void test_ps_mono_downmix(void)
         assert(flags & FAAD_FRAME_CONCEALED);
         assert(!!(flags & FAAD_FRAME_SBR) == library.sbr_supported);
         assert(!!(flags & FAAD_FRAME_PS) == library.ps_supported);
-        assert(written == 2048 * expected_channels * sizeof(int16_t));
+        uint32_t expected_samples = library.sbr_supported ? 2048u : 1024u;
+        assert(written == expected_samples * expected_channels * sizeof(int16_t));
 
         info.struct_size = sizeof(info);
         assert(faad_decoder_get_info(dec, &info) == FAAD_OK);
