@@ -56,7 +56,8 @@ Lesser General Public License for more details.
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `frontend` | true | Build the `faac` command-line tool |
+| `encoder` | true | Build `libfaac` and the `faac` frontend |
+| `frontend` | true | Build the command-line tools |
 | `frontend-static` | false | Link the frontend executables to the static libraries (libfaac, libfaam) |
 | `max-channels` | 8 | Maximum number of channels (1-8) |
 | `muxer` | true | Build the `faam` command-line tool |
