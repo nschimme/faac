@@ -18,6 +18,7 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include <string.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -131,32 +132,36 @@ static inline int32_t read_pcm32(const int32_t *src, bool bigendian) {
 
 /* Endian utilities */
 static inline uint16_t read_u16_be(const uint8_t *b) {
-    return (uint16_t)((b[0] << 8) | b[1]);
+    uint16_t val;
+    memcpy(&val, b, sizeof(val));
+    return be16toh(val);
 }
 
 static inline uint32_t read_u32_be(const uint8_t *b) {
-    return ((uint32_t)b[0] << 24) | ((uint32_t)b[1] << 16) | ((uint32_t)b[2] << 8) | (uint32_t)b[3];
+    uint32_t val;
+    memcpy(&val, b, sizeof(val));
+    return be32toh(val);
 }
 
 static inline uint64_t read_u64_be(const uint8_t *b) {
-    return ((uint64_t)read_u32_be(b) << 32) | (uint64_t)read_u32_be(b + 4);
+    uint64_t val;
+    memcpy(&val, b, sizeof(val));
+    return be64toh(val);
 }
 
 static inline void write_u16_be(uint8_t *b, uint16_t val) {
-    b[0] = (uint8_t)(val >> 8);
-    b[1] = (uint8_t)val;
+    val = htobe16(val);
+    memcpy(b, &val, sizeof(val));
 }
 
 static inline void write_u32_be(uint8_t *b, uint32_t val) {
-    b[0] = (uint8_t)(val >> 24);
-    b[1] = (uint8_t)(val >> 16);
-    b[2] = (uint8_t)(val >> 8);
-    b[3] = (uint8_t)val;
+    val = htobe32(val);
+    memcpy(b, &val, sizeof(val));
 }
 
 static inline void write_u64_be(uint8_t *b, uint64_t val) {
-    write_u32_be(b, (uint32_t)(val >> 32));
-    write_u32_be(b + 4, (uint32_t)val);
+    val = htobe64(val);
+    memcpy(b, &val, sizeof(val));
 }
 
 #ifdef __cplusplus
