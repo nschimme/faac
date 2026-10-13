@@ -44,6 +44,7 @@ int32_t faam_io_read_full(const faam_io *io, void *buf, uint32_t n)
 {
     uint8_t *p = (uint8_t *)buf;
     uint32_t done = 0;
+    if (n > INT32_MAX) return -1; /* the callback's count is an int32_t */
     while (done < n) {
         int32_t r = io->read(io->user_data, p + done, n - done);
         if (r < 0 || (uint32_t)r > n - done) return -1;

@@ -758,7 +758,7 @@ static bool frag_should_close(const faam_muxer *m, const faam_muxer_track *tr, u
 faam_status faam_muxer_write_frame(faam_muxer *m, uint32_t track_id, const uint8_t *frame_buf, uint32_t frame_bytes, uint32_t duration_ticks, int32_t cts_offset, uint32_t frame_flags)
 {
     if (m && m->error) return m->error;
-    if (!m || m->finalized || !frame_buf || frame_bytes == 0 || (frame_flags & ~(uint32_t)FAAM_FRAME_KEYFRAME))
+    if (!m || m->finalized || !frame_buf || frame_bytes == 0 || frame_bytes > INT32_MAX || (frame_flags & ~(uint32_t)FAAM_FRAME_KEYFRAME))
         return FAAM_ERR_INVALID_ARG;
     const bool is_keyframe = frame_flags & FAAM_FRAME_KEYFRAME;
 
