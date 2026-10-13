@@ -57,7 +57,9 @@ endif
 
 subdir('docs')
 subdir('include')
-subdir('libfaac')
+if get_option('encoder')
+    subdir('libfaac')
+endif
 subdir('libfaam')
 
 if get_option('frontend')

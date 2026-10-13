@@ -1,10 +1,16 @@
+# Components. libfaam is always built.
+option('encoder',
+    description: 'Build the FAAC encoder library (libfaac) and the faac frontend',
+    type: 'boolean',
+    value: true)
+
 option('frontend',
-    description: 'Build the frontend',
+    description: 'Build the command-line tools',
     type: 'boolean',
     value: true)
 
 option('frontend-static',
-    description: 'Link the frontend executables to the static libfaac library',
+    description: 'Link the frontend executables to the static libraries',
     type: 'boolean',
     value: false)
 
