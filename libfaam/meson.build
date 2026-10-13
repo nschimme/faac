@@ -106,6 +106,15 @@ test_master_layout = executable(
 )
 test('faam_master_layout_test', test_master_layout)
 
+test_faststart = executable(
+  'test_faststart',
+  'test_faststart.c',
+  include_directories: libfaam_inc,
+  link_with: libfaam_static,
+  c_args: faam_args + ['-DFAAM_STATIC'],
+)
+test('faam_faststart_test', test_faststart)
+
 test_faam_media = executable(
   'test_faam_media',
   'test_faam_media.c',

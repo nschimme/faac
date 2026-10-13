@@ -23,6 +23,7 @@
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
 
 static int32_t wr(void *u, const void *p, uint32_t n) { return (int32_t)fwrite(p, 1, n, (FILE *)u); }
+static int32_t rd(void *u, void *p, uint32_t n) { return (int32_t)fread(p, 1, n, (FILE *)u); }
 static bool seek_to(void *u, uint64_t p) { return fseek((FILE *)u, (long)p, SEEK_SET) == 0; }
 static uint64_t tell_at(void *u) { return (uint64_t)ftell((FILE *)u); }
 static uint32_t u32(const unsigned char *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
@@ -39,9 +40,9 @@ static const unsigned char *child(const unsigned char *box, unsigned skip, const
     return NULL;
 }
 
-static void run_case(unsigned count, bool constant, bool wide_time) {
+static void run_case(unsigned count, bool constant, bool wide_time, bool faststart) {
     FILE *f = tmpfile(); CHECK(f);
-    faam_io io = { .struct_size = sizeof(faam_io) }; io.user_data = f; io.write = wr; io.seek = seek_to; io.tell = tell_at;
+    faam_io io = { .struct_size = sizeof(faam_io) }; io.user_data = f; io.read = rd; io.write = wr; io.seek = seek_to; io.tell = tell_at;
     faam_muxer_config cfg;
     faam_track_config cfg_tracks[8];
     CHECK(faam_muxer_config_init(&cfg, sizeof(cfg)) == FAAM_OK);
@@ -56,6 +57,7 @@ static void run_case(unsigned count, bool constant, bool wide_time) {
     memcpy(track.language, "ENG", 4);
     unsigned char asc[] = {0x12, 0x10}; track.codec_data = asc; track.codec_data_len = sizeof(asc);
     CHECK(test_append_track(&cfg, cfg_tracks, &track, NULL) == FAAM_OK);
+    if (faststart) cfg.flags |= FAAM_MUXER_FASTSTART;
     faam_muxer *m;
     CHECK(faam_muxer_open(&cfg, &io, &m) == FAAM_OK);
     unsigned char frame[300] = {0};
@@ -85,9 +87,18 @@ static void run_case(unsigned count, bool constant, bool wide_time) {
     unsigned char *data = malloc((size_t)length); CHECK(data);
     rewind(f); CHECK(fread(data, 1, (size_t)length, f) == (size_t)length); fclose(f);
     CHECK(u32(data) == 28 && !memcmp(data+8, "M4A \0\0\0\0M4A mp42isom", 20));
-    CHECK(u32(data+28) == 8 && !memcmp(data+32,"wide",4));
-    CHECK(u32(data+36) == bytes+8 && !memcmp(data+40,"mdat",4));
-    const unsigned char *moov = data + 44 + bytes;
+    size_t mdat_pos;
+    if (faststart) {
+        CHECK(u32(data + 28) == 8 && !memcmp(data + 32, "wide", 4));
+        CHECK(!memcmp(data + 40, "moov", 4));
+        mdat_pos = 36 + u32(data + 36);
+        CHECK(!memcmp(data + mdat_pos + 4, "mdat", 4));
+    } else {
+        CHECK(u32(data+28) == 8 && !memcmp(data+32,"wide",4));
+        CHECK(u32(data+36) == bytes+8 && !memcmp(data+40,"mdat",4));
+        mdat_pos = 36;
+    }
+    const unsigned char *moov = faststart ? data + 36 : data + 44 + bytes;
     CHECK(!memcmp(moov+4,"moov",4));
     const unsigned char *mvhd = child(moov,0,"mvhd");
     const unsigned char *trak = child(moov,0,"trak");
@@ -116,7 +127,7 @@ static void run_case(unsigned count, bool constant, bool wide_time) {
     const unsigned char *stsc = child(stbl,0,"stsc");
     CHECK(u32(stsc) == 28 && u32(stsc+12) == 1 && u32(stsc+16) == 1 && u32(stsc+20) == count && u32(stsc+24) == 1);
     const unsigned char *stco = child(stbl,0,"stco");
-    CHECK(u32(stco) == 20 && u32(stco+12) == 1 && u32(stco+16) == 44);
+    CHECK(u32(stco) == 20 && u32(stco+12) == 1 && u32(stco+16) == mdat_pos + 8);
     const unsigned char *stsz = child(stbl,0,"stsz");
     CHECK(u32(stsz+12) == 0 && u32(stsz+16) == count && u32(stsz) == 20 + 4*count);
     for (unsigned i = 0; i < count; i++) CHECK(u32(stsz+20+4*i) == (i < 44 ? 100 : 200));
@@ -128,11 +139,12 @@ static void run_case(unsigned count, bool constant, bool wide_time) {
 }
 
 int main(void) {
-    run_case(10, false, 0);
-    run_case(100, false, 0);
-    run_case(100, true, 0);
-    run_case(10, true, 0);
-    run_case(2, false, true);
+    run_case(10, false, 0, false);
+    run_case(10, false, 0, true);
+    run_case(100, false, 0, false);
+    run_case(100, true, 0, false);
+    run_case(10, true, 0, false);
+    run_case(2, false, true, false);
     puts("master layout: short, ABR, CBR, and 64-bit duration passed");
     return 0;
 }
