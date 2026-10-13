@@ -168,7 +168,9 @@ typedef enum faam_codec_id {
 } faam_codec_id;
 
 /* Abstract Stream I/O for embedded platforms (SPIFFS, SDMMC, RAM, network). Set struct_size to
- * sizeof(faam_io); a missing optional callback is NULL. */
+ * sizeof(faam_io); a missing optional callback is NULL. The callbacks return a signed 32-bit
+ * count, so the library never asks one read or write for more than INT32_MAX bytes: a caller
+ * input that would need that is refused with FAAM_ERR_INVALID_ARG before any I/O. */
 typedef struct faam_io {
     uint32_t struct_size;
     void    *user_data;
@@ -526,7 +528,8 @@ typedef struct faam_muxer_update_params {
 
 FAAMAPI faam_status faam_muxer_update(faam_muxer *m, const faam_muxer_update_params *params);
 
-/* duration_ticks is the DTS delta to the next frame in track timescale units.
+/* frame_bytes is at most INT32_MAX (FAAM_ERR_INVALID_ARG above it).
+ * duration_ticks is the DTS delta to the next frame in track timescale units.
  * cts_offset is PTS - DTS (negative allowed) for B-frame video; pass 0 for audio and
  * I/P-only video, which then writes no ctts box. Non-zero offsets need the muxer-video
  * build option (FAAM_ERR_NOT_BUILT otherwise) and are invalid on audio tracks. */
