@@ -232,10 +232,16 @@ static faam_status check_track(const faam_track_config *tr) {
 
 /* The caller's config as this library's struct, and track i of it. Tracks are an array
  * strided by the first element's struct_size, so every element has to share it. */
+/* Large enough that a multi-GiB move costs few seek/read/seek/write rounds, small enough for
+ * a camera's RAM budget; allocated only when faststart is requested. */
+#define FAAM_FASTSTART_COPY_BYTES 65536u
+
 static faam_status config_in(const faam_muxer_config *src, faam_muxer_config *out)
 {
     if (!src || src->struct_size < FAAM_MUXER_CONFIG_BASELINE) return FAAM_ERR_INVALID_ARG;
     faam_copy_in(out, sizeof(*out), src, src->struct_size);
+    if (out->flags & ~(uint32_t)(FAAM_MUXER_M4B | FAAM_MUXER_CONSTANT_RATE | FAAM_MUXER_FASTSTART))
+        return FAAM_ERR_INVALID_ARG;
     if (!out->num_tracks || out->num_tracks > FAAM_MAX_TRACKS || !out->tracks) return FAAM_ERR_INVALID_ARG;
     if (out->tracks->struct_size < FAAM_TRACK_CONFIG_BASELINE) return FAAM_ERR_INVALID_ARG;
     for (uint32_t t = 1; t < out->num_tracks; t++)
@@ -296,6 +302,8 @@ faam_status faam_muxer_open(const faam_muxer_config *src, const faam_io *io, faa
 #endif
     /* Both modes patch sizes behind the write position, so seek and tell are not optional. */
     if (!io_in.write || !io_in.seek || !io_in.tell) return FAAM_ERR_UNSUPPORTED;
+    if ((cfg.flags & FAAM_MUXER_FASTSTART) && cfg.fragment_ms) return FAAM_ERR_INVALID_ARG;
+    if ((cfg.flags & FAAM_MUXER_FASTSTART) && !io_in.read) return FAAM_ERR_UNSUPPORTED;
     if (cfg.num_chapters > 255 || (cfg.num_chapters && !cfg.chapters)) return FAAM_ERR_INVALID_ARG;
     if (cfg.num_chapters && cfg.chapters->struct_size < FAAM_CHAPTER_BASELINE) return FAAM_ERR_INVALID_ARG;
     /* A progressive file reads the metadata when it finalizes, so it may still be filled in until
@@ -330,6 +338,11 @@ faam_status faam_muxer_open(const faam_muxer_config *src, const faam_io *io, faa
     m->cfg.creation_time = cfg.creation_time;
     m->cfg.constant_rate = cfg.flags & FAAM_MUXER_CONSTANT_RATE;
     m->cfg.is_m4b = cfg.flags & FAAM_MUXER_M4B;
+    if (cfg.flags & FAAM_MUXER_FASTSTART) {
+        /* Heap, not stack: embedded callers finalize from small task stacks. */
+        m->faststart_buf = (uint8_t *)AllocMemory(FAAM_FASTSTART_COPY_BYTES);
+        if (!m->faststart_buf) { faam_muxer_close(&m); return FAAM_ERR_INSUFFICIENT_MEM; }
+    }
     if (cfg.gapless) faam_copy_in(&m->cfg.gapless, sizeof(m->cfg.gapless), cfg.gapless, cfg.gapless->struct_size);
     m->cfg.metadata = cfg.metadata;
     m->cfg.chapters = cfg.chapters;
@@ -1183,9 +1196,12 @@ static void write_moov(faam_muxer *m, bool frag)
         end_atom(m, stsz);
 
         uint32_t chunks = frag ? 0 : m->num_tracks == 1 ? 1 : tr->sample_count;
-        bool use64_stco = m->num_tracks == 1 && m->mdat_pos + m->mdat_size > UINT32_MAX;
+        bool use64_stco = m->num_tracks == 1 &&
+            m->mdat_pos + m->mdat_size + m->faststart_shift > UINT32_MAX;
         for (uint32_t i = 0; i < tr->sample_count; i++) {
-            if ((tr->sample_offsets ? tr->sample_offsets[i] : m->mdat_pos) > 0xFFFFFFFFULL) {
+            uint64_t offset = (tr->sample_offsets ? tr->sample_offsets[i] : m->mdat_pos) +
+                m->faststart_shift;
+            if (offset > 0xFFFFFFFFULL) {
                 use64_stco = true;
                 break;
             }
@@ -1195,14 +1211,16 @@ static void write_moov(faam_muxer *m, bool frag)
             uint64_t stco = start_atom(m, "stco");
             put_u32(m, 0); put_u32(m, chunks);
             for (uint32_t i = 0; i < chunks; i++) {
-                put_u32(m, (uint32_t)(tr->sample_offsets ? tr->sample_offsets[i] : m->mdat_pos));
+                put_u32(m, (uint32_t)((tr->sample_offsets ? tr->sample_offsets[i] : m->mdat_pos) +
+                                      m->faststart_shift));
             }
             end_atom(m, stco);
         } else {
             uint64_t co64 = start_atom(m, "co64");
             put_u32(m, 0); put_u32(m, chunks);
             for (uint32_t i = 0; i < chunks; i++) {
-                put_u64(m, tr->sample_offsets ? tr->sample_offsets[i] : m->mdat_pos);
+                put_u64(m, (tr->sample_offsets ? tr->sample_offsets[i] : m->mdat_pos) +
+                            m->faststart_shift);
             }
             end_atom(m, co64);
         }
@@ -1271,6 +1289,47 @@ static void write_moov(faam_muxer *m, bool frag)
     end_atom(m, moov);
 }
 
+/* Writes moov at an absolute position and returns its size. */
+static faam_status write_moov_at(faam_muxer *m, uint64_t at, uint64_t *size)
+{
+    if (!m->io.seek(m->io.user_data, at)) return FAAM_ERR_IO_WRITE;
+    write_moov(m, false);
+    flush_staging(m);
+    if (m->error) return m->error;
+    *size = m->io.tell(m->io.user_data) - at;
+    return FAAM_OK;
+}
+
+static faam_status muxer_faststart(faam_muxer *m, uint64_t moov_start, uint64_t mdat_start)
+{
+    uint64_t moov_end = m->io.tell(m->io.user_data);
+    if (moov_end < moov_start || moov_start < mdat_start) return FAAM_ERR_IO_WRITE;
+    uint64_t moov_size = moov_end - moov_start;
+    if (!moov_size || moov_size > UINT32_MAX) return FAAM_ERR_UNSUPPORTED;
+
+    /* The shifted offsets only change moov's size by crossing 4 GiB, where stco entries become
+     * co64; below that the moov just written already has its final size. */
+    m->faststart_shift = moov_size;
+    for (unsigned pass = 0; moov_start + moov_size > UINT32_MAX; pass++) {
+        uint64_t size;
+        faam_status st = write_moov_at(m, moov_start, &size);
+        if (st != FAAM_OK) return st;
+        if (size == moov_size) break;
+        if (size < moov_size || size > UINT32_MAX || pass == 3) return FAAM_ERR_UNSUPPORTED;
+        m->faststart_shift = moov_size = size;
+    }
+
+    faam_status st = faam_io_move_forward(&m->io, m->faststart_buf, FAAM_FASTSTART_COPY_BYTES,
+                                          mdat_start, moov_start - mdat_start, moov_size);
+    if (st != FAAM_OK) return st;
+
+    /* The copy ran over the moov written at the end; write the final one in front. */
+    uint64_t size;
+    st = write_moov_at(m, mdat_start, &size);
+    if (st != FAAM_OK) return st;
+    return m->io.seek(m->io.user_data, moov_start + moov_size) ? FAAM_OK : FAAM_ERR_IO_WRITE;
+}
+
 faam_status faam_muxer_finalize(faam_muxer *m)
 {
     if (!m) return FAAM_ERR_INVALID_ARG;
@@ -1320,6 +1379,10 @@ faam_status faam_muxer_finalize(faam_muxer *m)
     write_moov(m, false);
 
     flush_staging(m);
+    if (!m->error && m->faststart_buf) {
+        uint64_t mdat_start = m->mdat_pos - (large ? 16 : 8);
+        m->error = muxer_faststart(m, pos, mdat_start);
+    }
     if (!m->error && m->io.flush && !m->io.flush(m->io.user_data)) m->error = FAAM_ERR_IO_WRITE;
     if (!m->error) {
         m->file_bytes = m->io.tell(m->io.user_data);
@@ -1349,6 +1412,7 @@ faam_status faam_muxer_close(faam_muxer **handle)
         FreeMemory(m->fi_flags);
         FreeMemory(m->fi_track);
     }
+    if (m->faststart_buf) FreeMemory(m->faststart_buf);
     FreeMemory(m->tracks);
     FreeMemory(m);
     return status;

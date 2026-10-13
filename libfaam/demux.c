@@ -39,6 +39,8 @@ typedef struct {
     const uint8_t *ctts[FAAM_MAX_TRACKS];
     uint32_t  num_ctts[FAAM_MAX_TRACKS];
     bool co64[FAAM_MAX_TRACKS];
+    int walk_trak;   /* box walk state handed to the next parse_boxes_recursive() level */
+    int walk_depth;
 } faam_trak_tables;
 
 /* A moov this large cannot be a camera or audiobook file; refuse it before allocating. */
@@ -75,9 +77,11 @@ static bool is_aac_object_type(uint8_t oti)
     return oti == 0x40 || (oti >= 0x66 && oti <= 0x68);
 }
 
-/* Finds the AudioSpecificConfig inside an esds payload: ES_Descriptor, then
- * DecoderConfigDescriptor (MPEG-4 audio only), then DecoderSpecificInfo. */
-static bool esds_decoder_config(const uint8_t *p, uint32_t n, const uint8_t **asc, uint32_t *asc_len)
+/* Finds the DecoderSpecificInfo inside an esds payload: ES_Descriptor, then
+ * DecoderConfigDescriptor (whose object type is reported), then DecoderSpecificInfo. */
+static bool esds_decoder_specific_info(const uint8_t *p, uint32_t n,
+                                       uint8_t *object_type,
+                                       const uint8_t **config, uint32_t *config_len)
 {
     uint8_t tag;
     uint32_t len;
@@ -91,11 +95,12 @@ static bool esds_decoder_config(const uint8_t *p, uint32_t n, const uint8_t **as
     if (flags & 0x20) skip += 2;
     if (skip > len) return false;
     p += skip; n = len - skip;
-    if (!descriptor_head(&p, &n, &tag, &len) || tag != 0x04 || len < 13 || !is_aac_object_type(p[0])) return false;
+    if (!descriptor_head(&p, &n, &tag, &len) || tag != 0x04 || len < 13) return false;
+    if (object_type) *object_type = p[0];
     p += 13; n = len - 13;
     if (!descriptor_head(&p, &n, &tag, &len) || tag != 0x05 || !len) return false;
-    *asc = p;
-    *asc_len = len;
+    *config = p;
+    *config_len = len;
     return true;
 }
 
@@ -276,8 +281,23 @@ static bool reserve_tracks(faam_demuxer *d, uint32_t need)
 #define MAX_BOX_DEPTH 12
 
 static void parse_boxes_recursive(const uint8_t *buf, long offset, long end, struct faam_demuxer *d,
-                                  int current_trak_idx, faam_trak_tables *tb, int depth)
+                                  faam_trak_tables *tb);
+
+/* One level down: the walk state travels in tb rather than as arguments, so the single outside
+ * call does not get a copy of the whole walker specialised for its constants. */
+static void parse_children(const uint8_t *buf, long offset, long end, struct faam_demuxer *d,
+                           int trak, faam_trak_tables *tb, int depth)
 {
+    tb->walk_trak = trak;
+    tb->walk_depth = depth;
+    parse_boxes_recursive(buf, offset, end, d, tb);
+}
+
+static void parse_boxes_recursive(const uint8_t *buf, long offset, long end, struct faam_demuxer *d,
+                                  faam_trak_tables *tb)
+{
+    int current_trak_idx = tb->walk_trak;
+    int depth = tb->walk_depth;
     if (depth > MAX_BOX_DEPTH) return;
     long cur = offset;
     while (cur + 8 <= end) {
@@ -334,7 +354,7 @@ static void parse_boxes_recursive(const uint8_t *buf, long offset, long end, str
                     d->tracks[current_trak_idx].info.fourcc = read_u32_be(buf + payload_offset + 12);
                 sub_offset += 8;
             }
-            parse_boxes_recursive(buf, sub_offset, payload_end, d, current_trak_idx, tb, depth + 1);
+            parse_children(buf, sub_offset, payload_end, d, current_trak_idx, tb, depth + 1);
         } else if (memcmp(type, "ilst", 4) == 0) {
             /* Tag children ("\xa9nam", "trkn", "----", ...) aren't containers
              * the generic walk above recognizes, so parse them directly
@@ -344,7 +364,7 @@ static void parse_boxes_recursive(const uint8_t *buf, long offset, long end, str
 #ifdef FAAM_MUXER_FRAGMENTED
         } else if (memcmp(type, "mvex", 4) == 0) {
             d->fragmented = true;
-            parse_boxes_recursive(buf, payload_offset, payload_end, d, current_trak_idx, tb, depth + 1);
+            parse_children(buf, payload_offset, payload_end, d, current_trak_idx, tb, depth + 1);
         } else if (memcmp(type, "trex", 4) == 0 && d->num_trex < FAAM_MAX_TRACKS && payload_offset + 24 <= payload_end) {
             faam_trex *x = &d->trex[d->num_trex++];
             x->track_id = read_u32_be(buf + payload_offset + 4);
@@ -442,25 +462,24 @@ static void parse_boxes_recursive(const uint8_t *buf, long offset, long end, str
                 d->tracks[current_trak_idx].info.sample_rate = read_u32_be(buf + payload_offset + 24) >> 16;
                 /* QuickTime sound entries v1/v2 carry extra fields before the child boxes. */
                 uint16_t qt_version = read_u16_be(buf + payload_offset + 8);
-                parse_boxes_recursive(buf, payload_offset + 28 + (qt_version == 1 ? 16 : qt_version == 2 ? 36 : 0),
+                parse_children(buf, payload_offset + 28 + (qt_version == 1 ? 16 : qt_version == 2 ? 36 : 0),
                                       payload_end, d, current_trak_idx, tb, depth + 1);
             }
 #ifdef FAAM_MUXER_VIDEO
-        } else if ((memcmp(type, "avc1", 4) == 0 || memcmp(type, "avc3", 4) == 0) && current_trak_idx >= 0) {
-            d->tracks[current_trak_idx].info.codec_id = FAAM_CODEC_H264;
-            if (type[3] == '3') d->tracks[current_trak_idx].info.flags |= FAAM_TRACK_INFO_INBAND_PARAMS;
-            if (payload_offset + 78 <= payload_end) {
-                d->tracks[current_trak_idx].info.width = read_u16_be(buf + payload_offset + 24);
-                d->tracks[current_trak_idx].info.height = read_u16_be(buf + payload_offset + 26);
-                parse_boxes_recursive(buf, payload_offset + 78, payload_end, d, current_trak_idx, tb, depth + 1);
+        } else if ((memcmp(type, "avc1", 4) == 0 || memcmp(type, "avc3", 4) == 0 ||
+                    memcmp(type, "hvc1", 4) == 0 || memcmp(type, "hev1", 4) == 0 ||
+                    memcmp(type, "mp4v", 4) == 0) && current_trak_idx >= 0) {
+            /* mp4v (MPEG-4 Visual, older cameras and phones) stays GENERIC: its fourcc names it,
+             * and the esds below supplies the VOL header. */
+            faam_track_info *ti = &d->tracks[current_trak_idx].info;
+            if (type[0] == 'a' || type[0] == 'h') {
+                ti->codec_id = type[0] == 'a' ? FAAM_CODEC_H264 : FAAM_CODEC_H265;
+                if (type[3] == '3' || type[1] == 'e') ti->flags |= FAAM_TRACK_INFO_INBAND_PARAMS;
             }
-        } else if ((memcmp(type, "hvc1", 4) == 0 || memcmp(type, "hev1", 4) == 0) && current_trak_idx >= 0) {
-            d->tracks[current_trak_idx].info.codec_id = FAAM_CODEC_H265;
-            if (type[1] == 'e') d->tracks[current_trak_idx].info.flags |= FAAM_TRACK_INFO_INBAND_PARAMS;
             if (payload_offset + 78 <= payload_end) {
-                d->tracks[current_trak_idx].info.width = read_u16_be(buf + payload_offset + 24);
-                d->tracks[current_trak_idx].info.height = read_u16_be(buf + payload_offset + 26);
-                parse_boxes_recursive(buf, payload_offset + 78, payload_end, d, current_trak_idx, tb, depth + 1);
+                ti->width = read_u16_be(buf + payload_offset + 24);
+                ti->height = read_u16_be(buf + payload_offset + 26);
+                parse_children(buf, payload_offset + 78, payload_end, d, current_trak_idx, tb, depth + 1);
             }
         } else if ((memcmp(type, "avcC", 4) == 0 || memcmp(type, "hvcC", 4) == 0) && current_trak_idx >= 0) {
             faam_demuxer_track *tr = &d->tracks[current_trak_idx];
@@ -473,14 +492,18 @@ static void parse_boxes_recursive(const uint8_t *buf, long offset, long end, str
 #endif
         } else if (memcmp(type, "esds", 4) == 0 && current_trak_idx >= 0) {
             faam_demuxer_track *tr = &d->tracks[current_trak_idx];
-            const uint8_t *asc;
-            uint32_t asc_len;
+            const uint8_t *config;
+            uint32_t config_len;
+            uint8_t object_type = 0;
+            /* An AAC entry only takes an AAC object type; any other entry (mp4v keeps its VOL header
+             * here) is generic, and its fourcc says what the bytes are. */
             if (!tr->codec_data &&
-                esds_decoder_config(buf + payload_offset, (uint32_t)(payload_end - payload_offset), &asc, &asc_len) &&
-                asc_len) {
-                tr->codec_data = (uint8_t *)AllocMemory(asc_len);
+                esds_decoder_specific_info(buf + payload_offset, (uint32_t)(payload_end - payload_offset),
+                                           &object_type, &config, &config_len) &&
+                (tr->info.codec_id != FAAM_CODEC_AAC || is_aac_object_type(object_type)) && config_len) {
+                tr->codec_data = (uint8_t *)AllocMemory(config_len);
                 if (!tr->codec_data) d->error = FAAM_ERR_INSUFFICIENT_MEM;
-                else { memcpy(tr->codec_data, asc, asc_len); tr->codec_data_len = asc_len; }
+                else { memcpy(tr->codec_data, config, config_len); tr->codec_data_len = config_len; }
             }
         } else if (memcmp(type, "stts", 4) == 0 && current_trak_idx >= 0 && !tb->stts[current_trak_idx] && payload_offset + 8 <= payload_end) {
             /* The first valid table wins, as with the edit list. */
@@ -581,7 +604,7 @@ static faam_status faam_parse_stream(struct faam_demuxer *d, const uint8_t *buf,
     faam_trak_tables *tb = &tables;
     memset(tb, 0, sizeof(*tb));
 
-    parse_boxes_recursive(buf, 0, moov_size, d, -1, tb, 0);
+    parse_children(buf, 0, moov_size, d, -1, tb, 0);
     if (d->error) return d->error;
 
     /* Only the audio edit list carries priming; a video edit list (B-frame

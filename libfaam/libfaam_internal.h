@@ -204,12 +204,14 @@ struct faam_muxer {
 
     uint64_t mdat_pos;
     uint64_t mdat_size;
+    uint64_t faststart_shift;
 
     uint8_t staging[1024];
     uint32_t staged_bytes;
     faam_status error;
     bool gapless_present;
     bool finalized;
+    uint8_t *faststart_buf;     /* Copy buffer, allocated at open only for FAAM_MUXER_FASTSTART */
     uint64_t file_bytes;
 
     /* Fragmented mode: separate index buffers allocated at open, reused for
@@ -323,6 +325,9 @@ faam_status faam_atom_resize(const faam_io *io,
                               const uint64_t *ancestor_offsets, int num_ancestors,
                               const faam_atom_ref *moov, const faam_atom_ref *mdat,
                               uint64_t file_size);
+
+faam_status faam_io_move_forward(const faam_io *io, uint8_t *buf, uint32_t cap,
+                                 uint64_t start, uint64_t len, uint64_t delta);
 
 /* Appends a complete atom to moov's udta, creating the udta (inside moov) when the
  * file has none. `udta` is the located atom (size 0 if absent). */
