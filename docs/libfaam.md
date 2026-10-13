@@ -111,6 +111,9 @@ truncation: the file opens with whatever was parsed, possibly no tracks.
 `write` must return exactly the requested count. Any other count, or a failed
 muxer seek/flush, is `FAAM_ERR_IO_WRITE`. Muxer I/O failures are sticky.
 The demuxer does not use write/tell; the muxer uses read only for `FAAM_MUXER_FASTSTART`.
+A single read or write request never exceeds `INT32_MAX` bytes, the largest count the
+callbacks can return; `faam_muxer_write_frame()` rejects a larger `frame_bytes` with
+`FAAM_ERR_INVALID_ARG`.
 Optional flush runs at muxer finalize and at fragmented open and fragment completion.
 
 Save this adapter as `stdio_io.h`. Include it before other headers so the
