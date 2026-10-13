@@ -388,6 +388,9 @@ FAAMAPI faam_status faam_demuxer_get_num_tracks(faam_demuxer *d, uint32_t *out_h
 FAAMAPI faam_status faam_demuxer_get_track_info(faam_demuxer *d, uint32_t track_index,
                                                 faam_track_info *out_info);
 
+/* Copies codec-specific decoder configuration: the AudioSpecificConfig, the avcC/hvcC
+ * record, or for an mp4v (MPEG-4 Visual) track, which reports FAAM_CODEC_GENERIC, the
+ * DecoderSpecificInfo (VOL configuration) from its esds. */
 FAAMAPI faam_status faam_demuxer_get_codec_data(faam_demuxer *d, uint32_t track_id,
                                                 uint8_t *out_buf, uint32_t buf_cap,
                                                 uint32_t *out_len);
@@ -427,6 +430,9 @@ enum faam_muxer_flag {
     FAAM_MUXER_M4B = 0x1, /* Write M4B brand headers (progressive audio-only files;
                                       * video and fragmented files get the isom brand) */
     FAAM_MUXER_CONSTANT_RATE = 0x2, /* esds maxBitrate equals avgBitrate */
+    FAAM_MUXER_FASTSTART = 0x4, /* Progressive files: finalize moves moov in front of mdat, which
+                                      * rewrites the whole file, so it needs io.read and is not for
+                                      * flash recorders; invalid with fragment_ms */
     FAAM_MUXER_FLAG_MAX = 0x7fffffff
 };
 
@@ -472,12 +478,14 @@ FAAMAPI faam_status faam_muxer_config_init(faam_muxer_config *cfg, uint32_t call
  * offsets travel in the trun boxes; no edit list shifts the first frame to t=0, so such
  * video starts at its first cts_offset. */
 
-/* Both modes need write, seek and tell in the io (read is not used; flush is
- * optional); a missing one is FAAM_ERR_UNSUPPORTED, and a fragmented config in a
+/* Both modes need write, seek and tell in the io (read is only used by
+ * FAAM_MUXER_FASTSTART; flush is optional); a missing one is FAAM_ERR_UNSUPPORTED, and a fragmented config in a
  * build without muxer-fragmented is FAAM_ERR_NOT_BUILT. A progressive file is only complete
  * once finalize has written its moov: closing without finalize leaves a file with no moov
  * that cannot be recovered, while a fragmented file closed without finalize keeps every
- * completed fragment playable. */
+ * completed fragment playable. FAAM_MUXER_FASTSTART makes finalize copy the sample data
+ * forward to make room for moov in front of it; the file is not a valid MP4 until that
+ * copy ends, so an interruption during finalize loses the recording. */
 FAAMAPI faam_status faam_muxer_open(const faam_muxer_config *cfg, const faam_io *io,
                                     faam_muxer **out_muxer);
 

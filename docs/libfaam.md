@@ -18,6 +18,7 @@
   - [Codec data and language](#codec-data-and-language)
   - [Video tracks](#video-tracks)
   - [Recording to removable storage](#recording-to-removable-storage)
+  - [Moving the index to the front](#moving-the-index-to-the-front)
   - [Reading and editing tags without remuxing](#reading-and-editing-tags-without-remuxing)
   - [Files with many tracks](#files-with-many-tracks)
   - [Thread safety](#thread-safety)
@@ -78,15 +79,10 @@ Query `faam_get_library_info()` with `faam_library_info.struct_size` set.
 `features` contains `FAAM_FEATURE_*` bits; `max_tracks` is the number one
 muxer can write or one demuxer can hold. `version` and `copyright` are static strings.
 
-| Feature | Option (default) | Runtime detection | When absent |
+| Optional feature | Option (default) | Runtime detection | When absent |
 |---|---|---|---|
-| AAC, any AOT carried as `codec_data` | Always built | `FAAM_CODEC_AAC` | No build switch. xHE-AAC/USAC passes through as opaque `codec_data`, untested end to end; channels are not derived from USAC configuration. |
 | H.264/H.265, including Annex-B input and avc3/hev1 | `muxer-video` (true) | `FAAM_FEATURE_VIDEO` | Video muxing and non-zero frame CTS offsets return `FAAM_ERR_NOT_BUILT`; video sample entries demux as `FAAM_CODEC_GENERIC`, without video sync/CTS parsing. |
 | Fragmented MP4 | `muxer-fragmented` (true) | `FAAM_FEATURE_FRAGMENTED` | Fragmented muxing/demuxing returns `FAAM_ERR_NOT_BUILT`. |
-| Multi-track | Always built | `faam_library_info.max_tracks` | More tracks in a file are counted but not held; muxer configurations above the limit are invalid. |
-| Other sample entries | Demuxer only | `FAAM_CODEC_GENERIC`, `faam_track_info.fourcc` | Payloads can be read; these entries are not muxable. |
-| Chapters | Always built | `faam_demuxer_get_num_chapters()` | Nero `chpl` only, at most 255 chapters; no QuickTime chapter-track interpretation. |
-| Tags | Always built | `faam_demuxer_get_metadata()` | iTunes `ilst` only; in-place tag editing rejects `mdta` metadata. |
 
 ## API (faam.h)
 
@@ -104,6 +100,7 @@ keep `user_data` alive until close. Seek offsets are absolute, in bytes.
 |---|---|
 | Demuxer open | `read`, `seek` |
 | Muxer open, both modes | `write`, `seek`, `tell` |
+| Muxer with `FAAM_MUXER_FASTSTART` | `read`, `write`, `seek`, `tell` |
 | Tag/chapter updates | `read`, `write`, `seek`, `tell` |
 
 Missing required callbacks return `FAAM_ERR_UNSUPPORTED` before any I/O.
@@ -113,7 +110,7 @@ means end of data; a negative count or one above the request is
 truncation: the file opens with whatever was parsed, possibly no tracks.
 `write` must return exactly the requested count. Any other count, or a failed
 muxer seek/flush, is `FAAM_ERR_IO_WRITE`. Muxer I/O failures are sticky.
-The demuxer does not use write/tell; the muxer does not use read.
+The demuxer does not use write/tell; the muxer uses read only for `FAAM_MUXER_FASTSTART`.
 Optional flush runs at muxer finalize and at fragmented open and fragment completion.
 
 Save this adapter as `stdio_io.h`. Include it before other headers so the
@@ -269,7 +266,9 @@ is the largest seen so far, zero before the first fragment is loaded.
    `FAAM_TRACK_VIDEO`/`FAAM_CODEC_H264` or `FAAM_CODEC_H265`.
 2. Set optional creation_time, fragment_ms, metadata, chapters/count and
    gapless pointers. `flags` accepts `FAAM_MUXER_M4B` (progressive audio-only
-   M4B branding) and `FAAM_MUXER_CONSTANT_RATE` (esds maxBitrate equals avgBitrate).
+   M4B branding), `FAAM_MUXER_CONSTANT_RATE` (esds maxBitrate equals avgBitrate)
+   and `FAAM_MUXER_FASTSTART` (see [Moving the index to the front](#moving-the-index-to-the-front)).
+   Any other bit is `FAAM_ERR_INVALID_ARG`.
    Supply a populated config: the current muxer rejects NULL.
 3. Open with `faam_muxer_open()`. Track ID zero auto-assigns;
    `faam_muxer_get_track_id()` retrieves IDs in config order. Explicit IDs
@@ -401,7 +400,8 @@ Demux metadata returns custom_tags NULL and num_custom_tags; initialize a
 
 Chapters use start_ms and non-NULL UTF-8 title, stored up to 255 bytes.
 Use `faam_demuxer_get_num_chapters()` and `faam_demuxer_get_chapter()` with an
-initialized output struct. Nero chpl supports at most 255 chapters.
+initialized output struct. Nero chpl supports at most 255 chapters; QuickTime
+chapter tracks are not interpreted.
 
 ### Editing finished files
 
@@ -431,6 +431,10 @@ Unselected fields are ignored. Fragmented update returns
 `FAAM_ERR_UNSUPPORTED`; update after finalize returns `FAAM_ERR_INVALID_ARG`.
 Language uses the first three ISO 639-2/T letters, normalized lowercase;
 short NUL-terminated input or any non-letter gives und.
+
+Any AAC object type is carried as opaque `codec_data`. xHE-AAC/USAC passes
+through the same way, untested end to end, and the channel count is not derived
+from the USAC configuration.
 
 ### Video tracks
 
@@ -465,12 +469,31 @@ be recovered. Fragmented video requires codec_data at open. Metadata,
 chapters and gapless are fixed at open; update is unsupported. B-frame offsets
 are stored in trun without shifting the first presentation time to zero.
 
+### Moving the index to the front
+
+A progressive file ends with its moov, so a player fetching it over HTTP needs the
+whole file or a range request before it can start. Set `FAAM_MUXER_FASTSTART` for
+a file served that way: finalize writes moov at the end as usual, rebuilds it with
+the shifted chunk offsets (stco entries that no longer fit 32 bits become co64),
+and copies the sample data forward to make room in front of it. The io must
+provide `read` (`FAAM_ERR_UNSUPPORTED` otherwise), and the flag is invalid with
+`fragment_ms`.
+
+The copy rewrites the whole file, which costs a second pass of I/O and flash
+wear, and the file is not a valid MP4 until it completes: a power cut during
+finalize loses the recording. A read that fails during the copy is
+`FAAM_ERR_IO_READ`, and like a write failure it is sticky. Recorders writing to SD should leave it off and use
+fragmented files instead. The default writes moov last. Tag and chapter updates
+work on either layout.
+
 ### Reading and editing tags without remuxing
 
 Open a demuxer, read metadata and retrieve custom tags by index into a
 caller-owned array. Change the desired fields and pass the full metadata to
 `faam_update_tags_stream()` while the demuxer remains open for borrowed data.
 Close it after the update; reopen before reading the modified file.
+Only iTunes `ilst` metadata is read and written; a file using `mdta` metadata
+is rejected for in-place editing.
 
 With flags zero, modeled fields are replaced from the supplied metadata;
 omitted modeled fields are cleared. Unmodeled atoms, extra cover images and
@@ -486,7 +509,10 @@ Only indices below held are valid for get_track_info; total can exceed
 `faam_library_info.max_tracks`. Store each returned track_id and use that ID
 for codec data and gapless queries. Do not confuse track IDs with indices.
 Generic sample entries retain fourcc and readable payloads; other handlers
-use FAAM_TRACK_OTHER. next_frame_loc interleaves all held tracks in file order;
+use FAAM_TRACK_OTHER. An `mp4v` (MPEG-4 Part 2) video entry is a generic one
+that also reports width and height, and `faam_demuxer_get_codec_data()` returns
+its esds DecoderSpecificInfo (the VOL header) for a decoder; the muxer does not
+accept it. next_frame_loc interleaves all held tracks in file order;
 filter its track_id and read or skip every frame to advance.
 
 ### Thread safety

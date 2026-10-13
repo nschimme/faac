@@ -130,6 +130,12 @@ Files with a video track use the
 .B isom
 brand regardless.
 .TP
+.B \-\-faststart
+Write the index (moov) before the media data, so the file starts playing while it
+downloads.
+This rewrites the whole file when muxing ends and the output is not a valid MP4
+until it finishes, so do not use it on flash recorders.
+.TP
 .BR \-\-width\ <\fIpixels\fP> ,\  \-\-height\ <\fIpixels\fP>
 Size of video tracks, 1 to 65535.
 Required for video, as the stream is not parsed for it.
