@@ -1366,6 +1366,51 @@ static void test_claimed_samples_bounded(void) {
     free(f.buf);
 }
 
+
+/* The callbacks report a signed 32-bit count, so a request above INT32_MAX is refused before any
+ * I/O: for a UINT32_MAX frame the (int32_t) cast of the request is -1, which a failing write
+ * callback also returns. */
+typedef struct { uint64_t written; unsigned writes, reads; bool armed; } counting_sink;
+static int32_t cs_write(void *u, const void *p, uint32_t n) {
+    counting_sink *c = (counting_sink *)u; (void)p;
+    c->writes++;
+    if (c->armed) return -1;           /* what a failed write returns */
+    c->written += n; return (int32_t)n;
+}
+static int32_t cs_read(void *u, void *p, uint32_t n) { (void)p; (void)n; ((counting_sink *)u)->reads++; return -1; }
+static bool cs_seek(void *u, uint64_t pos) { (void)u; (void)pos; return true; }
+static uint64_t cs_tell(void *u) { return ((counting_sink *)u)->written; }
+
+static void test_request_size_limit(void) {
+    counting_sink c = {0};
+    faam_io io = { sizeof(io), &c, cs_read, cs_write, cs_seek, cs_tell, NULL };
+    faam_muxer_config cfg;
+    faam_track_config t = { .struct_size = sizeof(t), .track_type = FAAM_TRACK_AUDIO, .codec_id = FAAM_CODEC_AAC,
+        .timescale = 44100, .sample_rate = 44100, .channels = 2 };
+    uint8_t asc[2] = { 0x12, 0x10 };
+    t.codec_data = asc; t.codec_data_len = sizeof(asc);
+    CHECK(faam_muxer_config_init(&cfg, sizeof(cfg)) == FAAM_OK);
+    cfg.tracks = &t; cfg.num_tracks = 1;
+    faam_muxer *m;
+    CHECK(faam_muxer_open(&cfg, &io, &m) == FAAM_OK);
+    uint8_t frame[16] = {0};
+    CHECK(faam_muxer_write_frame(m, 1, frame, sizeof(frame), 1024, 0, FAAM_FRAME_KEYFRAME) == FAAM_OK);
+
+    c.armed = true;                    /* any write from here on would return -1 */
+    unsigned writes = c.writes;
+    const uint32_t sizes[3] = { (uint32_t)INT32_MAX + 1u, 0xC0000000u, UINT32_MAX };
+    for (unsigned i = 0; i < 3; i++)
+        CHECK(faam_muxer_write_frame(m, 1, frame, sizes[i], 1024, 0, FAAM_FRAME_KEYFRAME) == FAAM_ERR_INVALID_ARG);
+    CHECK(c.writes == writes);         /* refused before touching the io */
+    c.armed = false;                   /* and the refusal is not sticky */
+    CHECK(faam_muxer_write_frame(m, 1, frame, sizeof(frame), 1024, 0, FAAM_FRAME_KEYFRAME) == FAAM_OK);
+    CHECK(faam_muxer_finalize(m) == FAAM_OK);
+    faam_muxer_close(&m);
+
+    unsigned reads = c.reads;
+    CHECK(faam_io_read_full(&io, frame, (uint32_t)INT32_MAX + 1u) == -1 && c.reads == reads);
+}
+
 int main(void) {
     test_status_contract();
     test_short_reads();
@@ -1387,6 +1432,7 @@ int main(void) {
     test_overrunning_child_refused();
     test_fixed_size_samples_beyond_moov();
     test_claimed_samples_bounded();
+    test_request_size_limit();
     printf("libfaam contract tests passed.\n");
     return 0;
 }
