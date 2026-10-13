@@ -99,9 +99,6 @@ if get_option('decoder')
     if get_option('encoder') and not meson.is_cross_build()
         test('faad_large_input_test', find_program('python3'),
             args: [files('../tests/faad_large_input_test.py'), faac, faad, get_option('max-channels').to_string()], timeout: 120)
-        test('faad_frontend_test', find_program('python3'),
-            args: [files('../tests/faad_frontend_test.py'), faac, faad,
-                   get_option('max-channels').to_string(), get_option('decoder-sbr').to_string()])
     endif
 endif
 
@@ -121,5 +118,8 @@ if get_option('muxer')
     if get_option('encoder') and get_option('decoder') and not meson.is_cross_build()
         test('faam_cli_test', find_program('python3'),
             args: [files('../tests/faam_cli_test.py'), faac, faam, faad], timeout: 300)
+        test('faad_frontend_test', find_program('python3'),
+            args: [files('../tests/faad_frontend_test.py'), faac, faad, faam,
+                   get_option('max-channels').to_string(), get_option('decoder-sbr').to_string()])
     endif
 endif

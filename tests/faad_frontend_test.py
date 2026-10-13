@@ -2,7 +2,7 @@
 """Round-trip the faad frontend through faac: ADTS and MP4 input, WAV to a
 file and to stdout.
 
-Usage: faad_frontend_test.py <faac> <faad> <max-channels> <decoder-sbr>
+Usage: faad_frontend_test.py <faac> <faad> <faam> <max-channels> <decoder-sbr>
 """
 
 import math
@@ -15,7 +15,7 @@ import tempfile
 import wave
 
 
-def make_wav(path, channels, rate=44100, secs=2):
+def make_wav(path, channels, rate=44100, secs=2, transient_center=False):
     freqs = (440, 660, 880, 1100, 1320, 1540, 1760, 1980)
     with wave.open(path, "wb") as w:
         w.setnchannels(channels)
@@ -23,7 +23,8 @@ def make_wav(path, channels, rate=44100, secs=2):
         w.setframerate(rate)
         w.writeframes(b"".join(
             struct.pack("<" + "h" * channels,
-                        *(int(8000 * math.sin(2 * math.pi * freqs[c % len(freqs)] * i / rate))
+                        *(28000 if transient_center and c == 2 and i % (rate // 5) == 0 else
+                          int(8000 * math.sin(2 * math.pi * freqs[c % len(freqs)] * i / rate))
                           for c in range(channels)))
             for i in range(int(rate * secs))))
 
@@ -35,9 +36,9 @@ def wav_sizes(data):
 
 
 def main():
-    faac, faad = sys.argv[1:3]
-    channels = min(2, int(sys.argv[3]))
-    sbr = sys.argv[4] == "true"
+    faac, faad, faam = sys.argv[1:4]
+    channels = min(2, int(sys.argv[4]))
+    sbr = sys.argv[5] == "true"
     with tempfile.TemporaryDirectory() as d:
         src = os.path.join(d, "in.wav")
         make_wav(src, channels)
@@ -63,7 +64,6 @@ def main():
             assert stdin_pcm == piped, f"{ext}: stdin changed the decoded WAV"
 
         # Track IDs select the matching AAC stream; ADTS ignores selection.
-        faam = os.path.join(os.path.dirname(os.path.abspath(faac)), "faam")
         second = os.path.join(d, "second.wav")
         make_wav(second, channels, rate=48000, secs=1)
         adts2 = os.path.join(d, "second.aac")
@@ -97,13 +97,111 @@ def main():
             assert metadata["audio"]["channels"] == channels
             assert metadata["audio"]["sample_rate_hz"] == 48000
 
-        if int(sys.argv[3]) >= 6:
+        if int(sys.argv[4]) >= 3:
+            # Exercise the three-channel matrix as well as 5.1 in builds that
+            # intentionally cap decoder channels below six.
+            three_ch_wav = os.path.join(d, "three_ch.wav")
+            make_wav(three_ch_wav, 3, rate=44100, secs=1, transient_center=True)
+            three_ch_adts = os.path.join(d, "three_ch.aac")
+            subprocess.run([faac, "-a", "--object-type", "lc", "-b", "192",
+                            "-o", three_ch_adts, three_ch_wav], check=True, capture_output=True)
+
+            def raw_float(path, extra=()):
+                return subprocess.run([faad, "-q", "-f", "raw", "-b", "32f", "-w",
+                                       *extra, path], check=True, capture_output=True).stdout
+
+            def check_51_downmix(path):
+                full_raw = raw_float(path)
+                full = struct.unpack("<" + "f" * (len(full_raw) // 4), full_raw)
+                stereo_raw = raw_float(path, ("--downmix", "stereo"))
+                mono_raw = raw_float(path, ("--downmix", "mono"))
+                stereo = struct.unpack("<" + "f" * (len(stereo_raw) // 4), stereo_raw)
+                mono = struct.unpack("<" + "f" * (len(mono_raw) // 4), mono_raw)
+                assert len(full) % 6 == 0 and len(stereo) == (len(full) // 6) * 2
+                assert len(mono) == len(full) // 6
+                k = 0.70710678
+                gain = 1.0 / (1.0 + k + k)
+                max_error = 0.0
+                for i in range(len(mono)):
+                    base = i * 6
+                    left = (full[base] + k * full[base + 2] + k * full[base + 4]) * gain
+                    right = (full[base + 1] + k * full[base + 2] + k * full[base + 5]) * gain
+                    max_error = max(max_error, abs(stereo[2 * i] - left),
+                                    abs(stereo[2 * i + 1] - right),
+                                    abs(mono[i] - 0.5 * (left + right)))
+                assert max_error < 1e-6, f"5.1 downmix differs from decoded channels: {max_error}"
+
+            def check_71_stereo_downmix(path):
+                full_raw = raw_float(path)
+                full = struct.unpack("<" + "f" * (len(full_raw) // 4), full_raw)
+                stereo_raw = raw_float(path, ("--downmix", "stereo"))
+                stereo = struct.unpack("<" + "f" * (len(stereo_raw) // 4), stereo_raw)
+                assert len(full) % 8 == 0 and len(stereo) == (len(full) // 8) * 2
+                k = 0.70710678
+                gain = 1.0 / (1.0 + 3.0 * k)
+                max_error = 0.0
+                for i in range(len(stereo) // 2):
+                    base = i * 8
+                    left = (full[base] + k * (full[base + 2] + full[base + 4] + full[base + 6])) * gain
+                    right = (full[base + 1] + k * (full[base + 2] + full[base + 5] + full[base + 7])) * gain
+                    max_error = max(max_error, abs(stereo[2 * i] - left),
+                                    abs(stereo[2 * i + 1] - right))
+                assert max_error < 1e-6, f"7.1 downmix differs from decoded channels: {max_error}"
+
+            full_raw = raw_float(three_ch_adts)
+            full = struct.unpack("<" + "f" * (len(full_raw) // 4), full_raw)
+            stereo_raw = raw_float(three_ch_adts, ("--downmix", "stereo"))
+            mono_raw = raw_float(three_ch_adts, ("--downmix", "mono"))
+            stereo = struct.unpack("<" + "f" * (len(stereo_raw) // 4), stereo_raw)
+            mono = struct.unpack("<" + "f" * (len(mono_raw) // 4), mono_raw)
+            assert len(full) % 3 == 0 and len(stereo) == (len(full) // 3) * 2
+            assert len(mono) == len(full) // 3
+            k = 0.70710678
+            gain = 1.0 / (1.0 + k)
+            max_error = 0.0
+            for i in range(len(mono)):
+                base = i * 3
+                left = (full[base] + k * full[base + 2]) * gain
+                right = (full[base + 1] + k * full[base + 2]) * gain
+                max_error = max(max_error, abs(stereo[2 * i] - left),
+                                abs(stereo[2 * i + 1] - right),
+                                abs(mono[i] - 0.5 * (left + right)))
+            assert max_error < 1e-6, f"3-channel downmix differs from decoded channels: {max_error}"
+
+        if int(sys.argv[4]) >= 6:
             # MP4 gapless format-change transition with channel increase near EOF
             six_ch_wav = os.path.join(d, "six_ch.wav")
-            make_wav(six_ch_wav, 6, rate=44100, secs=0.1)
+            make_wav(six_ch_wav, 6, rate=44100, secs=1, transient_center=True)
             six_ch_adts = os.path.join(d, "six_ch.aac")
             subprocess.run([faac, "-a", "--object-type", "lc", "-b", "384",
                             "-o", six_ch_adts, six_ch_wav], check=True, capture_output=True)
+
+            # Compare decoder-side stereo and mono downmixes with the same
+            # decoder's full 5.1 float output. This covers pre-IMDCT mixing and
+            # any return to channel IMDCTs when the window states diverge.
+            check_51_downmix(six_ch_adts)
+
+            if sbr:
+                six_he_adts = os.path.join(d, "six_he.aac")
+                subprocess.run([faac, "-a", "--object-type", "he-aac-v1", "-b", "384",
+                                "-o", six_he_adts, six_ch_wav], check=True, capture_output=True)
+                six_he_mp4 = os.path.join(d, "six_he.m4a")
+                subprocess.run([faam, "-i", six_he_adts, "--encoder-delay", "0",
+                                "--padding-delay", "0", "-o", six_he_mp4],
+                               check=True, capture_output=True)
+                check_51_downmix(six_he_mp4)
+
+                if int(sys.argv[4]) >= 8:
+                    eight_ch_wav = os.path.join(d, "eight_ch.wav")
+                    make_wav(eight_ch_wav, 8, rate=44100, secs=1, transient_center=True)
+                    eight_he_adts = os.path.join(d, "eight_he.aac")
+                    subprocess.run([faac, "-a", "--object-type", "he-aac-v1", "-b", "512",
+                                    "-o", eight_he_adts, eight_ch_wav], check=True, capture_output=True)
+                    eight_he_mp4 = os.path.join(d, "eight_he.m4a")
+                    subprocess.run([faam, "-i", eight_he_adts, "--encoder-delay", "0",
+                                    "--padding-delay", "0", "-o", eight_he_mp4],
+                                   check=True, capture_output=True)
+                    check_71_stereo_downmix(eight_he_mp4)
 
             # faam skips headers whose channel configuration changes. Keep
             # the initial ADTS configuration while preserving the six-channel
