@@ -153,3 +153,10 @@ test_faam_alloc = executable(
   c_args: faam_args + ['-DFAAM_STATIC', force_include, meson.current_source_dir() / 'test_faam_alloc.h'],
 )
 test('faam_alloc_test', test_faam_alloc)
+
+test_endian = executable(
+  'test_endian',
+  'test_endian.c',
+  include_directories: libfaam_inc,
+)
+test('common_endian_test', test_endian)
