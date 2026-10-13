@@ -56,7 +56,8 @@ Seekable WAV output automatically uses RF64 when its RIFF size exceeds
 the 32-bit limit.
 .TP
 .BR -b ,\  --bits\ <\fIdepth\fP>
-Sample depth: 16 (default), 24 or 32f (32-bit float).
+Sample depth: 16 (default), 24, 32 (24-bit integer in 32-bit samples) or
+32f (32-bit float).
 Any other value is an error.
 More than two channels are written as WAVE_FORMAT_EXTENSIBLE with a channel mask.
 .TP
@@ -94,7 +95,8 @@ Display bitstream and container metadata, then exit.
 Works on ADTS and MP4 input.
 .TP
 .BR --json
-Output the bitstream information in JSON format, without decoding.
+Decode the audio frames and output stream and container information in JSON
+format.
 .TP
 .BR --track\ <\fIid\fP>
 MP4 input: decode the AAC track with this track ID.

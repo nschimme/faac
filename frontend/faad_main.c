@@ -361,6 +361,16 @@ static void update_stream_info(faad_decoder *dec, faad_stream_info *sinfo, uint3
                 (flags & FAAD_FRAME_SBR) ? FAAD_OBJ_HE_AAC_V1 : FAAD_OBJ_LC;
 }
 
+static const char *object_type_name(enum faad_object_type obj_type)
+{
+    switch (obj_type) {
+    case FAAD_OBJ_HE_AAC_V1: return "HE-AAC v1 (AAC-LC + SBR)";
+    case FAAD_OBJ_HE_AAC_V2: return "HE-AAC v2 (AAC-LC + SBR + PS)";
+    case FAAD_OBJ_LC:        return "AAC-LC";
+    default:                 return "Unknown";
+    }
+}
+
 static bool pcm_writer_write_frame(PCMWriter *w, faad_decoder *dec, faad_stream_info *sinfo,
                                    const MP4Track *track, uint32_t flags, uint8_t *outbuf,
                                    uint32_t bytes_written, uint32_t *sample_rate,
@@ -1117,7 +1127,7 @@ int main(int argc, char **argv)
         if (is_mp4) printf("  \"major_brand\": \"%s\",\n", brand);
         printf("  \"duration_seconds\": %.2f,\n", duration_sec);
         printf("  \"audio\": {\n");
-        printf("    \"profile\": \"%s\",\n", (obj_type == FAAD_OBJ_HE_AAC_V1) ? "HE-AAC v1 (AAC-LC + SBR)" : "AAC-LC");
+        printf("    \"profile\": \"%s\",\n", object_type_name(obj_type));
         printf("    \"channels\": %u,\n", num_channels);
         printf("    \"sample_rate_hz\": %u,\n", sample_rate);
         printf("    \"bitrate_avg_kbps\": %.1f,\n", avg_bitrate_kbps);
@@ -1151,7 +1161,7 @@ int main(int argc, char **argv)
             printf("\n");
         }
         printf("Audio Stream:\n");
-        printf("  Profile:   %s\n", (obj_type == FAAD_OBJ_HE_AAC_V1) ? "HE-AAC v1 (AAC-LC + SBR)" : "AAC-LC");
+        printf("  Profile:   %s\n", object_type_name(obj_type));
         printf("  Channels:  %u (%s)\n", num_channels, (num_channels == 1) ? "Mono" : ((num_channels == 2) ? "Stereo" : "Multichannel"));
         printf("  Sample Rate: %.1f kHz\n", sample_rate / 1000.0f);
         printf("  Bitrate:   %.1f kbps (Avg)\n", avg_bitrate_kbps);

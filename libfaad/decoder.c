@@ -70,7 +70,7 @@ static const uint8_t *output_channel_map(uint32_t channel_config, uint32_t num_c
  * so a full-scale input cannot clip; mono as (Lo + Ro) / 2. Returns the
  * output channel count, num_chs itself when there is nothing to mix. */
 static uint32_t downmix_pcm(enum faad_downmix_mode mode, const float *src[], uint32_t num_chs,
-                            uint32_t frame_samples, float *pcm)
+                            uint32_t frame_samples, float *dst[])
 {
     if (mode == FAAD_DOWNMIX_NONE || num_chs < 2 || (mode == FAAD_DOWNMIX_STEREO && num_chs == 2))
         return num_chs;
@@ -95,13 +95,99 @@ static uint32_t downmix_pcm(enum faad_downmix_mode mode, const float *src[], uin
         if (num_chs == 8) { lo += k * src[6][i]; ro += k * src[7][i]; }
         if (num_chs > 2) { lo *= gain; ro *= gain; }
         if (mode == FAAD_DOWNMIX_MONO) {
-            pcm[i] = 0.5f * (lo + ro);
+            dst[0][i] = 0.5f * (lo + ro);
         } else {
-            pcm[i] = lo;
-            pcm[frame_samples + i] = ro;
+            dst[0][i] = lo;
+            dst[1][i] = ro;
         }
     }
     return mode == FAAD_DOWNMIX_MONO ? 1 : 2;
+}
+
+static bool spectral_downmix_windows_match(struct faad_decoder *dec, uint32_t num_chs)
+{
+    if (num_chs == 7) return false;
+    const uint8_t *map = output_channel_map(dec->asc.num_channels, num_chs);
+    uint32_t first = map ? map[0] : 0;
+    uint32_t lfe = num_chs == 6 ? (map ? map[3] : 3)
+        : num_chs == 8 ? (map ? map[3] : 3) : UINT32_MAX;
+    for (uint32_t ch = 0; ch < num_chs; ch++) {
+        if (ch == first || ch == lfe) continue;
+        if (dec->win_seq[ch] != dec->win_seq[first]
+            || dec->win_shape[ch] != dec->win_shape[first]
+            || dec->prev_window_shape[ch] != dec->prev_window_shape[first])
+            return false;
+    }
+    return true;
+}
+
+/* A spectral downmix keeps only the mixed overlap in the output-channel slots.
+ * Rebuild source-channel overlaps from the preceding spectra when leaving that
+ * path; the right-hand IMDCT overlap depends only on that frame's spectrum and
+ * window, not on the older overlap that contributed to its emitted samples. */
+static void restore_channel_overlaps(struct faad_decoder *dec, uint32_t channels,
+                                     uint32_t prior_errors)
+{
+    memset(dec->overlap, 0, sizeof(float[MAX_CHANNELS][FRAME_LEN_LONG]));
+    float fade = (prior_errors > 0 && prior_errors <= 5) ? powf(0.8f, (float)prior_errors)
+        : prior_errors > 5 ? 0.0f : 1.0f;
+    if (fade == 0.0f) return;
+    float *prev_frame_spec = dec->pcm + 2 * FRAME_LEN_LONG;
+    float *discard_pcm = dec->pcm + FRAME_LEN_LONG;
+    for (uint32_t ch = 0; ch < channels; ch++) {
+        for (int i = 0; i < FRAME_LEN_LONG; i++)
+            prev_frame_spec[i] = dec->prev_spec[ch][i] * fade;
+        imdct_and_window(dec, ch, dec->prev_window_seq[ch], dec->prev_window_shape[ch],
+                         prev_frame_spec, discard_pcm);
+    }
+}
+
+/* Combine spectra before IMDCT when every contributing channel has the same
+ * window state. The two output overlap slots then hold the downmixed history;
+ * callers restore channel overlaps before a window mismatch or SBR frame. */
+static bool try_spectral_downmix(struct faad_decoder *dec, uint32_t num_chs,
+                                 uint32_t *out_num_chs, float *pcm)
+{
+    enum faad_downmix_mode mode = dec->config.downmix_mode;
+    if (mode == FAAD_DOWNMIX_NONE || num_chs <= 2 || !spectral_downmix_windows_match(dec, num_chs))
+        return false;
+
+    if (num_chs < 3 || num_chs > 8 || num_chs == 7) return false;
+    const uint8_t *map = output_channel_map(dec->asc.num_channels, num_chs);
+    uint32_t nl = map ? map[0] : 0, nr = map ? map[1] : 1;
+    if (!dec->spectral_downmix_active) {
+        const float *src[MAX_CHANNELS];
+        float *dst[2] = { pcm, pcm + FRAME_LEN_LONG };
+        for (uint32_t ch = 0; ch < num_chs; ch++)
+            src[ch] = dec->overlap[map ? map[ch] : ch];
+        uint32_t out_channels = downmix_pcm(mode, src, num_chs, FRAME_LEN_LONG, dst);
+        memcpy(dec->overlap[nl], dst[0], FRAME_LEN_LONG * sizeof(float));
+        if (out_channels == 2)
+            memcpy(dec->overlap[nr], dst[1], FRAME_LEN_LONG * sizeof(float));
+    }
+
+    const float *src[MAX_CHANNELS];
+    float *dst[2] = { dec->spec[nl], dec->spec[nr] };
+    for (uint32_t ch = 0; ch < num_chs; ch++)
+        src[ch] = dec->spec[map ? map[ch] : ch];
+    downmix_pcm(mode, src, num_chs, FRAME_LEN_LONG, dst);
+
+    uint8_t seq = dec->win_seq[nl], shape = dec->win_shape[nl];
+    imdct_and_window(dec, nl, seq, shape, dec->spec[nl], pcm);
+    if (mode == FAAD_DOWNMIX_MONO) {
+        *out_num_chs = 1;
+    } else {
+        imdct_and_window(dec, nr, seq, shape, dec->spec[nr], pcm + FRAME_LEN_LONG);
+        *out_num_chs = 2;
+    }
+    for (uint32_t ch = 0; ch < num_chs; ch++) {
+        dec->prev_window_shape[ch] = dec->win_shape[ch];
+        dec->prev_window_seq[ch] = dec->win_seq[ch];
+    }
+    dec->spectral_downmix_active = true;
+    dec->spectral_downmix_channels = num_chs;
+    dec->spectral_downmix_layout = dec->asc.num_channels;
+    return true;
 }
 
 
@@ -496,6 +582,9 @@ FAADAPI faad_status faad_decoder_flush(faad_decoder *dec)
     memset(dec->win_shape, 0, sizeof(dec->win_shape));
     memset(dec->win_seq, 0, sizeof(dec->win_seq));
     memset(dec->pcm, 0, sizeof(float[MAX_CHANNELS * FRAME_SAMPLES_MAX]));
+    dec->spectral_downmix_active = false;
+    dec->spectral_downmix_channels = 0;
+    dec->spectral_downmix_layout = 0;
     dec->consecutive_errors = 0;
     dec->pns_seed = 0x12345678;
 #ifndef FAAD_DISABLE_SBR
@@ -608,6 +697,8 @@ FAADAPI faad_status faad_decode_frame(faad_decoder *dec,
         return FAAD_ERR_INVALID_ARGUMENT;
     if (out_cap_bytes < dec->max_output_bytes) return FAAD_ERR_OUTPUT_TOO_SMALL;
     if (!in_bytes) return FAAD_ERR_NEED_MORE_DATA;
+    const uint32_t prior_channels = dec->num_channels;
+    const uint32_t prior_errors = dec->consecutive_errors;
 
     BitReader bs;
     bits_init(&bs, in_buf, in_bytes);
@@ -869,8 +960,24 @@ FAADAPI faad_status faad_decode_frame(faad_decoder *dec,
 #endif
     dec->frame_samples = sbr_frame ? 2048 : 1024;
     float *pcm_final = dec->pcm;
-    for (uint32_t c = 0; c < dec->num_channels; c++) {
-        imdct_and_window(dec, c, dec->win_seq[c], dec->win_shape[c], dec->spec[c], pcm_final + c * FRAME_LEN_LONG);
+    uint32_t num_chs = dec->num_channels;
+    bool spectral_downmixed = false;
+    if (dec->spectral_downmix_active
+        && (sbr_frame || dec->num_channels <= 2
+            || dec->spectral_downmix_channels != dec->num_channels
+            || dec->spectral_downmix_layout != dec->asc.num_channels
+            || !spectral_downmix_windows_match(dec, dec->num_channels))) {
+        restore_channel_overlaps(dec, prior_channels, prior_errors);
+        dec->spectral_downmix_active = false;
+    }
+    if (!sbr_frame)
+        spectral_downmixed = try_spectral_downmix(dec, dec->num_channels, &num_chs, pcm_final);
+    if (!spectral_downmixed) {
+        uint32_t lfe_channel = faad_downmix_lfe_channel(dec, dec->num_channels);
+        for (uint32_t c = 0; c < dec->num_channels; c++) {
+            if (c != lfe_channel)
+                imdct_and_window(dec, c, dec->win_seq[c], dec->win_shape[c], dec->spec[c], pcm_final + c * FRAME_LEN_LONG);
+        }
     }
     if (decode_success && ch_idx > 0) {
         if (ch_idx == MAX_CHANNELS) {
@@ -893,15 +1000,18 @@ FAADAPI faad_status faad_decode_frame(faad_decoder *dec,
     }
 
     uint32_t frame_samples = dec->frame_samples;
-    uint32_t num_chs = dec->num_channels;
 
     /* Output in the WAV / SMPTE order (FL FR FC LFE BL BR SL SR), taken
      * from the element order the channel configuration implies. */
     const float *src[MAX_CHANNELS < 2 ? 2 : MAX_CHANNELS];
-    const uint8_t *map = output_channel_map(dec->asc.num_channels, num_chs);
-    for (uint32_t c = 0; c < num_chs; c++)
-        src[c] = pcm_final + (map ? map[c] : c) * frame_samples;
-    num_chs = downmix_pcm(dec->config.downmix_mode, src, num_chs, frame_samples, pcm_final);
+    if (!spectral_downmixed) {
+        num_chs = dec->num_channels;
+        const uint8_t *map = output_channel_map(dec->asc.num_channels, num_chs);
+        for (uint32_t c = 0; c < num_chs; c++)
+            src[c] = pcm_final + (map ? map[c] : c) * frame_samples;
+        float *dst[2] = { pcm_final, pcm_final + frame_samples };
+        num_chs = downmix_pcm(dec->config.downmix_mode, src, num_chs, frame_samples, dst);
+    }
     if (num_chs <= 2)
         for (uint32_t c = 0; c < num_chs; c++) src[c] = pcm_final + c * frame_samples;
 
