@@ -88,6 +88,9 @@ static const help_t help_mux[] = {
      ".264/.h264 or .265/.hevc, else aac)", NULL},
     {"--brand <name>",
      "m4a (default) or m4b, the audiobook brand", NULL},
+    {"--faststart",
+     "Move the index to the front so the file plays while it downloads; rewrites the whole file "
+     "when muxing ends, so skip it on flash recorders", NULL},
     {"--width <pixels>",
      "Video width; required for video, the stream is not parsed for it", NULL},
     {"--height <pixels>",
@@ -200,6 +203,7 @@ static void print_usage(int mode)
 
 enum {
     OPT_BRAND = 400,
+    OPT_FASTSTART,
     OPT_ENCODER_DELAY,
     OPT_PADDING_DELAY,
     OPT_SBR_SIGNALING,
@@ -918,6 +922,7 @@ static int cmd_mux(int argc, char **argv)
 {
     const char *output_file = NULL;
     bool is_m4b = false;
+    bool faststart = false;
     bool overwrite = false;
     uint32_t delay = 0;
     uint32_t padding = 0;
@@ -1008,6 +1013,7 @@ static int cmd_mux(int argc, char **argv)
         {"output", required_argument, 0, 'o'},
         {"overwrite", no_argument, 0, OPT_OVERWRITE},
         {"brand", required_argument, 0, OPT_BRAND},
+        {"faststart", no_argument, 0, OPT_FASTSTART},
         {"width", required_argument, 0, OPT_WIDTH},
         {"height", required_argument, 0, OPT_HEIGHT},
         {"rotation", required_argument, 0, OPT_ROTATION},
@@ -1038,6 +1044,7 @@ static int cmd_mux(int argc, char **argv)
             break;
         case 'o': output_file = optarg; break;
         case OPT_OVERWRITE: overwrite = true; break;
+        case OPT_FASTSTART: faststart = true; break;
         case OPT_BRAND:
             if (!strcasecmp(optarg, "m4b")) is_m4b = true;
             else if (strcasecmp(optarg, "m4a")) fail = bad_value(errbuf, sizeof(errbuf), "--brand", optarg, "use m4a or m4b");
@@ -1132,6 +1139,7 @@ static int cmd_mux(int argc, char **argv)
 
     faam_muxer_config_init(&cfg, sizeof(cfg));
     if (is_m4b) cfg.flags |= FAAM_MUXER_M4B;
+    if (faststart) cfg.flags |= FAAM_MUXER_FASTSTART;
     memset(tc, 0, sizeof(tc));
     for (int i = 0; i < FAAM_MUX_MAX_TRACKS; i++) tc[i].struct_size = sizeof(tc[i]);
 
@@ -1243,7 +1251,8 @@ static int cmd_mux(int argc, char **argv)
     cfg.num_tracks = (uint32_t)num_inputs;
 
     if (output_refused(output_file, overwrite)) goto done;
-    fout = cli_fopen(output_file, "wb");
+    /* Faststart reads back what it wrote to move it. */
+    fout = cli_fopen(output_file, faststart ? "w+b" : "wb");
     if (!fout) {
         fprintf(stderr, "Error creating %s\n", output_file);
         goto done;

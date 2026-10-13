@@ -146,6 +146,23 @@ static bool fixup_chunk_offsets(const faam_io *io, uint64_t start, uint64_t end,
     return true;
 }
 
+/* Moves [start, start+len) forward by delta through buf, from the end backward so a destination
+ * that overlaps its source is only written after that source has been read. */
+faam_status faam_io_move_forward(const faam_io *io, uint8_t *buf, uint32_t cap,
+                                 uint64_t start, uint64_t len, uint64_t delta)
+{
+    for (uint64_t remaining = len; remaining;) {
+        uint32_t chunk = (uint32_t)(remaining < cap ? remaining : cap);
+        uint64_t src = start + (remaining - chunk);
+        if (!io->seek(io->user_data, src) || faam_io_read_full(io, buf, chunk) != (int32_t)chunk)
+            return FAAM_ERR_IO_READ;
+        if (!io->seek(io->user_data, src + delta) || io->write(io->user_data, buf, chunk) != (int32_t)chunk)
+            return FAAM_ERR_IO_WRITE;
+        remaining -= chunk;
+    }
+    return FAAM_OK;
+}
+
 faam_status faam_atom_resize(const faam_io *io,
                               uint64_t atom_offset, uint64_t old_size,
                               const uint8_t *new_atom, uint32_t new_size,
@@ -188,25 +205,9 @@ faam_status faam_atom_resize(const faam_io *io,
     if (tail_len > 0) {
         uint8_t *buf = (uint8_t *)AllocMemory(FAAM_ATOM_TAIL_CHUNK);
         if (!buf) return FAAM_ERR_INSUFFICIENT_MEM;
-
-        uint64_t remaining = tail_len;
-        while (remaining > 0) {
-            uint32_t chunk = (uint32_t)(remaining < FAAM_ATOM_TAIL_CHUNK ? remaining : FAAM_ATOM_TAIL_CHUNK);
-            uint64_t src_off = tail_start + (remaining - chunk);
-            uint64_t dst_off = src_off + delta;
-            /* Copy from EOF backward so an overlapping dest range is always
-             * written after its source has been read. */
-            if (!io->seek(io->user_data, src_off) || faam_io_read_full(io, buf, chunk) != (int32_t)chunk) {
-                FreeMemory(buf);
-                return FAAM_ERR_IO_READ;
-            }
-            if (!io->seek(io->user_data, dst_off) || io->write(io->user_data, buf, chunk) != (int32_t)chunk) {
-                FreeMemory(buf);
-                return FAAM_ERR_IO_WRITE;
-            }
-            remaining -= chunk;
-        }
+        faam_status st = faam_io_move_forward(io, buf, FAAM_ATOM_TAIL_CHUNK, tail_start, tail_len, delta);
         FreeMemory(buf);
+        if (st != FAAM_OK) return st;
     }
 
     /* Safe now: the tail has already been relocated past atom_offset+new_size. */
