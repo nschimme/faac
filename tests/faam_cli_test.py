@@ -837,6 +837,17 @@ def run_info_and_chapters(t, d, have_video):
 
 def run_tag_safety(t, d):
     t.faam_run(["-i", "lc.aac", "-o", "keep.m4a", "--title", "Keep", "--artist", "Me", "--overwrite"], d)
+    r = t.faam_run(["info", "lc.aac"], d)
+    check(r.returncode == 1 and b"no media tracks found" in r.stderr,
+          "info rejects ADTS input instead of reporting an empty MP4")
+    fragmented = subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", "keep.m4a", "-c", "copy",
+                                 "-movflags", "+frag_keyframe+empty_moov+default_base_moof", "frag-info.m4a"],
+                                cwd=d, capture_output=True) if shutil.which("ffmpeg") else None
+    if fragmented and fragmented.returncode == 0:
+        r = t.faam_run(["info", "frag-info.m4a"], d)
+        if b"compiled out of this build" not in r.stderr:
+            check(r.returncode == 0 and b"Total Frames: 0 (unknown for fragmented files)" in r.stdout,
+                  "info labels fragmented frame counts as unknown")
     good = read(os.path.join(d, "keep.m4a"))
     # a moov the demuxer will not load (over its size cap) while the in-place rewriter still can find it
     moov_at = find(good, ("moov",))[0] - 8
