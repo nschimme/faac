@@ -516,6 +516,12 @@ static int cmd_info(int argc, char **argv)
 
     uint32_t num_tracks = 0, total_tracks = 0;
     faam_demuxer_get_num_tracks(d, &num_tracks, &total_tracks);
+    if (total_tracks == 0) {
+        fprintf(stderr, "Error parsing %s: no media tracks found\n", filepath);
+        faam_demuxer_close(&d);
+        fclose(f);
+        return 1;
+    }
 
     faam_gapless_info gapless = {0};
     gapless.struct_size = sizeof(gapless);
@@ -567,7 +573,10 @@ static int cmd_info(int argc, char **argv)
                 }
             }
         }
-        printf("  Total Frames: %u\n", ti.total_frames);
+        if (ti.total_frames == 0)
+            printf("  Total Frames: 0 (unknown for fragmented files)\n");
+        else
+            printf("  Total Frames: %u\n", ti.total_frames);
     }
 
     faam_metadata meta;
