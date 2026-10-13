@@ -55,6 +55,7 @@ static struct {
     uint32_t channels;
     uint32_t bits;
     bool constant_rate;
+    bool faststart;
 
     struct {
         const uint8_t *data;
@@ -112,10 +113,10 @@ int mp4_open(const char *path, bool overwrite) {
 
 #ifdef _WIN32
     if (!overwrite && win32_access_utf8(path, 0) == 0) return 1;
-    g_mp4.fout = win32_fopen_utf8(path, "wb");
+    g_mp4.fout = win32_fopen_utf8(path, g_mp4.faststart ? "w+b" : "wb");
 #else
     if (!overwrite && access(path, 0) == 0) return 1;
-    g_mp4.fout = fopen(path, "wb");
+    g_mp4.fout = fopen(path, g_mp4.faststart ? "w+b" : "wb");
 #endif
     if (!g_mp4.fout) return 1;
     setvbuf(g_mp4.fout, NULL, _IOFBF, MP4_IO_BUFSIZE);
@@ -129,6 +130,7 @@ static bool open_muxer(void) {
     faam_muxer_config cfg;
     if (faam_muxer_config_init(&cfg, sizeof(cfg)) != FAAM_OK) return false;
     if (g_mp4.constant_rate) cfg.flags |= FAAM_MUXER_CONSTANT_RATE;
+    if (g_mp4.faststart) cfg.flags |= FAAM_MUXER_FASTSTART;
     cfg.metadata = &g_mp4.meta; /* filled in by mp4_finish(), which the muxer reads when it finalizes */
 
     faam_track_config track = { .struct_size = sizeof(track) };
@@ -141,9 +143,10 @@ static bool open_muxer(void) {
     cfg.tracks = &track;
     cfg.num_tracks = 1;
 
-    /* The muxer only writes; offsets are 64-bit so an M4A past 2 GiB still patches its mdat size and stco. */
+    /* The muxer only writes, except for faststart's move; offsets are 64-bit so an M4A past 2 GiB
+       still patches its mdat size and stco. */
     faam_io io = cli_faam_io(g_mp4.fout);
-    io.read = NULL;
+    if (!g_mp4.faststart) io.read = NULL;
     if (faam_muxer_open(&cfg, &io, &g_mp4.mux) != FAAM_OK) return false;
     if (g_mp4.bits) {
         faam_muxer_update_params update = { .struct_size = sizeof(update), .flags = FAAM_UPDATE_AUDIO_SAMPLE_SIZE };
@@ -156,6 +159,9 @@ static bool open_muxer(void) {
 
 /* ISO/IEC 14496-1 spells a constant-rate stream as maxBitrate == avgBitrate. */
 void mp4_set_constant_rate(bool constant) { g_mp4.constant_rate = constant; }
+
+/* Faststart reads back what it wrote to move it, hence the update mode in mp4_open(). */
+void mp4_set_faststart(bool faststart) { g_mp4.faststart = faststart; }
 
 void mp4_set_creation_time(uint32_t t) { g_mp4.creation_time = t; }
 

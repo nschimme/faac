@@ -632,6 +632,7 @@ int run_encoding_session_ext(const encode_options_t *opts,
             access(opts->output_filename, 0) == 0)
 #endif
             FAIL("Output file %s already exists (use --overwrite)\n", opts->output_filename);
+        mp4_set_faststart(opts->faststart);
         if (mp4_open(opts->output_filename, opts->overwrite) != 0)
             FAIL("Couldn't create MP4 output file %s\n", opts->output_filename);
         mp4_is_open = true;
