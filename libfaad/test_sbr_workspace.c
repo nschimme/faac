@@ -293,7 +293,7 @@ int main(void)
         sbr_process_reference(&el,saved, &reference,pcm_ref,E,Q,hf,slots,
                               out ? pcm_ref : NULL, out ? ref_slot : (float (*)[2])reference_frame, ref_tail);
         float (*head)[SBR_T_HFGEN][2] = (float (*)[SBR_T_HFGEN][2])(dec->spec[0]+128);
-        sbr_process_channel(&el,ch, &dec->sbr_scratch,output,E,Q,hf,true,slots,out,slot,head);
+        sbr_process_channel(&el,ch, &dec->sbr_scratch,output,E,Q,hf,slots,out,slot,head);
         assert(memcmp(ch,saved, sizeof(*ch)) == 0);
         if (out) assert(memcmp(output,pcm_ref, sizeof(float[2048])) == 0);
         else assert(memcmp(candidate_frame,reference_frame,
