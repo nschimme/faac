@@ -1363,7 +1363,9 @@ void sbr_apply(struct faad_decoder *dec, uint32_t num_ch, float *pcm)
         (float (*)[SBR_T_HFGEN][2])(dec->spec[0] + 128);
     float E0[SBR_MAX_ENV][SBR_MAX_BANDS], E1[SBR_MAX_ENV][SBR_MAX_BANDS];
     float Q0[2][SBR_MAX_NQ], Q1[2][SBR_MAX_NQ];
-
+    /* The omitted LFE element needs no SBR output or per-channel history. */
+    uint32_t lfe_channel = faad_downmix_lfe_channel(dec, num_ch);
+    if (lfe_channel < num_ch) num_ch--;
     for (uint32_t ch = 0; ch < num_ch; ) {
         SBRElement *el = &dec->sbr_el[ch];
         bool pair = el->header_present && el->nch == 2 && (ch + 1 < num_ch);
@@ -1429,7 +1431,8 @@ void sbr_apply(struct faad_decoder *dec, uint32_t num_ch, float *pcm)
         float (*output_slot)[2] = (float (*)[2])dec->spec[0];
         for (int c = 0; c < nch; c++) {
             SBRChannel *sch = &dec->sbr[ch + c];
-            sbr_process_channel(el, sch, sc, pcm_in + (ch + c) * SBR_OUT_LEN, c ? E1 : E0, c ? Q1 : Q0, have_hf, SBR_SLOTS, pcm_out + (ch + c) * SBR_OUT_LEN, output_slot, low_head);
+            uint32_t channel = ch + (uint32_t)c;
+            sbr_process_channel(el, sch, sc, pcm_in + channel * SBR_OUT_LEN, c ? E1 : E0, c ? Q1 : Q0, have_hf, SBR_SLOTS, pcm_out + channel * SBR_OUT_LEN, output_slot, low_head);
         }
         ch += (uint32_t)nch;
     }
