@@ -39,7 +39,7 @@ config_h.set('MAX_CHANNELS', get_option('max-channels'))
 
 c_args = []
 if cc.get_argument_syntax() == 'msvc'
-    c_args += ['-DWIN32', '-DNDEBUG', '-D_WINDOWS', '-D_USRDLL', '-DLIBFAAC_DLL_EXPORTS']
+    c_args += ['-DWIN32', '-DNDEBUG', '-D_WINDOWS', '-D_USRDLL']
 endif
 
 configure_file(
