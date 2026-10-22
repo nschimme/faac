@@ -1,0 +1,68 @@
+#include "cli_parse.h"
+
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+bool cli_parse_uint(const char *text, unsigned long long max, unsigned long long *out)
+{
+    char *end;
+    if (!text || !out || *text < '0' || *text > '9') return false;
+    errno = 0;
+    unsigned long long value = strtoull(text, &end, 10);
+    if (errno || *end || value > max) return false;
+    *out = value;
+    return true;
+}
+
+bool cli_parse_fps(const char *text, uint32_t *num, uint32_t *den)
+{
+    char buf[64];
+    char *slash;
+    unsigned long long n, d = 1;
+
+    if (!text || !num || !den || strlen(text) >= sizeof(buf)) return false;
+    strcpy(buf, text);
+    slash = strchr(buf, '/');
+    if (slash) *slash++ = '\0';
+    if (!cli_parse_uint(buf, 1000000, &n) || n == 0) return false;
+    if (slash && (!cli_parse_uint(slash, 1000000, &d) || d == 0)) return false;
+    *num = (uint32_t)n;
+    *den = (uint32_t)d;
+    return true;
+}
+
+bool cli_parse_chapter_line(const char *line, uint64_t *start_ms, char *title, size_t title_size)
+{
+    unsigned hh, mm, ss_i;
+    int consumed = 0;
+    if (!line || !start_ms || !title || title_size == 0
+        || sscanf(line, "%u:%u:%u%n", &hh, &mm, &ss_i, &consumed) != 3) return false;
+    if (mm > 59 || ss_i > 59) return false;
+
+    /* The fraction is a decimal fraction of a second, one to three digits: ".5" is 500 ms. */
+    const char *rest = line + consumed;
+    if (*rest != '.') return false;
+    rest++;
+    unsigned ms = 0, digits = 0;
+    while (rest[digits] >= '0' && rest[digits] <= '9') {
+        if (digits == 3) return false;
+        ms = ms * 10 + (unsigned)(rest[digits] - '0');
+        digits++;
+    }
+    if (digits == 0) return false;
+    for (unsigned i = digits; i < 3; i++) ms *= 10;
+    rest += digits;
+
+    if (*rest != '\t') return false;
+    rest++;
+
+    size_t len = strlen(rest);
+    while (len > 0 && (rest[len - 1] == '\n' || rest[len - 1] == '\r')) len--;
+    if (len >= title_size) len = title_size - 1;
+    memcpy(title, rest, len);
+    title[len] = '\0';
+    *start_ms = ((uint64_t)hh * 3600 + (uint64_t)mm * 60 + ss_i) * 1000 + ms;
+    return true;
+}
