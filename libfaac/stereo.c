@@ -54,6 +54,12 @@
 #define MS_SPLIT_LC_BITRATE       32000
 #define MS_SPLIT_HZ               2000
 
+/* Correlation of a band's left and right lines above which a band that is noise
+ * in both channels shares one noise vector (see SharedNoise in channels.h). The
+ * midpoint between the only two outcomes, independent noise (coherence near 0)
+ * and shared noise (near 1). */
+#define COHERENT_MIN_CORR 0.5f
+
 static int band_at(const int *sfbOffset, int sfbn, int hz, int n2, int sampleRate)
 {
     int off = (hz * n2 + sampleRate - 1) / sampleRate, sfb = 0;
@@ -198,14 +204,17 @@ static inline int process_cpe(CoderInfo * restrict cl, CoderInfo * restrict cr,
     int sfmin = ms_end ? 0 : is_start;
     float tl = 0.0f, tr = 0.0f;
 
-    for (sfb = 0; sfb < sfmin; sfb++)
+    for (sfb = 0; sfb < sfmin; sfb++) {
+        element->msInfo.coherent[*sfcnt] = 0;
         element->msInfo.ms_used[(*sfcnt)++] = 0;
+    }
 
     for (; sfb < cl->sfbn; sfb++, (*sfcnt)++) {
         int band = *sfcnt;
         int start = sfb_offset[sfb], len = sfb_offset[sfb+1] - start;
         float el, er, elr;
         calculate_energies(sl0, sr0, start, len, wstart, wend, &el, &er, &elr);
+        element->msInfo.coherent[band] = el > 0.0f && er > 0.0f && elr > COHERENT_MIN_CORR * sqrtf(el * er);
         tl += el;
         tr += er;
         element->msInfo.ms_used[band] = 0;
