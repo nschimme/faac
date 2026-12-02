@@ -59,7 +59,7 @@
  * independently, so a coherent band turned to noise decodes with its image
  * gone; half is the midpoint between the two outcomes, independent (near 0) and
  * identical (near 1). */
-#define COHERENT_MIN_CORR 0.5f
+#define COHERENT_MIN_CORR 0.7f
 
 static int band_at(const int *sfbOffset, int sfbn, int hz, int n2, int sampleRate)
 {
