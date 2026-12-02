@@ -110,6 +110,7 @@ typedef struct CoderInfo {
     float msEl[MAX_SCFAC_BANDS];          /* M/S band: this channel's L/R energy; 0 = not M/S */
     const float *msPeer;                  /* the other channel's msEl[] */
     uint8_t *msUsed;                      /* the element's ms_used[], set on the left */
+    const uint8_t *coherent;              /* the element's coherent[]; NULL = noise allowed anywhere */
 
     /* worst case: one codeword with two escapes per two spectral lines */
 #define DATASIZE (3*FRAME_LEN/2)

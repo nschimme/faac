@@ -625,8 +625,11 @@ static void assign_band_codebooks(CoderInfo * __restrict ci, const float * __res
          * noise band, so an M/S band that wants noise goes back to L/R noise
          * in both channels, decided on the mid. Its flag isn't restored on a
          * retry, so the fallback sticks. A side band left under M/S drops to
-         * zero instead, leaving the band mono. */
-        if (target[sb] < pns_threshold || (ci->msEl[band] > 0.0f && ci->msUsed && !ci->msUsed[band]))
+         * zero instead, leaving the band mono. A band whose channels
+         * correlate stays as lines: noise would be drawn separately for each
+         * channel and take its image with it. */
+        if ((target[sb] < pns_threshold || (ci->msEl[band] > 0.0f && ci->msUsed && !ci->msUsed[band])) &&
+            !(ci->coherent && ci->coherent[band]))
         {
             if (ci->msEl[band] > 0.0f)
             {
@@ -707,6 +710,7 @@ void ResetCoderSections(CoderInfo *coder)
     coder->zeroFrom = MAX_SCFAC_BANDS;
     coder->useRef = 0;
     coder->msUsed = NULL;
+    coder->coherent = NULL;
     coder->msPeer = NULL;
     /* msEl[] is only read below n. */
     memset(coder->msEl, 0, n * sizeof(coder->msEl[0]));
