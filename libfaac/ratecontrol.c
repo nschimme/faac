@@ -49,6 +49,10 @@
 void RateControlReset(RateControl *rc, unsigned int numChannels,
                       unsigned long bitRate, unsigned long sampleRate, int cbr)
 {
+    /* ABR and VBR aim 1% above the requested rate: a uniform change in the bits spent that leaves
+       every coding decision alone. */
+    if (!cbr)
+        bitRate += bitRate / 100;
     /* unsigned long is 32 bits on Windows: widen before multiplying. */
     rc->frameBudget = (int)((uint64_t)numChannels * bitRate * FRAME_LEN / sampleRate);
 
