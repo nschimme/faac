@@ -91,6 +91,7 @@ enum {
 typedef struct {
     bool is_present;
     uint8_t ms_used[MAX_SCFAC_BANDS];
+    uint8_t coherent[MAX_SCFAC_BANDS];    /* left and right lines of the band correlate in phase */
 } MSInfo;
 
 typedef struct {

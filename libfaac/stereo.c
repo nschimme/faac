@@ -54,6 +54,13 @@
 #define MS_SPLIT_LC_BITRATE       32000
 #define MS_SPLIT_HZ               2000
 
+/* Correlation of a band's left and right lines above which the band is kept as
+ * spectral lines instead of noise. Both channels' noise is generated
+ * independently, so a coherent band turned to noise decodes with its image
+ * gone; half is the midpoint between the two outcomes, independent (near 0) and
+ * identical (near 1). */
+#define COHERENT_MIN_CORR 0.5f
+
 static int band_at(const int *sfbOffset, int sfbn, int hz, int n2, int sampleRate)
 {
     int off = (hz * n2 + sampleRate - 1) / sampleRate, sfb = 0;
@@ -66,6 +73,10 @@ void StereoConfigure(StereoConfig *cfg, JointMode mode, int sampleRate, unsigned
     int starved = bitRatePerCh && bitRatePerCh < IS_ONLY_BITRATE;
     /* The M/S bias was measured on two-channel LC only. */
     int plainStereo = channels == 2 && !sbr;
+
+    /* The HE core's noise bands are coded against the SBR envelope, so only
+     * AAC-LC keeps coherent bands out of noise. */
+    cfg->keepCoherent = !sbr;
 
     /* Highest M/S frequency per window type (0 long, 1 short); sampleRate
      * means every band. */
@@ -191,21 +202,26 @@ static inline int process_cpe(CoderInfo * restrict cl, CoderInfo * restrict cr,
                                AACElement * restrict element,
                                float * restrict sl0, float * restrict sr0,
                                int * restrict sfcnt, int g, int wstart, int wend,
-                               float inv_isthr, int is_start, int ms_end, float ms_test_factor)
+                               float inv_isthr, int is_start, int ms_end, float ms_test_factor,
+                               int keep_coherent)
 {
     int sfb, msused = 0;
     const int * restrict sfb_offset = cl->sfb_offset;
     int sfmin = ms_end ? 0 : is_start;
     float tl = 0.0f, tr = 0.0f;
 
-    for (sfb = 0; sfb < sfmin; sfb++)
+    for (sfb = 0; sfb < sfmin; sfb++) {
+        element->msInfo.coherent[*sfcnt] = 0;
         element->msInfo.ms_used[(*sfcnt)++] = 0;
+    }
 
     for (; sfb < cl->sfbn; sfb++, (*sfcnt)++) {
         int band = *sfcnt;
         int start = sfb_offset[sfb], len = sfb_offset[sfb+1] - start;
         float el, er, elr;
         calculate_energies(sl0, sr0, start, len, wstart, wend, &el, &er, &elr);
+        element->msInfo.coherent[band] = keep_coherent && el > 0.0f && er > 0.0f &&
+                                         elr > COHERENT_MIN_CORR * sqrtf(el * er);
         tl += el;
         tr += er;
         element->msInfo.ms_used[band] = 0;
@@ -315,6 +331,7 @@ void AACstereo(CoderInfo *coder, AACElement *elements, int numElements, float *s
         elem->common_window  = true;
         coder[lch].partner = &coder[rch];
         coder[lch].msUsed = elem->msInfo.ms_used;
+        coder[lch].coherent = coder[rch].coherent = elem->msInfo.coherent;
         coder[lch].msPeer = coder[rch].msEl;
         coder[rch].msPeer = coder[lch].msEl;
 
@@ -322,7 +339,8 @@ void AACstereo(CoderInfo *coder, AACElement *elements, int numElements, float *s
         for (int g = 0; g < coder[lch].groups.n; g++) {
             int end = start + coder[lch].groups.len[g];
             msused |= process_cpe(coder+lch, coder+rch, elem, s[lch], s[rch],
-                                  &sfcnt, g, start, end, inv_isthr, is_start, ms_end, cfg->msTestFactor);
+                                  &sfcnt, g, start, end, inv_isthr, is_start, ms_end, cfg->msTestFactor,
+                                  cfg->keepCoherent);
             start = end;
         }
         elem->msInfo.is_present = msused;
