@@ -33,8 +33,8 @@ typedef struct
      * needed is likely to need one too, and fewer groups mean fewer
      * scalefactors. */
     int mergeGroups;
-    /* Masking-target shape, set by QuantizeConfigureMask(). Untuned (VBR, LC mono,
-     * multichannel and low rates) keeps the original formula. */
+    /* Masking-target shape, set by QuantizeConfigureMask(). Untuned (low-quality VBR, LC mono
+     * and low rates) keeps the original formula. */
     float avg_weight;
     float loud_exponent;
     float peak_floor;
@@ -66,6 +66,7 @@ void BlocGroup(CoderInfo *coderInfo, float *xr, CoderInfo *ci_r, float *xr_r, AA
 void QuantizeInit(void);
 /* Configure stream-specific masking values after CalcBW has resolved offsets. */
 void QuantizeConfigureMask(AACQuantCfg *cfg, unsigned sample_rate,
-                           unsigned long bitrate_per_ch, unsigned channels, int is_he);
+                           unsigned long bitrate_per_ch, unsigned quantqual,
+                           unsigned channels, int is_he);
 
 #endif
