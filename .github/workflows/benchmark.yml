@@ -100,7 +100,7 @@ jobs:
       - name: Resolve Benchmark Version
         id: bench-sha
         run: |
-          sha=$(git ls-remote https://github.com/nschimme/faac-benchmark refs/heads/master | cut -c1-12)
+          sha=$(git ls-remote https://github.com/nschimme/faac-benchmark refs/heads/gapless-indeterminate | cut -c1-12)
           echo "sha=${sha:-unknown}" >> $GITHUB_OUTPUT
           echo "faac-benchmark: ${sha:-unknown}"
 
@@ -137,7 +137,7 @@ jobs:
 
       - name: Run Benchmark (Baseline)
         if: steps.cache-baseline.outputs.cache-hit != 'true' || steps.baseline-ok.outputs.usable != 'true'
-        uses: nschimme/faac-benchmark@master
+        uses: nschimme/faac-benchmark@gapless-indeterminate
         with:
           faac-bin: ./baseline/build_base/frontend/faac
           faad-bin: ./baseline/build_base/frontend/faad
@@ -150,7 +150,7 @@ jobs:
 
       - name: Refresh Baseline Throughput
         if: steps.cache-baseline.outputs.cache-hit == 'true' && steps.baseline-ok.outputs.usable == 'true'
-        uses: nschimme/faac-benchmark@master
+        uses: nschimme/faac-benchmark@gapless-indeterminate
         with:
           faac-bin: ./baseline/build_base/frontend/faac
           faad-bin: ./baseline/build_base/frontend/faad
@@ -187,7 +187,7 @@ jobs:
 
       - name: Run Benchmark (Candidate)
         if: github.event_name == 'pull_request'
-        uses: nschimme/faac-benchmark@master
+        uses: nschimme/faac-benchmark@gapless-indeterminate
         with:
           faad-bin: ./candidate/build_cand/frontend/faad
           faad-ref-bin: ${{ steps.decoder-diff.outputs.faad-ref-bin }}
@@ -201,7 +201,7 @@ jobs:
 
       - name: Generate Per-Rate Control Report
         if: github.event_name == 'pull_request'
-        uses: nschimme/faac-benchmark/report@master
+        uses: nschimme/faac-benchmark/report@gapless-indeterminate
         with:
           results-path: ./results
           report-output: report_${{ matrix.rate_control }}.md
@@ -316,7 +316,7 @@ jobs:
 
       - name: Generate Report
         id: generate
-        uses: nschimme/faac-benchmark/report@master
+        uses: nschimme/faac-benchmark/report@gapless-indeterminate
         with:
           results-path: ./results
           base-sha: ${{ github.event.pull_request.base.sha }}
