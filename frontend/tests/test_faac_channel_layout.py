@@ -29,7 +29,9 @@ PCM_GUID = bytes.fromhex('0100000000001000800000aa00389b71')
 
 # (channels, mask) pairs FAAC reads without comment, and ones it warns about.
 QUIET = [(3, 0x7), (4, 0x107), (5, 0x37), (5, 0x607), (6, 0x3F), (6, 0x60F), (8, 0x63F), (6, 0)]
-LOUD = [(4, 0x33), (6, 0x137), (3, 0xB)]
+LOUD = [(6, 0x137), (3, 0xB)]
+# Quad is padded to 5.0 with a silent centre, which needs a five-channel build.
+QUAD = [(4, 0x33), (4, 0x603)]
 
 
 def write_wav(path, channels, mask, rate=48000, frames=4800):
@@ -62,15 +64,15 @@ def main():
     faac, faad = sys.argv[1:3]
     max_channels = int(sys.argv[3])
     with tempfile.TemporaryDirectory() as d:
-        for channels, mask in QUIET + LOUD:
-            if channels > max_channels:
+        for channels, mask in QUIET + LOUD + QUAD:
+            if channels > max_channels or ((channels, mask) in QUAD and max_channels < 5):
                 continue
             src = os.path.join(d, 'in-%d-%x.wav' % (channels, mask))
             write_wav(src, channels, mask)
             rc, err = encode(faac, src, src + '.m4a')
             assert rc == 0, err
             has = WARNING in err
-            assert has == ((channels, mask) in LOUD), (channels, hex(mask), err)
+            assert has == ((channels, mask) in LOUD or (channels, mask) in QUAD and max_channels < 5), (channels, hex(mask), err)
             if (channels, mask) in LOUD and channels >= 6:
                 assert 'LFE' in err, err
             if (channels, mask) in LOUD and channels >= 6:
@@ -93,6 +95,22 @@ def main():
             assert mask_of(out) == mask, (channels, hex(mask_of(out)))
             rc, err = encode(faac, out, out + '.m4a')
             assert rc == 0 and WARNING not in err, err
+
+        # Quad decodes as 5.0 with the centre left silent, rear pair intact.
+        if max_channels >= 5:
+            src = os.path.join(d, 'quad.wav')
+            write_wav(src, 4, 0x33)
+            rc, err = encode(faac, src, src + '.aac', '-a')
+            assert rc == 0 and 'silent centre' in err, err
+            out = src + '.dec.wav'
+            r = subprocess.run([faad, '-o', out, src + '.aac'], capture_output=True)
+            assert r.returncode == 0, r.stderr.decode(errors='replace')
+            assert mask_of(out) == 0x37, hex(mask_of(out))
+            pcm = open(out, 'rb').read()
+            pcm = pcm[pcm.find(b'data') + 8:]
+            samples = struct.unpack('<%dh' % (len(pcm) // 2), pcm)
+            assert max(abs(v) for v in samples[2::5]) == 0
+            assert max(abs(v) for v in samples[3::5]) > 100
 
         if max_channels >= 7:
             src = os.path.join(d, 'seven.wav')

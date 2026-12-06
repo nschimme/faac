@@ -1,6 +1,11 @@
 Unreleased
 
 	[ Nils Schimmelmann ]
+	* faac codes a four-channel WAVE_FORMAT_EXTENSIBLE file with the quad mask
+	  (0x33 or 0x603) as 5.0 with a silent centre, so the rear pair is a channel
+	  pair of its own instead of being read as centre and back centre. It decodes
+	  as 5.0 with an empty centre channel; faac prints a note instead of the
+	  channel mask warning
 	* faac marks a noise-filled band as correlated noise when its left and
 	  right lines are in phase, so decoders that implement correlated noise
 	  (ISO/IEC 14496-3 4.6.13.3) keep the stereo image of high-frequency noise
