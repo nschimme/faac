@@ -163,8 +163,49 @@ int main(void)
         assert(faac_params_init(&p, sizeof p) == FAAC_OK);
         p.sample_rate = 44100;
         p.channels = 2;
-        p.channel_layout = (enum faac_channel_layout)2;
+        p.channel_layout = (enum faac_channel_layout)99;
         assert(faac_encoder_open(&p, &enc) == FAAC_ERR_INVALID_ARGUMENT && !enc);
+        p.channel_layout = (enum faac_channel_layout)-1;
+        assert(faac_encoder_open(&p, &enc) == FAAC_ERR_INVALID_ARGUMENT && !enc);
+        p.channel_layout = (enum faac_channel_layout)7;
+        assert(faac_encoder_open(&p, &enc) == FAAC_ERR_INVALID_ARGUMENT && !enc);
+    }
+
+    /* A PCE layout fixes its channel count and is signalled by a PCE: channel
+     * configuration 0 in the ASC. */
+    {
+        faac_library_info lib = { .struct_size = sizeof lib };
+        assert(faac_get_library_info(&lib) == FAAC_OK);
+        static const struct { enum faac_channel_layout layout; uint32_t channels; } pce[] = {
+            { FAAC_LAYOUT_WAV_QUAD, 4 }, { FAAC_LAYOUT_WAV_HEXAGONAL, 6 }, { FAAC_LAYOUT_WAV_6_0, 6 },
+            { FAAC_LAYOUT_WAV_6_1_BACK, 7 }, { FAAC_LAYOUT_WAV_6_1, 7 },
+        };
+        for (size_t i = 0; i < sizeof pce / sizeof pce[0]; i++) {
+            faac_params p;
+            assert(faac_params_init(&p, sizeof p) == FAAC_OK);
+            p.sample_rate = 48000;
+            p.stream_format = FAAC_STREAM_RAW;
+            p.channel_layout = pce[i].layout;
+            if (lib.max_channels < 4) {
+                p.channels = pce[i].channels;
+                assert(faac_encoder_open(&p, &enc) == FAAC_ERR_UNSUPPORTED && !enc);
+                continue;
+            }
+            p.channels = pce[i].channels + 1;
+            assert(faac_encoder_open(&p, &enc) == FAAC_ERR_INVALID_ARGUMENT && !enc);
+            p.channels = pce[i].channels;
+            if (p.channels > lib.max_channels) {
+                assert(faac_encoder_open(&p, &enc) == FAAC_ERR_UNSUPPORTED && !enc);
+                continue;
+            }
+            assert(faac_encoder_open(&p, &enc) == FAAC_OK);
+            faac_encoder_info pi;
+            memset(&pi, 0, sizeof pi);
+            pi.struct_size = sizeof pi;
+            assert(faac_encoder_get_info(enc, &pi) == FAAC_OK && pi.asc_size > 2);
+            assert(((pi.asc[1] >> 3) & 0xF) == 0);
+            assert(faac_encoder_close(&enc) == FAAC_OK);
+        }
     }
 
     /* ABR and CBR take a whole-stream rate and floor it per channel; zero means

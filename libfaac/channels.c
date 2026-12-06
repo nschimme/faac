@@ -30,11 +30,18 @@ _Static_assert(TNS_MAX_ORDER <= (1 << LEN_TNS_ORDERL) - 1,
  * channel configuration table: one SCE up front unless exactly 2 channels
  * remain, then as many CPEs as fit two at a time, then a trailing odd
  * channel becomes an LFE (if enabled) or a final SCE.
+ *
+ * PCE layouts reuse that order: quad opens with a pair instead of an SCE, and
+ * the 6.1 layouts are their 6.0 elements followed by an LFE. Which pairs are
+ * back or side is only the PCE's to say.
  */
-int InitElements(AACElement * __restrict elements, int *numElements, int numChannels, bool useLfe)
+int InitElements(AACElement * __restrict elements, int *numElements, int numChannels, bool useLfe, int layout)
 {
 #if MAX_CHANNELS < 6
     (void)useLfe;
+#endif
+#if MAX_CHANNELS < 4
+    (void)layout;
 #endif
     uint8_t sceTag = 0;
     uint8_t cpeTag = 0;
@@ -44,12 +51,21 @@ int InitElements(AACElement * __restrict elements, int *numElements, int numChan
 
     int currentElem = 0;
     int currentCh = 0;
+#if MAX_CHANNELS >= 7
+    bool lfeLast = layout >= LAYOUT_6_1_BACK;
+    int channelsRemaining = numChannels - lfeLast;
+#else
     int channelsRemaining = numChannels;
+#endif
 
     memset(elements, 0, sizeof(AACElement) * MAX_CHANNELS);
 
     // Initial SCE for Config 1, 3, 4, 5, 6, 7
-    if (channelsRemaining != 2 && channelsRemaining > 0) {
+    if (channelsRemaining != 2 && channelsRemaining > 0
+#if MAX_CHANNELS >= 4
+        && layout != LAYOUT_QUAD
+#endif
+        ) {
         elements[currentElem].type = ID_SCE;
         elements[currentElem].tag = sceTag++;
         elements[currentElem].channels[0] = currentCh++;
@@ -88,6 +104,16 @@ int InitElements(AACElement * __restrict elements, int *numElements, int numChan
 
         currentElem++;
     }
+
+#if MAX_CHANNELS >= 7
+    if (lfeLast) {
+        elements[currentElem].type = ID_LFE;
+        elements[currentElem].tag = 0;
+        elements[currentElem].channels[0] = currentCh++;
+        elements[currentElem].channels[1] = -1;
+        currentElem++;
+    }
+#endif
 
     *numElements = currentElem;
     return 0;
@@ -235,19 +261,35 @@ int WriteElement(BitStream *bs, AACElement *elem, CoderInfo *coder)
     return bits;
 }
 
-#if MAX_CHANNELS >= 8
+#if MAX_CHANNELS >= 4
 /* The in-band PCE: element id, body, byte alignment and an empty comment.
- * Two back CPEs match fdkaac's rear-surround convention: the first carries
- * sides, the second rears. Configuration 7 would instead declare 7.1 wide.
- * Only the sampling frequency index varies, so it is patched into byte 1 of
- * an otherwise constant image. */
-void BuildPCE(uint8_t pce[PCE_ADTS_BYTES], int sampleRateIdx)
+ * For eight channels, two back CPEs match fdkaac's rear-surround convention:
+ * the first carries sides, the second rears. Configuration 7 would instead
+ * declare 7.1 wide. The images list the pairs of each layout, front first;
+ * only the sampling frequency index varies, so it is patched into byte 1.
+ * The length follows from the element count: a 34-bit header, 5 bits for each
+ * SCE or CPE and 4 for the LFE, which eight channels, 6.1 and 6.1 back have. */
+int BuildPCE(uint8_t pce[PCE_ADTS_BYTES], int sampleRateIdx, int layout, int *bodyBits)
 {
-    static const uint8_t image[PCE_ADTS_BYTES] = {
-        0xa0, 0x81, 0x01, 0x20, 0x00, 0x21, 0x19, 0x00, 0x00
+    static const uint8_t images[][PCE_ADTS_BYTES] = {
+        { 0xa0, 0x81, 0x01, 0x20, 0x00, 0x21, 0x19, 0x00, 0x00 },   /* 7.1, by count */
+        { 0xa0, 0x80, 0x80, 0x80, 0x04, 0x22, 0x00, 0x00, 0x00 },   /* quad */
+#if MAX_CHANNELS >= 6
+        { 0xa0, 0x81, 0x01, 0x00, 0x00, 0x21, 0x10, 0x80, 0x00 },   /* hexagonal */
+        { 0xa0, 0x81, 0x08, 0x80, 0x00, 0x21, 0x10, 0x80, 0x00 },   /* 6.0: back centre, side pair */
+#endif
+#if MAX_CHANNELS >= 7
+        { 0xa0, 0x81, 0x01, 0x20, 0x00, 0x21, 0x10, 0x80, 0x00 },   /* 6.1 back */
+        { 0xa0, 0x81, 0x08, 0xa0, 0x00, 0x21, 0x10, 0x80, 0x00 },   /* 6.1 */
+#endif
     };
-    memcpy(pce, image, sizeof(image));
+    int elements = layout == LAYOUT_QUAD ? 2 : 4;
+    int lfe = layout < LAYOUT_QUAD || layout >= LAYOUT_6_1_BACK;
+    *bodyBits = 34 + 5 * elements + 4 * lfe;
+    /* Row 0 is eight channels; LAYOUT_QUAD is 2, so layout - 1 skips the WAV value. */
+    memcpy(pce, images[layout >= LAYOUT_QUAD ? layout - 1 : 0], PCE_ADTS_BYTES);
     pce[1] |= (uint8_t)(sampleRateIdx << 3);
+    return (LEN_SE_ID + *bodyBits + 7) / 8 + 1;
 }
 #endif
 
@@ -280,16 +322,19 @@ static int BuildFrame(struct faacEncStruct *hEncoder, CoderInfo *coder, AACEleme
         bits = ADTS_HEADER_SIZE * 8;
         bs->currentBit += bits;
     }
-#if MAX_CHANNELS >= 8
+#if MAX_CHANNELS >= 4
     /* The PCE must open the raw_data_block while the bitstream is still byte
      * aligned. The DRC fill element is 31 bits, so writing it first would
      * misalign the memcpy below and corrupt the PCE on 8-channel streams. */
-    if (hEncoder->config.outputFormat == 1 && HasPCE((int)hEncoder->numChannels)
+    if (hEncoder->config.outputFormat == 1 && hEncoder->pceBytes
         && ((hEncoder->frameNum - LOOKAHEAD_DEPTH - 1) & (PCE_REPEAT_FRAMES - 1)) == 0) {
+        /* Shorter images are zero padded, and the frame still has to hold the
+         * elements after the PCE, so copying the full width is harmless and
+         * compiles to fixed moves. */
         if (bs->data)
-            memcpy(bs->data + (bs->currentBit >> 3), hEncoder->pce, sizeof(hEncoder->pce));
-        bs->currentBit += sizeof(hEncoder->pce) * 8;
-        bits += sizeof(hEncoder->pce) * 8;
+            memcpy(bs->data + (bs->currentBit >> 3), hEncoder->pce, PCE_ADTS_BYTES);
+        bs->currentBit += hEncoder->pceBytes * 8u;
+        bits += hEncoder->pceBytes * 8;
     }
 #endif
 #if FAAC_ENCODER_DRC
@@ -341,13 +386,12 @@ static void PatchADTSHeader(struct faacEncStruct *hEncoder, BitStream *bs, int f
 {
     if (hEncoder->config.outputFormat == 1 && bs->data) {
         int fullness = 0x7FF;
-        int channelConfig = SignaledChannelConfig(CoreChannels(hEncoder->config.aacObjectType, (int)hEncoder->numChannels));
         if (hEncoder->rc.resMean)
             fullness = RateControlReservoirAfter(&hEncoder->rc, (frameBytes - ADTS_HEADER_SIZE) * 8) >> 5;
         bs->data[0] = 0xFF;
         bs->data[1] = 0xF0 | (hEncoder->config.mpegVersion << 3) | 1;
-        bs->data[2] = ((LOW - 1) << 6) | (hEncoder->sampleRateIdx << 2) | (channelConfig >> 2);
-        bs->data[3] = ((channelConfig & 3) << 6) | (frameBytes >> 11);
+        bs->data[2] = ((LOW - 1) << 6) | (hEncoder->sampleRateIdx << 2) | (CHANNEL_CONFIG(hEncoder) >> 2);
+        bs->data[3] = ((CHANNEL_CONFIG(hEncoder) & 3) << 6) | (frameBytes >> 11);
         bs->data[4] = (frameBytes >> 3) & 0xFF;
         bs->data[5] = ((frameBytes & 7) << 5) | (fullness >> 6);
         bs->data[6] = (fullness & 0x3F) << 2;
