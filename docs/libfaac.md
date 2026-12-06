@@ -422,8 +422,24 @@ Mono and stereo use mono and L/R. For three or more channels,
 
 - `FAAC_LAYOUT_WAV` lets WAVE files and decoder output go straight in; the library
   reorders to AAC element order. It only reorders, never mixes or downmixes.
-- Six and eight channels always carry an LFE as the trailing unpaired channel.
-  Seven channels are not supported, and neither is six channels without an LFE.
+- Six and eight channels always carry an LFE as the trailing unpaired channel
+  unless a layout below says otherwise.
+- Five more WAVE layouts have no channel count to imply them, so each has its own
+  value, named as FFmpeg names them, and the channel count must match:
+
+  | `channel_layout` | Channels | Input order |
+  |---|---|---|
+  | `FAAC_LAYOUT_WAV_QUAD` | 4 | FL, FR, BL, BR (a side pair is coded the same) |
+  | `FAAC_LAYOUT_WAV_HEXAGONAL` | 6 | FL, FR, FC, BL, BR, BC |
+  | `FAAC_LAYOUT_WAV_6_0` | 6 | FL, FR, FC, BC, SL, SR |
+  | `FAAC_LAYOUT_WAV_6_1_BACK` | 7 | FL, FR, FC, LFE, BL, BR, BC |
+  | `FAAC_LAYOUT_WAV_6_1` | 7 | FL, FR, FC, LFE, BC, SL, SR |
+
+  Their streams use channelConfiguration 0 and a PCE, like eight channels, so a
+  decoder reads each speaker where it belongs. An older library rejects these
+  values at open with `FAAC_ERR_INVALID_ARGUMENT`, and a build whose `max_channels`
+  is below the count with `FAAC_ERR_UNSUPPORTED`. Each is also a macro, so
+  `#ifdef FAAC_LAYOUT_WAV_QUAD` tests for them at compile time.
 - For any other order, permute the samples yourself and pass `FAAC_LAYOUT_AAC`.
 - Eight channels use channelConfiguration 0 and a program config element (PCE)
   listing front, side and back pairs, so Apple, FDK, FFmpeg and libfaad read the
@@ -621,14 +637,14 @@ Configuration fields:
 | `aacObjectType` | `object_type` (`FAAC_OBJ_*`, MPEG-4 AOT numbers; MAIN, SSR and LTP are gone) |
 | `mpegVersion` | `stream_format`: `FAAC_STREAM_ADTS` is MPEG-4, `FAAC_STREAM_ADTS_MPEG2` is MPEG-2; raw is always MPEG-4 |
 | `jointmode` (alias `allowMidside`) | `stereo_mode` (`FAAC_STEREO_*`) |
-| `useLfe` | none; six and eight channels carry an LFE |
+| `useLfe` | none; set by the channel count and `channel_layout` |
 | `useTns`, `pnslevel` | `FAAC_FLAG_TNS`, `FAAC_FLAG_PNS` in `flags`; the encoder picks the PNS level |
 | `shortctl` | `short_control` (`FAAC_SHORTCTL_*`) |
 | `bitRate` | `bit_rate`, now whole-stream rather than per channel |
 | `bandWidth` | `bandwidth` |
 | `quantqual` | `quality`, VBR only |
 | `outputFormat`, `inputFormat` | `stream_format` (`FAAC_STREAM_*`), `input_format` (`FAAC_INPUT_*`) |
-| `channel_map[64]` | `channel_layout` (`FAAC_LAYOUT_AAC` or `_WAV`); other permutations are the caller's |
+| `channel_map[64]` | `channel_layout`; other permutations are the caller's |
 | `version`, `name`, `copyright` | none; see `faac_params.struct_size` and `faac_library_info` |
 
 `rate_control` has no automatic mode: zero is ABR. Always call
@@ -678,7 +694,7 @@ being the channel count. Multiply every `bit_rate` by `channels`.
 | per-channel `bit_rate` | Whole-stream; multiply by `channels`. Zero means 64 kbit/s per channel. `info.bit_rate` is whole-stream and `peak_bit_rate` must be at least `bit_rate` |
 | more channels than `max-channels` | Open returns `FAAC_ERR_UNSUPPORTED` (it used to succeed) |
 | `faac_library_info` layout | Members are `struct_size`, `version`, `copyright`, `max_channels`, `sbr_decimation`, `flags`; recompile. `FAAC_LIB_SBR`, `FAAC_LIB_PS` and `FAAC_LIB_DRC` say whether HE-AAC v1, v2 and DRC metadata are built |
-| `use_lfe`, `channel_map`, `channel_map_count` | `channel_layout`: `FAAC_LAYOUT_AAC` (default) or `_WAV`. Other orders are permuted by the caller. `faac.h` no longer includes `<stdbool.h>` |
+| `use_lfe`, `channel_map`, `channel_map_count` | `channel_layout`: `FAAC_LAYOUT_AAC` (default), `_WAV` or one of the quad, hexagonal, 6.0 and 6.1 values. Other orders are permuted by the caller. `faac.h` no longer includes `<stdbool.h>` |
 | `faac_encoder_info.sample_rate` | Removed; it always equalled `faac_params.sample_rate` (HE-AAC included). Use the value you passed |
 | `faac_encoder_info.bit_rate`, `.quant_quality` | `bit_rate` is whole-stream; `quant_quality` is now `quality` |
 | `faac_encoder_info.pns_level` | Removed; the encoder chooses the PNS level and you only switch `FAAC_FLAG_PNS` |

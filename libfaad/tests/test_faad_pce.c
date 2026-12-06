@@ -13,7 +13,7 @@
  * Lesser General Public License for more details.
  */
 
-/* Eight-channel streams carry their layout in a program config element, so
+/* Eight-channel streams, and quad, 6.0 and 6.1, carry their layout in a program config element, so
  * the channel an element lands on comes from PCE tags, not packet order. Each
  * input channel gets its own tone; the decode must put every tone back on the
  * channel it came from, whether the PCE arrives in the ASC, in the first ADTS
@@ -30,8 +30,25 @@
 
 enum { RATE = 48000, CH = 8, FRAMES = RATE * 2, MAX_AU = 256, PCE_REPEAT = 32 };
 
-/* WAVE order FL FR FC LFE BL BR SL SR; the LFE tone stays inside its band. */
-static const double tone_hz[CH] = { 600, 1000, 1500, 70, 2200, 3000, 4100, 5200 };
+/* WAVE order; the LFE tone stays inside its band. */
+typedef struct {
+    const char *name;
+    enum faac_channel_layout layout;
+    uint32_t channels, mask, pce_bytes;
+    double hz[CH];
+} layout_case;
+
+static const layout_case cases[] = {
+    { "7.1", FAAC_LAYOUT_WAV, 8, 0x63f, 9, { 600, 1000, 1500, 70, 2200, 3000, 4100, 5200 } },
+    { "quad", FAAC_LAYOUT_WAV_QUAD, 4, 0x33, 7, { 600, 1000, 2200, 3000 } },
+    { "hexagonal", FAAC_LAYOUT_WAV_HEXAGONAL, 6, 0x137, 9, { 600, 1000, 1500, 2200, 3000, 3600 } },
+    { "6.0", FAAC_LAYOUT_WAV_6_0, 6, 0x707, 9, { 600, 1000, 1500, 2200, 3000, 3600 } },
+    { "6.1 back", FAAC_LAYOUT_WAV_6_1_BACK, 7, 0x13f, 9, { 600, 1000, 1500, 70, 2200, 3000, 3600 } },
+    { "6.1", FAAC_LAYOUT_WAV_6_1, 7, 0x70f, 9, { 600, 1000, 1500, 70, 2200, 3000, 3600 } },
+};
+static const layout_case *cur;
+#define nch (cur->channels)
+#define tone_hz (cur->hz)
 #define AMP 6000.0
 
 typedef struct {
@@ -49,22 +66,22 @@ static void encode(stream *s, enum faac_stream_format format)
     faac_encoder_info info = { .struct_size = sizeof(info) };
     FT_REQUIRE(faac_params_init(&p, sizeof(p)) == FAAC_OK);
     p.sample_rate = RATE;
-    p.channels = CH;
+    p.channels = nch;
     p.object_type = FAAC_OBJ_LC;
-    p.bit_rate = 64000u * CH;
+    p.bit_rate = 64000u * nch;
     p.stream_format = format;
     p.input_format = FAAC_INPUT_16BIT;
-    p.channel_layout = FAAC_LAYOUT_WAV;
+    p.channel_layout = cur->layout;
     FT_REQUIRE(faac_encoder_open(&p, &enc) == FAAC_OK);
     FT_REQUIRE(faac_encoder_get_info(enc, &info) == FAAC_OK);
     s->asc_size = info.asc_size;
     memcpy(s->asc, info.asc, sizeof(s->asc));
 
-    int16_t *in = (int16_t *)malloc((size_t)FRAMES * CH * sizeof(*in));
+    int16_t *in = (int16_t *)malloc((size_t)FRAMES * nch * sizeof(*in));
     FT_REQUIRE(in);
     for (uint32_t i = 0; i < FRAMES; i++)
-        for (uint32_t c = 0; c < CH; c++)
-            in[(size_t)i * CH + c] = (int16_t)(AMP * sin(2.0 * M_PI * tone_hz[c] * i / RATE));
+        for (uint32_t c = 0; c < nch; c++)
+            in[(size_t)i * nch + c] = (int16_t)(AMP * sin(2.0 * M_PI * tone_hz[c] * i / RATE));
 
     size_t cap = (size_t)info.max_output_bytes * MAX_AU;
     s->data = (uint8_t *)malloc(cap);
@@ -74,7 +91,7 @@ static void encode(stream *s, enum faac_stream_format format)
     for (uint32_t done = 0, last = 0; !last;) {
         uint32_t got = 0, n = FRAMES - done < info.frame_samples ? FRAMES - done : info.frame_samples;
         if (n)
-            FT_REQUIRE(faac_encoder_encode(enc, in + (size_t)done * CH, n * CH, s->data + s->len,
+            FT_REQUIRE(faac_encoder_encode(enc, in + (size_t)done * nch, n * nch, s->data + s->len,
                                            (uint32_t)(cap - s->len), &got) == FAAC_OK);
         else {
             FT_REQUIRE(faac_encoder_encode(enc, NULL, 0, s->data + s->len, (uint32_t)(cap - s->len), &got) == FAAC_OK);
@@ -117,7 +134,7 @@ static void decode_and_check(const stream *s, enum faad_stream_format format, ui
     cfg.output_format = FAAD_OUTPUT_16BIT;
     FT_REQUIRE(faad_decoder_open(&cfg, format == FAAD_STREAM_RAW ? s->asc : NULL,
                                  format == FAAD_STREAM_RAW ? s->asc_size : 0, &dec) == FAAD_OK);
-    size_t out_cap = (size_t)FRAMES * 4 * CH * sizeof(int16_t), out_len = 0;
+    size_t out_cap = (size_t)FRAMES * 4 * nch * sizeof(int16_t), out_len = 0;
     uint8_t *out = (uint8_t *)malloc(out_cap);
     FT_REQUIRE(out);
     for (uint32_t a = first; a < s->aus; a++) {
@@ -128,20 +145,20 @@ static void decode_and_check(const stream *s, enum faad_stream_format format, ui
         out_len += written;
     }
     FT_REQUIRE(faad_decoder_get_info(dec, &si) == FAAD_OK);
-    FT_CHECK_INT(si.channels, CH);
-    FT_CHECK_INT(si.channel_mask, 0x63f);
-    size_t frames = out_len / sizeof(int16_t) / CH;
+    FT_CHECK_INT(si.channels, nch);
+    FT_CHECK_INT(si.channel_mask, cur->mask);
+    size_t frames = out_len / sizeof(int16_t) / nch;
     FT_REQUIRE(frames > (size_t)RATE);
     const int16_t *pcm = (const int16_t *)out;
     size_t from = RATE / 2, to = RATE;
-    for (uint32_t c = 0; c < CH; c++) {
-        double own = tone_amplitude(pcm, CH, c, from, to, tone_hz[c]);
+    for (uint32_t c = 0; c < nch; c++) {
+        double own = tone_amplitude(pcm, nch, c, from, to, tone_hz[c]);
         if (fabs(20.0 * log10(own / AMP)) > 3.0)
             fprintf(stderr, "%s: channel %u carries %.0f of %.0f\n", name, c, own, AMP);
         FT_CHECK(fabs(20.0 * log10(own / AMP)) <= 3.0);
-        for (uint32_t other = 0; other < CH; other++) {
+        for (uint32_t other = 0; other < nch; other++) {
             if (other == c) continue;
-            double leak = tone_amplitude(pcm, CH, other, from, to, tone_hz[c]);
+            double leak = tone_amplitude(pcm, nch, other, from, to, tone_hz[c]);
             if (leak > own * 0.05)
                 fprintf(stderr, "%s: tone %u leaks onto channel %u\n", name, c, other);
             FT_CHECK(leak <= own * 0.05);
@@ -163,29 +180,35 @@ int main(void)
     faad_library_info dec = { .struct_size = sizeof(dec) };
     FT_REQUIRE(faac_get_library_info(&enc) == FAAC_OK);
     FT_REQUIRE(faad_get_library_info(&dec) == FAAD_OK);
-    if (enc.max_channels < CH || dec.max_channels < CH) return 77;
+    if (enc.max_channels < 4 || dec.max_channels < 4) return 77;
 
-    stream adts = { 0 }, raw = { 0 }, mpeg2 = { 0 };
-    encode(&adts, FAAC_STREAM_ADTS);
-    FT_REQUIRE(adts.aus > PCE_REPEAT + 8);
-    FT_CHECK(has_pce(&adts, 0));
-    FT_CHECK(!has_pce(&adts, 1));
-    FT_CHECK(has_pce(&adts, PCE_REPEAT));
-    decode_and_check(&adts, FAAD_STREAM_ADTS, 0, "ADTS from the first frame");
-    decode_and_check(&adts, FAAD_STREAM_ADTS, PCE_REPEAT, "ADTS joined at a repeated PCE");
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        cur = &cases[i];
+        if (enc.max_channels < nch || dec.max_channels < nch) continue;
+        fprintf(stderr, "%s\n", cur->name);
 
-    encode(&raw, FAAC_STREAM_RAW);
-    FT_CHECK(raw.asc_size > 2);
-    decode_and_check(&raw, FAAD_STREAM_RAW, 0, "RAW with the ASC");
+        stream adts = { 0 }, raw = { 0 }, mpeg2 = { 0 };
+        encode(&adts, FAAC_STREAM_ADTS);
+        FT_REQUIRE(adts.aus > PCE_REPEAT + 8);
+        FT_CHECK(has_pce(&adts, 0));
+        FT_CHECK(!has_pce(&adts, 1));
+        FT_CHECK(has_pce(&adts, PCE_REPEAT));
+        decode_and_check(&adts, FAAD_STREAM_ADTS, 0, "ADTS from the first frame");
+        decode_and_check(&adts, FAAD_STREAM_ADTS, PCE_REPEAT, "ADTS joined at a repeated PCE");
 
-    /* MPEG-2 ADTS never builds an ASC; its in-band PCE must still be complete. */
-    encode(&mpeg2, FAAC_STREAM_ADTS_MPEG2);
-    FT_CHECK(mpeg2.asc_size == 0);
-    FT_CHECK(has_pce(&mpeg2, 0));
-    FT_CHECK_MEM(mpeg2.data + mpeg2.au_start[0] + 7, adts.data + adts.au_start[0] + 7, 9);
+        encode(&raw, FAAC_STREAM_RAW);
+        FT_CHECK(raw.asc_size > 2);
+        decode_and_check(&raw, FAAD_STREAM_RAW, 0, "RAW with the ASC");
 
-    free(adts.data);
-    free(raw.data);
-    free(mpeg2.data);
+        /* MPEG-2 ADTS never builds an ASC; its in-band PCE must still be complete. */
+        encode(&mpeg2, FAAC_STREAM_ADTS_MPEG2);
+        FT_CHECK(mpeg2.asc_size == 0);
+        FT_CHECK(has_pce(&mpeg2, 0));
+        FT_CHECK_MEM(mpeg2.data + mpeg2.au_start[0] + 7, adts.data + adts.au_start[0] + 7, cur->pce_bytes);
+
+        free(adts.data);
+        free(raw.data);
+        free(mpeg2.data);
+    }
     return ft_done();
 }

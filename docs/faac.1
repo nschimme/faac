@@ -283,13 +283,28 @@ _
 8	L R C LFE BL BR SL SR
 .TE
 .PP
-Six and eight channels always include an LFE. Other counts, such as 7 channels or
-6 channels without an LFE, are not supported.
+Six and eight channels include an LFE, unless the mask is one of those below.
+Other counts and layouts are not supported.
 .PP
-Channels are coded by position. For a WAVE_FORMAT_EXTENSIBLE file faac does not use
-the channel mask to reorder anything; it prints a warning when the mask is not the
-order above (quad or 6.0, for example), because those channels would be coded as the
-wrong speakers.
+Channels are coded by position and faac does not use the channel mask to reorder
+anything. Unless the mask is one of those below, faac prints a warning when it is
+not the order above, because those channels would be coded as the wrong speakers.
+.PP
+The layouts below are recognized by their mask and coded with a program config
+element, so each speaker keeps its place. FFmpeg writes these masks:
+.PP
+.TS
+box;
+lb lb lb
+l l l.
+Channels	Mask	Input order
+_
+4 (quad)	0x33, 0x603	FL FR BL BR
+6 (hexagonal)	0x137	FL FR FC BL BR BC
+6 (6.0)	0x707	FL FR FC BC SL SR
+7 (6.1 back)	0x13F	FL FR FC LFE BL BR BC
+7 (6.1)	0x70F	FL FR FC LFE BC SL SR
+.TE
 .TP
 .BR --ignorelength
 Ignore the WAV data length in the header and read to EOF.
