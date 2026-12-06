@@ -493,6 +493,33 @@ static faac_status resolve_object_type(const faac_params *params,
     return st;
 }
 
+/* FL FR BL BR -> FL FR 0 BL BR. Fixed-size copies per sample width keep this
+   to a few moves per frame; a runtime-sized memcpy cost a fifth of the encode. */
+#define QUAD_TO_FIVE(T)                                                    \
+    do {                                                                   \
+        const T *in = (const T *)src;                                      \
+        T *out = (T *)dst;                                                 \
+        T zero;                                                            \
+        memset(&zero, 0, sizeof(zero));                                    \
+        for (; frames > 0; frames--, in += 4, out += 5) {                  \
+            out[0] = in[0]; out[1] = in[1]; out[2] = zero;                 \
+            out[3] = in[2]; out[4] = in[3];                                \
+        }                                                                  \
+    } while (0)
+
+typedef struct { unsigned char b[3]; } pcm24_t;
+
+static void quad_to_five(void *dst, const void *src, size_t frames, size_t elem)
+{
+    if (elem == 2) {
+        QUAD_TO_FIVE(uint16_t);
+    } else if (elem == 3) {
+        QUAD_TO_FIVE(pcm24_t);
+    } else {
+        QUAD_TO_FIVE(uint32_t);
+    }
+}
+
 int run_encoding_session_ext(const encode_options_t *opts,
                               const encode_callbacks_t *callbacks)
 {
@@ -515,6 +542,7 @@ int run_encoding_session_ext(const encode_options_t *opts,
     float *resample_out_buf = NULL;
 
     float *pcmbuf = NULL;
+    unsigned char *padbuf = NULL;
     unsigned char *bitbuf = NULL;
     int *chanmap = NULL;
 
@@ -590,10 +618,18 @@ int run_encoding_session_ext(const encode_options_t *opts,
         FAIL("Input file %s has 7 channels; FAAC encodes 1 to 6 or 8 channels.\n",
              opts->input_filename);
 
+    /* AAC has no front/back four-channel layout without a PCE, so quad goes in
+       as 5.0 with a silent centre: the rear pair then gets a channel pair
+       element of its own instead of being coded as centre and back centre. */
+    bool quad_pad = num_channels == 4 && libinfo.max_channels >= 5 &&
+        opts->center_channel == 3 && opts->lfe_channel == 4 &&
+        (infile->channel_mask == 0x33 || infile->channel_mask == 0x603);
+    uint16_t enc_channels = quad_pad ? 5 : num_channels;
+
     faac_params params;
     faac_params_init(&params, sizeof(params));
     params.sample_rate = sample_rate;
-    params.channels = num_channels;
+    params.channels = enc_channels;
     params.object_type = opts->object_type;
     params.stereo_mode = opts->joint_mode;
     params.flags = (opts->use_tns ? FAAC_FLAG_TNS : 0) | (opts->use_pns ? FAAC_FLAG_PNS : 0);
@@ -611,6 +647,10 @@ int run_encoding_session_ext(const encode_options_t *opts,
         params.bit_rate = opts->bit_rate;
         params.quality = 0;
     }
+
+    /* The library default is per channel; quad keeps its four-channel rate. */
+    if (quad_pad && params.rate_control != FAAC_RC_VBR && params.bit_rate == 0)
+        params.bit_rate = 4 * 64000;
 
     params.drc_profile = opts->drc_profile;
     params.drc_ref_level = opts->drc_ref_level;
@@ -713,11 +753,16 @@ int run_encoding_session_ext(const encode_options_t *opts,
     /* A mask that differs would otherwise be coded by position without a word:
        6.0 loses a full-range channel to the LFE low-pass, quad plays its
        rear pair from the centre. -I means the caller chose the order. */
-    if (standard_layout && !wav_mask_matches_layout(num_channels, infile->channel_mask))
+    if (standard_layout && !quad_pad && !wav_mask_matches_layout(num_channels, infile->channel_mask))
         log_msgf(log_cb, user_data, 1,
                  "Warning: the WAVE channel mask 0x%X does not match the %s order FAAC reads for %u channels.%s\n",
                  (unsigned)infile->channel_mask, wav_layout_name(num_channels), (unsigned)num_channels,
                  num_channels >= 6 ? " Channel 4 is coded as the LFE." : "");
+    /* The padded layout shows in the stream, so say so rather than let the
+       decoded file's extra channel be a surprise. */
+    if (quad_pad)
+        log_msgf(log_cb, user_data, 1,
+                 "Note: coding the quad input as 5.0 with a silent centre channel; it decodes as 5 channels.\n");
     bool native = standard_layout && wav_native_ok(infile) && !resample_active;
     params.input_format = !native ? FAAC_INPUT_FLOAT :
                           infile->samplebytes == 2 ? FAAC_INPUT_16BIT : FAAC_INPUT_24BIT;
@@ -745,6 +790,15 @@ int run_encoding_session_ext(const encode_options_t *opts,
         resample_out_buf = (float *)malloc(resample_out_cap * sizeof(float));
         if (!resample_in_buf || !resample_out_buf)
             FAIL("Out of memory for resampler buffers!\n");
+    }
+
+    if (quad_pad && params.object_type == FAAC_OBJ_AUTO)
+    {
+        /* The profile follows the rate per channel; the silent centre must not
+           move it away from what four channels would get. */
+        faac_params four = params;
+        four.channels = 4;
+        resolve_object_type(&four, &params.object_type);
     }
 
     {
@@ -782,6 +836,12 @@ int run_encoding_session_ext(const encode_options_t *opts,
             pcm_bytes = batch_bytes;
     }
     pcmbuf = malloc(pcm_bytes);
+    /* Quad gains its silent centre just before encoding. */
+    const size_t pad_elem = native ? infile->samplebytes : sizeof(float);
+    if (quad_pad)
+        padbuf = malloc((size_t)info.frame_samples * 5 * pad_elem);
+    if (quad_pad && !padbuf)
+        FAIL("Out of memory!\n");
     bitbuf = malloc(max_output_bytes * sizeof(unsigned char));
 
     if (!pcmbuf || !bitbuf)
@@ -811,7 +871,7 @@ int run_encoding_session_ext(const encode_options_t *opts,
         if (mp4_open(opts->output_filename, opts->overwrite) != 0)
             FAIL("Couldn't create MP4 output file %s\n", opts->output_filename);
         mp4_is_open = true;
-        mp4_set_format(rc_scalar(rc, sample_rate), num_channels, infile->samplebytes * 8);
+        mp4_set_format(rc_scalar(rc, sample_rate), enc_channels, infile->samplebytes * 8);
         mp4_set_constant_rate(opts->cbr);
         mp4_set_language(opts->metadata.language);
     }
@@ -996,9 +1056,16 @@ int run_encoding_session_ext(const encode_options_t *opts,
         uint32_t nbytes = 0;
         bool source_done = resample_active ? resampler_eof : input_eof;
         bool flush = source_done && (!resample_active || samples_read == 0);
+        uint32_t encode_samples = flush ? 0 : (uint32_t)samples_read;
+        if (quad_pad && !flush)
+        {
+            quad_to_five(padbuf, input_pcm, (size_t)(samples_read / 4), pad_elem);
+            input_pcm = padbuf;
+            encode_samples = (uint32_t)(samples_read / 4 * 5);
+        }
         faac_status st = faac_encoder_encode(hEncoder,
                                              flush ? NULL : input_pcm,
-                                             flush ? 0 : (uint32_t)samples_read,
+                                             encode_samples,
                                              bitbuf,
                                              (uint32_t)max_output_bytes,
                                              &nbytes);
@@ -1121,6 +1188,7 @@ cleanup:
     if (resample_out_buf) free(resample_out_buf);
     if (pcmbuf) free(pcmbuf);
     if (bitbuf) free(bitbuf);
+    free(padbuf);
     if (chanmap) free(chanmap);
 
     if (opts->container_mp4 && mp4_is_open)

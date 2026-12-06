@@ -288,8 +288,13 @@ Six and eight channels always include an LFE. Other counts, such as 7 channels o
 .PP
 Channels are coded by position. For a WAVE_FORMAT_EXTENSIBLE file faac does not use
 the channel mask to reorder anything; it prints a warning when the mask is not the
-order above (quad or 6.0, for example), because those channels would be coded as the
+order above (6.0, for example), because those channels would be coded as the
 wrong speakers.
+.PP
+The exception is a four-channel file with the quad mask (0x33, or 0x603 for side
+speakers): faac codes it as 5.0 with a silent centre, so the rear pair is coded as a
+pair and decodes back as 5.0 (mask 0x37) with an empty centre channel; faac prints a
+note when it does this. The bitrate, including the default, stays that of four channels.
 .TP
 .BR --ignorelength
 Ignore the WAV data length in the header and read to EOF.
