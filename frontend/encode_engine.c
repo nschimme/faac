@@ -493,6 +493,19 @@ static faac_status resolve_object_type(const faac_params *params,
     return st;
 }
 
+/* WAVE layouts that AAC has no channel configuration for; the library codes
+   them with a program config element so no speaker is read as another. */
+static enum faac_channel_layout pce_layout_for(uint16_t channels, uint32_t mask)
+{
+    /* Side and back spellings share their channel order. */
+    if (channels == 4 && (mask == 0x33 || mask == 0x603)) return FAAC_LAYOUT_WAV_QUAD;
+    if (channels == 6 && mask == 0x137) return FAAC_LAYOUT_WAV_HEXAGONAL;
+    if (channels == 6 && mask == 0x707) return FAAC_LAYOUT_WAV_6_0;
+    if (channels == 7 && mask == 0x13F) return FAAC_LAYOUT_WAV_6_1_BACK;
+    if (channels == 7 && mask == 0x70F) return FAAC_LAYOUT_WAV_6_1;
+    return FAAC_LAYOUT_WAV;
+}
+
 int run_encoding_session_ext(const encode_options_t *opts,
                               const encode_callbacks_t *callbacks)
 {
@@ -586,7 +599,12 @@ int run_encoding_session_ext(const encode_options_t *opts,
         FAIL("Input file %s has %u channels, but this build supports at most %u (rebuild with -Dmax-channels=%u).\n",
              opts->input_filename, num_channels, libinfo.max_channels, num_channels);
 
-    if (num_channels == 7)
+    enum faac_channel_layout pce_layout =
+        (opts->center_channel == 3 && opts->lfe_channel == 4)
+        ? pce_layout_for(num_channels, infile->channel_mask) : FAAC_LAYOUT_WAV;
+    bool pce = pce_layout != FAAC_LAYOUT_WAV;
+
+    if (num_channels == 7 && !pce)
         FAIL("Input file %s has 7 channels; FAAC encodes 1 to 6 or 8 channels.\n",
              opts->input_filename);
 
@@ -594,6 +612,10 @@ int run_encoding_session_ext(const encode_options_t *opts,
     faac_params_init(&params, sizeof(params));
     params.sample_rate = sample_rate;
     params.channels = num_channels;
+    /* Set before anything opens a probe encoder, which validates the layout. */
+    bool standard_layout = num_channels < 3 ||
+        (opts->center_channel == 3 && opts->lfe_channel == 4);
+    params.channel_layout = !standard_layout ? FAAC_LAYOUT_AAC : pce_layout;
     params.object_type = opts->object_type;
     params.stereo_mode = opts->joint_mode;
     params.flags = (opts->use_tns ? FAAC_FLAG_TNS : 0) | (opts->use_pns ? FAAC_FLAG_PNS : 0);
@@ -707,13 +729,10 @@ int run_encoding_session_ext(const encode_options_t *opts,
        two, and nothing for it to sanitize. The encoder reorders the standard
        WAVE layout; custom channel positions are permuted here, in float. */
     chanmap = mk_chan_map(num_channels, opts->center_channel, opts->lfe_channel);
-    bool standard_layout = num_channels < 3 ||
-        (opts->center_channel == 3 && opts->lfe_channel == 4);
-    params.channel_layout = standard_layout ? FAAC_LAYOUT_WAV : FAAC_LAYOUT_AAC;
     /* A mask that differs would otherwise be coded by position without a word:
        6.0 loses a full-range channel to the LFE low-pass, quad plays its
        rear pair from the centre. -I means the caller chose the order. */
-    if (standard_layout && !wav_mask_matches_layout(num_channels, infile->channel_mask))
+    if (standard_layout && !pce && !wav_mask_matches_layout(num_channels, infile->channel_mask))
         log_msgf(log_cb, user_data, 1,
                  "Warning: the WAVE channel mask 0x%X does not match the %s order FAAC reads for %u channels.%s\n",
                  (unsigned)infile->channel_mask, wav_layout_name(num_channels), (unsigned)num_channels,

@@ -1,6 +1,13 @@
 Unreleased
 
 	[ Nils Schimmelmann ]
+	* faac keeps each speaker in place for WAVE_FORMAT_EXTENSIBLE input in the
+	  quad (0x33, 0x603), hexagonal (0x137), 6.0 (0x707), 6.1 back (0x13F)
+	  and 6.1 (0x70F) layouts by coding them with a program config element.
+	  Before, quad played its rear pair from the centre, 6.0 lost a full-range
+	  channel to the LFE low-pass and seven channels were refused. libfaac
+	  takes them as FAAC_LAYOUT_WAV_QUAD, _HEXAGONAL, _6_0, _6_1_BACK and
+	  _6_1
 	* faac marks a noise-filled band as correlated noise when its left and
 	  right lines are in phase, so decoders that implement correlated noise
 	  (ISO/IEC 14496-3 4.6.13.3) keep the stereo image of high-frequency noise
