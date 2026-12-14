@@ -266,8 +266,6 @@ static const char *open_error(faac_status st, const faac_params *params)
             return "HE-AAC v1 is not in this build (needs -Dencoder-sbr=true)";
         if (params->object_type == FAAC_OBJ_HE_AAC_V2 && !(lib.flags & FAAC_LIB_PS))
             return "HE-AAC v2 is not in this build (needs -Dencoder-ps=true)";
-        if (params->object_type == FAAC_OBJ_ELD && !(lib.flags & FAAC_LIB_ELD))
-            return "ER AAC ELD is not in this build (needs -Dencoder-eld=true)";
         if (params->drc_profile != FAAC_DRC_OFF && !(lib.flags & FAAC_LIB_DRC))
             return "Dynamic Range Control (DRC) is not in this build (needs -Dencoder-drc=true)";
     }
@@ -639,6 +637,15 @@ int run_encoding_session_ext(const encode_options_t *opts,
             if (params.object_type == FAAC_OBJ_LC)
                 params.flags &= ~FAAC_FLAG_PNS;
         }
+    }
+
+    /* An ELD-off build compiles AOT 39 out of the library entirely, so the
+     * library rejects the profile as a plain invalid argument; name the
+     * missing build flag here, before opening. */
+    if (params.object_type == FAAC_OBJ_ELD) {
+        faac_library_info lib = { .struct_size = sizeof(lib) };
+        if (faac_get_library_info(&lib) != FAAC_OK || !(lib.flags & FAAC_LIB_ELD))
+            FAIL("ER AAC ELD is not in this build (needs -Dencoder-eld=true)\n");
     }
 
     /* ADTS has no profile value for AOT 39 (ER AAC ELD); the library rejects it
