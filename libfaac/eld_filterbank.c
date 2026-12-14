@@ -350,23 +350,28 @@ static const float eld_analysis_window_512[ELD_WINDOW_ACTIVE] =
     0.019176640f, 0.015325550f, 0.011726410f, 0.008476770f, 0.005677450f, 0.003388340f,
 };
 
-/* ELD MDCT cosine table cos(k*pi / (2*ELD_ANALYSIS_LEN)), k = 0..4*NA-1. The
- * analysis MDCT basis is cos((2j+1+NA/2)(2i+1)*pi/(4*NA/2)); indexing this
- * table by ((2j+1+NA/2)*(2i+1)) & (4*NA-1) reproduces it exactly, because the
- * argument's period in the table index is 4*NA and the basis argument is that
- * index times pi/(2*NA). The double cos() values are stored as float, like
- * the AAC-LC twiddles: the table is 16 KB of .bss instead of 32 KB, which
- * matters on memory-constrained targets, and the accumulation below runs in
- * float with it. The float form shifts coefficients by an ulp or two against
- * double accumulation, so bitstreams may differ between toolchains that
- * contract the multiply-add into an FMA and those that do not; the measured
- * decoded differences are inaudible (SNR delta 0.0000 dB). */
-static float eld_mdct_cos[4 * ELD_ANALYSIS_LEN];
+/* ELD MDCT quarter cosine table cos(k*pi / (2*ELD_ANALYSIS_LEN)), k = 0..NA.
+ * The analysis MDCT basis is cos((2j+1+NA/2)(2i+1)*pi/(4*NA/2)); its argument
+ * is the index m = (2j+1+NA/2)(2i+1) & (4*NA-1) times pi/(2*NA). m is a
+ * product of two odd numbers, hence always odd, so EldAnalysisFrame
+ * reconstructs cos(m*pi/(2*NA)) from the quarter with q = m/NA and r = m%NA:
+ *   q=0: +T[r]    q=1: -T[NA-r]    q=2: -T[r]    q=3: +T[NA-r]
+ * using cos(pi+x) = -cos(x), cos(pi/2+x) = -sin(x) = -cos(pi/2-x) and
+ * cos(3pi/2+x) = sin(x) = cos(pi/2-x). q=0 reads the stored value directly;
+ * the others land within an ulp or two of the full-period table in float.
+ * Storing the quarter instead of the full period cuts .bss from 16,384 to
+ * 4,100 bytes. The double cos() values are stored as float, like the AAC-LC
+ * twiddles, and the accumulation runs in float with them. The float form
+ * shifts coefficients by an ulp or two against double accumulation, so
+ * bitstreams may differ between toolchains that contract the multiply-add
+ * into an FMA and those that do not; the measured decoded differences are
+ * inaudible (SNR delta 0.0000 dB). */
+static float eld_mdct_cos[ELD_ANALYSIS_LEN + 1];
 
 void EldFilterBankTablesInit(void)
 {
     int k;
-    for (k = 0; k < 4 * ELD_ANALYSIS_LEN; k++)
+    for (k = 0; k <= ELD_ANALYSIS_LEN; k++)
         eld_mdct_cos[k] = cos((double)k * M_PI_DOUBLE / (2.0 * ELD_ANALYSIS_LEN));
 }
 
@@ -401,7 +406,15 @@ void EldAnalysisFrame(const float *restrict in, float *restrict coef)
         const int odd = 2 * i + 1;
         for (j = 0; j < ELD_ANALYSIS_LEN; j++) {
             int m = (2 * j + 1 + ELD_FRAME_LEN) * odd;
-            sum += d[j] * eld_mdct_cos[m & (4 * ELD_ANALYSIS_LEN - 1)];
+            int q, r;
+            float v;
+            m &= 4 * ELD_ANALYSIS_LEN - 1;
+            q = m / ELD_ANALYSIS_LEN;
+            r = m % ELD_ANALYSIS_LEN;
+            v = eld_mdct_cos[(q & 1) ? ELD_ANALYSIS_LEN - r : r];
+            if ((q ^ (q >> 1)) & 1)
+                v = -v;
+            sum += d[j] * v;
         }
         /* The paper's derivation prints +2, and end-to-end calibration against
          * the real decoders (fdkdec/FFmpeg: a click must decode with positive
