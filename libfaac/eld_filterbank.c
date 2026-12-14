@@ -685,14 +685,19 @@ static const float eld_analysis_window_480[ELD480_WINDOW_ACTIVE] =
  * float-accumulation change). */
 typedef struct { float re, im; } EldCpx;
 
-static EldCpx eld_fft_tw[ELD_ANALYSIS_LEN / 4];       /* W_NA^k, k = 0..NA/4-1 */
+static EldCpx eld_fft_tw[ELD_ANALYSIS_LEN / 2];       /* W_NA^k, k = 0..NA/2-1 */
 static EldCpx eld_fft_ramp[ELD_ANALYSIS_LEN / 2];     /* exp(-j*pi*j/NA), j = 0..NA/2-1 */
 static float eld_fft_r0_re, eld_fft_r0_im;            /* R0 = exp(-j*256.5*pi/NA) */
 static float eld_fft_c0_re, eld_fft_c0_im;            /* C0 = exp(-j*pi/NA) */
 static unsigned short eld_fft_brev[ELD_FRAME_LEN];    /* NA/2-point bit reversal */
+/* Per-stage twiddle segments for EldFft512: the stage of length len holds
+ * W_len^j = tw[j*NA/len], j = 0..len/2-1, contiguous so the butterfly loop
+ * reads them stride-1 instead of striding the half-circle table. Same float
+ * values, so the transform stays bit-identical. 1+2+...+256 = 511 entries. */
+static EldCpx eld_fft_tws[ELD_FRAME_LEN - 1];
 
 #if FAAC_ENCODER_ELD_480
-static EldCpx eld480_tw[ELD480_ANALYSIS_LEN / 4];     /* W_960^k, k = 0..239 */
+static EldCpx eld480_tw[ELD480_ANALYSIS_LEN / 2];     /* W_960^k, k = 0..479 */
 static EldCpx eld480_ramp[ELD480_FRAME_LEN];          /* exp(-j*pi*j/960), j = 0..479 */
 static float eld480_r0_re, eld480_r0_im;              /* R0 = exp(-j*240.5*pi/960) */
 static float eld480_c0_re, eld480_c0_im;              /* C0 = exp(-j*pi/960) */
@@ -705,6 +710,23 @@ void EldFilterBankTablesInit(void)
         double a = -2.0 * M_PI_DOUBLE * k / ELD_ANALYSIS_LEN;
         eld_fft_tw[k].re = (float)cos(a);
         eld_fft_tw[k].im = (float)sin(a);
+    }
+    /* W_NA^(NA/4+k) = -j*W_NA^k: an exact float copy-and-negate of the stored
+     * quarter, so extending to the half circle adds no rounding of its own and
+     * every consumer can load its twiddle without the quarter rebuild. */
+    for (k = 0; k < ELD_ANALYSIS_LEN / 4; k++) {
+        eld_fft_tw[ELD_ANALYSIS_LEN / 4 + k].re = eld_fft_tw[k].im;
+        eld_fft_tw[ELD_ANALYSIS_LEN / 4 + k].im = -eld_fft_tw[k].re;
+    }
+    {
+        int off = 0;
+        for (int len = 2; len <= ELD_FRAME_LEN; len <<= 1) {
+            int half = len >> 1;
+            int step = ELD_ANALYSIS_LEN / len;
+            for (int t = 0; t < half; t++)
+                eld_fft_tws[off + t] = eld_fft_tw[t * step];
+            off += half;
+        }
     }
     for (j = 0; j < ELD_ANALYSIS_LEN / 2; j++) {
         double a = -M_PI_DOUBLE * j / ELD_ANALYSIS_LEN;
@@ -736,6 +758,12 @@ void EldFilterBankTablesInit(void)
             eld480_tw[k4].re = (float)cos(a);
             eld480_tw[k4].im = (float)sin(a);
         }
+        /* W_960^(240+k) = -j*W_960^k: exact float copy-and-negate of the
+         * stored quarter, as for the 512-path table. */
+        for (k4 = 0; k4 < ELD480_ANALYSIS_LEN / 4; k4++) {
+            eld480_tw[ELD480_ANALYSIS_LEN / 4 + k4].re = eld480_tw[k4].im;
+            eld480_tw[ELD480_ANALYSIS_LEN / 4 + k4].im = -eld480_tw[k4].re;
+        }
         for (j4 = 0; j4 < ELD480_FRAME_LEN; j4++) {
             double a = -M_PI_DOUBLE * j4 / ELD480_ANALYSIS_LEN;
             eld480_ramp[j4].re = (float)cos(a);
@@ -758,36 +786,36 @@ void EldFilterBankTablesInit(void)
 
 /* In-place radix-2 DIT FFT of NA/2 = ELD_FRAME_LEN points; the caller writes
  * the input in bit-reversed order (fused into the packing pass) and the output
- * comes out in natural order. The NA-quarter twiddle table serves this smaller
- * transform unchanged: stage len wants W_len^j = tw[j*NA/len]. Twiddle indices
- * past the stored quarter are rebuilt as -j times the stored entry. */
+ * comes out in natural order. Each stage first copies the array into stack
+ * temporaries, then reads the butterflies from the temporaries and writes the
+ * results straight to re/im: loads and stores touch disjoint arrays, so the
+ * loop vectorizes for any runtime stage size, and every lane performs the same
+ * operations in the same order, keeping the result bit-identical to the direct
+ * in-place form. The per-stage twiddle segments (eld_fft_tws) are stride-1. */
 static void EldFft512(float *restrict re, float *restrict im)
 {
-    int len, half, i, j, step;
+    float tr_buf[ELD_FRAME_LEN], ti_buf[ELD_FRAME_LEN];
+    int len, half, i, j;
+    const EldCpx *restrict tw = eld_fft_tws;
     for (len = 2; len <= ELD_FRAME_LEN; len <<= 1) {
         half = len >> 1;
-        step = ELD_ANALYSIS_LEN / len;
+        memcpy(tr_buf, re, sizeof(tr_buf));
+        memcpy(ti_buf, im, sizeof(ti_buf));
         for (i = 0; i < ELD_FRAME_LEN; i += len) {
             for (j = 0; j < half; j++) {
-                int wi = j * step;
-                float wr, wii, xr, xi, tr, ti;
-                if (wi < ELD_ANALYSIS_LEN / 4) {
-                    wr = eld_fft_tw[wi].re;
-                    wii = eld_fft_tw[wi].im;
-                } else {
-                    wr = eld_fft_tw[wi - ELD_ANALYSIS_LEN / 4].im;
-                    wii = -eld_fft_tw[wi - ELD_ANALYSIS_LEN / 4].re;
-                }
-                xr = re[i + j + half];
-                xi = im[i + j + half];
-                tr = xr * wr - xi * wii;
-                ti = xr * wii + xi * wr;
-                re[i + j + half] = re[i + j] - tr;
-                im[i + j + half] = im[i + j] - ti;
-                re[i + j] += tr;
-                im[i + j] += ti;
+                float wr = tw[j].re;
+                float wii = tw[j].im;
+                float ar = tr_buf[i + j], ai = ti_buf[i + j];
+                float xr = tr_buf[i + j + half], xi = ti_buf[i + j + half];
+                float tr = xr * wr - xi * wii;
+                float ti = xr * wii + xi * wr;
+                re[i + j] = ar + tr;
+                im[i + j] = ai + ti;
+                re[i + j + half] = ar - tr;
+                im[i + j + half] = ai - ti;
             }
         }
+        tw += half;
     }
 }
 
@@ -807,8 +835,8 @@ void EldAnalysisFrame(const float *restrict in, float *restrict coef)
      * the transform). The hi - lo difference goes through explicit float
      * temporaries because an FMA-contracted difference rounds differently than
      * the two rounded products; the temporaries keep it bit-identical on
-     * toolchains with and without FMA. Pre-twiddle entries past the stored
-     * quarter are rebuilt as -j times the stored entry. */
+     * toolchains with and without FMA. The half-circle twiddle table covers
+     * every pre-twiddle index q < NA/2 directly. */
     for (q = 0; q < ELD_FRAME_LEN; q++) {
         int i0 = 2 * q, i1 = i0 + 1;
         float v0, v1, pr, pi;
@@ -824,13 +852,8 @@ void EldAnalysisFrame(const float *restrict in, float *restrict coef)
             v0 = in[i0] * eld_analysis_window_512[i0];
             v1 = -(in[i1] * eld_analysis_window_512[i1]);
         }
-        if (q < ELD_ANALYSIS_LEN / 4) {
-            pr = eld_fft_tw[q].re;
-            pi = eld_fft_tw[q].im;
-        } else {
-            pr = eld_fft_tw[q - ELD_ANALYSIS_LEN / 4].im;
-            pi = -eld_fft_tw[q - ELD_ANALYSIS_LEN / 4].re;
-        }
+        pr = eld_fft_tw[q].re;
+        pi = eld_fft_tw[q].im;
         b = eld_fft_brev[q];
         re[b] = v0 * pr - v1 * pi;
         im[b] = v0 * pi + v1 * pr;
@@ -856,13 +879,8 @@ void EldAnalysisFrame(const float *restrict in, float *restrict coef)
             float Oi = 0.5f * (re[i] - re[j]);
             float wr, wi, cr, ci, Zr, Zi;
             float rr, ri, ur, ui, tr, ti, t2, v;
-            if (j < ELD_ANALYSIS_LEN / 4) {
-                wr = eld_fft_tw[j].re;
-                wi = eld_fft_tw[j].im;
-            } else {
-                wr = eld_fft_tw[j - ELD_ANALYSIS_LEN / 4].im;
-                wi = -eld_fft_tw[j - ELD_ANALYSIS_LEN / 4].re;
-            }
+            wr = eld_fft_tw[j].re;
+            wi = eld_fft_tw[j].im;
             cr = eld_fft_c0_re * wr - eld_fft_c0_im * wi;
             ci = eld_fft_c0_re * wi + eld_fft_c0_im * wr;
             Zr = Er + cr * Or - ci * Oi;
@@ -910,13 +928,8 @@ void EldAnalysisFrame480(const float *restrict in, float *restrict coef)
             v0 = in[i0] * eld_analysis_window_480[i0];
             v1 = -(in[i1] * eld_analysis_window_480[i1]);
         }
-        if (q < ELD480_ANALYSIS_LEN / 4) {
-            pr = eld480_tw[q].re;
-            pi = eld480_tw[q].im;
-        } else {
-            pr = eld480_tw[q - ELD480_ANALYSIS_LEN / 4].im;
-            pi = -eld480_tw[q - ELD480_ANALYSIS_LEN / 4].re;
-        }
+        pr = eld480_tw[q].re;
+        pi = eld480_tw[q].im;
         buf[q] = v0 * pr - v1 * pi;
         buf[ELD480_FRAME_LEN + q] = v0 * pi + v1 * pr;
     }
@@ -939,13 +952,8 @@ void EldAnalysisFrame480(const float *restrict in, float *restrict coef)
             float Oi = 0.5f * (yr[i] - yr[j]);
             float wr, wi, cr, ci, Zr, Zi;
             float rr, ri, ur, ui, tr, ti, t2, v;
-            if (j < ELD480_ANALYSIS_LEN / 4) {
-                wr = eld480_tw[j].re;
-                wi = eld480_tw[j].im;
-            } else {
-                wr = eld480_tw[j - ELD480_ANALYSIS_LEN / 4].im;
-                wi = -eld480_tw[j - ELD480_ANALYSIS_LEN / 4].re;
-            }
+            wr = eld480_tw[j].re;
+            wi = eld480_tw[j].im;
             cr = eld480_c0_re * wr - eld480_c0_im * wi;
             ci = eld480_c0_re * wi + eld480_c0_im * wr;
             Zr = Er + cr * Or - ci * Oi;
