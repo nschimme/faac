@@ -77,6 +77,11 @@ option('encoder-eld',
     type: 'boolean',
     value: true)
 
+option('encoder-eld-480',
+    description: 'Enable the 480-sample ELD frame (960 = 15x2^6 analysis)',
+    type: 'boolean',
+    value: false)
+
 # SBR spectral analysis density: analyze every Nth slot per frame.
 # 1 = full quality (every slot); higher values trade MOS for faster encode.
 # Max 8: above that, both halves of the frame are sampled but the gain is negligible.

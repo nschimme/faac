@@ -61,6 +61,20 @@ if is_variable('libfaac_static')
         test('test_unit_faac_eld_filterbank_pr',
             executable('test_faac_eld_filterbank_pr', 'test_faac_eld_filterbank_pr.c',
                 dependencies: [libm]))
+        if encoder_eld_480
+            test('test_unit_faac_eld_analysis480',
+                executable('test_faac_eld_analysis480', 'test_faac_eld_analysis480.c',
+                    include_directories: ['..', '../..', '../../include', '../../common'],
+                    c_args: common_args['c_args'],
+                    link_with: libfaac_static,
+                    dependencies: [libm]))
+            test('test_unit_faac_eld_analysis480_pr',
+                executable('test_faac_eld_analysis480_pr', 'test_faac_eld_analysis480_pr.c',
+                    include_directories: ['..', '../..', '../../include', '../../common'],
+                    c_args: common_args['c_args'],
+                    link_with: libfaac_static,
+                    dependencies: [libm]))
+        endif
     endif
 endif
 
