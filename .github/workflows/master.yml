@@ -73,6 +73,13 @@ jobs:
               options: -Dencoder-sbr=false,
             }
           - {
+              name: Linux GCC (encoder ELD disabled),
+              os: ubuntu-latest,
+              compiler: gcc,
+              shell: bash,
+              options: -Dencoder-eld=false,
+            }
+          - {
               name: Linux GCC (SBR decimation 4),
               os: ubuntu-latest,
               compiler: gcc,
@@ -285,6 +292,20 @@ jobs:
             exit 1
           fi
           grep -F -- "-Dencoder-sbr=true" he-smoke.err
+
+      - name: Smoke-test ELD-disabled encoder
+        if: matrix.config.name == 'Linux GCC (encoder ELD disabled)'
+        run: |
+          python3 - <<'PYTHON'
+          import wave
+          with wave.open("eld-smoke.wav", "wb") as w:
+              w.setparams((1, 2, 24000, 0, "NONE", "NONE"))
+              w.writeframes(bytes(8192))
+          PYTHON
+          if build/frontend/faac --object-type eld -o eld-smoke.m4a eld-smoke.wav 2>eld-smoke.err; then
+            exit 1
+          fi
+          grep -F -- "-Dencoder-eld=true" eld-smoke.err
 
       - name: Build (MSVC)
         if: matrix.config.compiler == 'cl'
