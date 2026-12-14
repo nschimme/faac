@@ -206,6 +206,15 @@ enum faac_drc_profile {
  * behavior. Callers must check library support before requesting new behavior.
  * Existing field offsets, meanings and struct alignment, and baseline sizes stay fixed.
  */
+/* ELD analysis frame length in samples/channel; only meaningful with
+ * FAAC_OBJ_ELD. Zero selects the library default (currently 512). */
+enum faac_eld_frame_length {
+    FAAC_ELD_FRAME_AUTO = 0,
+    FAAC_ELD_FRAME_480  = 480,
+    FAAC_ELD_FRAME_512  = 512,
+    FAAC_ELD_FRAME_MAX  = 0x7fffffff
+};
+
 typedef struct faac_params {
     uint32_t                struct_size;   /* set by faac_params_init() */
 
@@ -253,6 +262,13 @@ typedef struct faac_params {
                                               profile's null band is centered on it, and it is
                                               written as prog_ref_level, whose field is nominally
                                               dBFS */
+
+    /* ELD analysis frame length; 0 (FAAC_ELD_FRAME_AUTO) selects the library
+     * default (512). Appended after drc_ref_level so older callers are
+     * unaffected; see the additive-growth rule above. ELDv2 (AAC-ELD v2) keeps
+     * these frame lengths and adds LD-MPS/LD-SBR; those would be appended here
+     * as new fields, never redefinitions of this one. */
+    enum faac_eld_frame_length eld_frame_length;
 } faac_params;
 
 /* Upper bound on faac_params.peak_bit_rate: far above any real stream rate, and

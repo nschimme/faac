@@ -77,6 +77,22 @@ int main(void)
     assert(enc == NULL);
     p.rate_control = FAAC_RC_ABR;
 
+    /* Frame length: 512 is the implemented default; 480 waits on the
+     * 960 = 15x2^6 analysis transform and is gated as UNSUPPORTED; anything
+     * else is a caller error. */
+    p.eld_frame_length = FAAC_ELD_FRAME_512;
+    assert(faac_encoder_open(&p, &enc) == FAAC_OK);
+    assert(faac_encoder_close(&enc) == FAAC_OK);
+
+    p.eld_frame_length = FAAC_ELD_FRAME_480;
+    assert(faac_encoder_open(&p, &enc) == FAAC_ERR_UNSUPPORTED);
+    assert(enc == NULL);
+
+    p.eld_frame_length = (enum faac_eld_frame_length)1000;
+    assert(faac_encoder_open(&p, &enc) == FAAC_ERR_INVALID_ARGUMENT);
+    assert(enc == NULL);
+    p.eld_frame_length = FAAC_ELD_FRAME_AUTO;
+
     /* Every valid ELD rate opens and closes cleanly. */
     static const unsigned good_rates[] = { 48000, 44100, 32000, 24000, 22050 };
     for (unsigned i = 0; i < sizeof(good_rates) / sizeof(good_rates[0]); i++) {
@@ -96,6 +112,21 @@ int main(void)
     p.stream_format = FAAC_STREAM_ADTS;
     assert(faac_encoder_open(&p, &enc) == FAAC_ERR_INVALID_ARGUMENT);
 #endif
+
+    /* The field is ELD-only; a non-ELD profile must not carry it. */
+    {
+        faac_params lc;
+        assert(faac_params_init(&lc, sizeof(lc)) == FAAC_OK);
+        lc.object_type      = FAAC_OBJ_LC;
+        lc.sample_rate      = 48000;
+        lc.channels         = 2;
+        lc.stream_format    = FAAC_STREAM_ADTS;
+        lc.input_format     = FAAC_INPUT_16BIT;
+        lc.bit_rate         = 64000;
+        lc.eld_frame_length = FAAC_ELD_FRAME_512;
+        assert(faac_encoder_open(&lc, &enc) == FAAC_ERR_INVALID_ARGUMENT);
+        assert(enc == NULL);
+    }
 
     return 0;
 }

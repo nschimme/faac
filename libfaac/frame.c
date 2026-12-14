@@ -163,7 +163,7 @@ int faacEncGetDecoderSpecificInfo(faacEncHandle hpEncoder, unsigned char *buf)
     /* ELD signals a bare 4-byte AudioSpecificConfig (AOT 39 carried by the
      * extension type); the AAC-LC/HE writer below does not apply to it. */
     if (IsELD(hEncoder->config.aacObjectType))
-        return eld_asc_write(buf, hEncoder->sampleRate, 1, 0);
+        return eld_asc_write(buf, hEncoder->sampleRate, 1, hEncoder->eldFrameLen == 480);
 #endif
 
     int he = IsSBR(hEncoder->config.aacObjectType) && hEncoder->sbrContext;

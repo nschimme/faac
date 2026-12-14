@@ -191,6 +191,13 @@ static faac_status validate_params(const faac_params *p, uint64_t *bit_rate_per_
              * a floor; the ELD ICS has no fill syntax, so only the ABR account
              * can run. */
             if (p->rate_control == FAAC_RC_CBR) return FAAC_ERR_UNSUPPORTED;
+            /* 480 needs the 960 = 15x2^6 analysis transform, which is not
+             * implemented yet; gate it rather than emit a wrong-length frame. */
+            switch (p->eld_frame_length) {
+                case FAAC_ELD_FRAME_AUTO: case FAAC_ELD_FRAME_512: break;
+                case FAAC_ELD_FRAME_480: return FAAC_ERR_UNSUPPORTED;
+                default: return FAAC_ERR_INVALID_ARGUMENT;
+            }
             break;
 #endif
         /* With encoder-eld off, AOT 39 falls through to default: keeping the
@@ -200,6 +207,8 @@ static faac_status validate_params(const faac_params *p, uint64_t *bit_rate_per_
         default:
             return FAAC_ERR_INVALID_ARGUMENT;
     }
+    if (p->object_type != FAAC_OBJ_ELD && p->eld_frame_length != FAAC_ELD_FRAME_AUTO)
+        return FAAC_ERR_INVALID_ARGUMENT;
     switch (p->stereo_mode) {
         case FAAC_STEREO_LR: case FAAC_STEREO_MS:
         case FAAC_STEREO_IS: case FAAC_STEREO_AUTO: break;
@@ -366,6 +375,12 @@ FAACAPI faac_status faac_encoder_open(const faac_params *caller, faac_encoder **
         for (i = 0; i < config->channels; i++)
             cfg->channel_map[i] = wav_to_aac[config->channels - 3][i];
     }
+#endif
+
+#if FAAC_ENCODER_ELD
+    h->eldFrameLen = (config->object_type == FAAC_OBJ_ELD)
+        ? ((config->eld_frame_length == FAAC_ELD_FRAME_AUTO) ? 512u : config->eld_frame_length)
+        : 0u;
 #endif
 
     applied = faacEncApplyConfig(h);

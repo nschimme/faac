@@ -86,6 +86,9 @@ typedef struct faacEncStruct {
     /* Configuration data */
     faacEncConfiguration config;
 
+    /* Resolved ELD analysis frame length (samples/channel); 0 when not ELD. */
+    unsigned int eldFrameLen;
+
     /* quantizer specific config */
     AACQuantCfg aacquantCfg;
 
@@ -145,7 +148,7 @@ static inline unsigned int faacFrameSamples(const faacEncStruct *hEncoder)
 {
 #if FAAC_ENCODER_ELD
     if (IsELD(hEncoder->config.aacObjectType))
-        return ELD_FRAME_LEN;
+        return hEncoder->eldFrameLen;
 #endif
     return (IsSBR(hEncoder->config.aacObjectType)) ? 2 * FRAME_LEN : FRAME_LEN;
 }
