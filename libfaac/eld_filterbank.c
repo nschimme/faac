@@ -375,6 +375,17 @@ void EldFilterBankTablesInit(void)
         eld_mdct_cos[k] = cos((double)k * M_PI_DOUBLE / (2.0 * ELD_ANALYSIS_LEN));
 }
 
+static inline float eld_basis(int m)
+{
+    int q, r;
+    float v;
+    m &= 4 * ELD_ANALYSIS_LEN - 1;
+    q = m / ELD_ANALYSIS_LEN;
+    r = m % ELD_ANALYSIS_LEN;
+    v = eld_mdct_cos[(q & 1) ? ELD_ANALYSIS_LEN - r : r];
+    return ((q ^ (q >> 1)) & 1) ? -v : v;
+}
+
 void EldAnalysisFrame(const float *restrict in, float *restrict coef)
 {
     float d[ELD_ANALYSIS_LEN];
@@ -402,25 +413,20 @@ void EldAnalysisFrame(const float *restrict in, float *restrict coef)
     }
 
     for (i = 0; i < ELD_FRAME_LEN; i++) {
-        float sum = 0.0f;
+        float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f, s3 = 0.0f;
         const int odd = 2 * i + 1;
-        for (j = 0; j < ELD_ANALYSIS_LEN; j++) {
+        for (j = 0; j < ELD_ANALYSIS_LEN; j += 4) {
             int m = (2 * j + 1 + ELD_FRAME_LEN) * odd;
-            int q, r;
-            float v;
-            m &= 4 * ELD_ANALYSIS_LEN - 1;
-            q = m / ELD_ANALYSIS_LEN;
-            r = m % ELD_ANALYSIS_LEN;
-            v = eld_mdct_cos[(q & 1) ? ELD_ANALYSIS_LEN - r : r];
-            if ((q ^ (q >> 1)) & 1)
-                v = -v;
-            sum += d[j] * v;
+            s0 += d[j] * eld_basis(m);
+            s1 += d[j + 1] * eld_basis(m + 2 * odd);
+            s2 += d[j + 2] * eld_basis(m + 4 * odd);
+            s3 += d[j + 3] * eld_basis(m + 6 * odd);
         }
         /* The paper's derivation prints +2, and end-to-end calibration against
          * the real decoders (fdkdec/FFmpeg: a click must decode with positive
          * polarity) requires +2. An earlier -2 compensated a sign-convention
          * error in the test harness's ported synthesis, not in this analysis. */
-        c[i] = 2.0 * sum;
+        c[i] = 2.0 * ((s0 + s1) + (s2 + s3));
     }
 
     /* Reverse, then negate odd indices (NA/2 is even). */
