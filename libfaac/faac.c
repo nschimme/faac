@@ -191,11 +191,16 @@ static faac_status validate_params(const faac_params *p, uint64_t *bit_rate_per_
              * a floor; the ELD ICS has no fill syntax, so only the ABR account
              * can run. */
             if (p->rate_control == FAAC_RC_CBR) return FAAC_ERR_UNSUPPORTED;
-            /* 480 needs the 960 = 15x2^6 analysis transform, which is not
-             * implemented yet; gate it rather than emit a wrong-length frame. */
+            /* 480 needs the 960 = 15x2^6 analysis transform, which is built
+             * only with -Dencoder-eld-480; gate it rather than emit a
+             * wrong-length frame. */
             switch (p->eld_frame_length) {
                 case FAAC_ELD_FRAME_AUTO: case FAAC_ELD_FRAME_512: break;
+#if FAAC_ENCODER_ELD_480
+                case FAAC_ELD_FRAME_480: break;
+#else
                 case FAAC_ELD_FRAME_480: return FAAC_ERR_UNSUPPORTED;
+#endif
                 default: return FAAC_ERR_INVALID_ARGUMENT;
             }
             break;
@@ -421,12 +426,13 @@ static uint32_t faacEncoderDelay(const faacEncStruct *h)
         case LOW:   return FRAME_LEN;
         case HE_V1: return 2 * FRAME_LEN + RESAMPLE_FILTER_LEN / 2 + 1;
 #if FAAC_ENCODER_ELD
-        /* ELD v1 starts each frame's 2048-sample analysis window 1792 samples
-         * before its 512-sample output slot; the decoder's overlap-add
-         * reconstructs 1152 samples into the window, so frame k's output lands
-         * at input[k*512-640..]: the decoded stream trails the input by 640
-         * samples of zero preroll, the gapless priming. */
-        case ELD:   return 640;
+        /* ELD v1 starts each frame's analysis window 3.5 frame lengths before
+         * its output slot (2048 samples for the 512-frame, 1920 for the
+         * 480-frame); the decoder's overlap-add reconstructs 2.25 frame
+         * lengths into the window, so frame k's output lands at
+         * input[k*F-1.25F..]: the decoded stream trails the input by 1.25
+         * frame lengths of zero preroll, the gapless priming. */
+        case ELD:   return (h->eldFrameLen == FAAC_ELD_FRAME_480) ? 600 : 640;
 #endif
     }
     assert(0 && "faacEncoderDelay: unhandled aacObjectType");

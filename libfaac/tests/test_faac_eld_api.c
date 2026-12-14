@@ -77,16 +77,21 @@ int main(void)
     assert(enc == NULL);
     p.rate_control = FAAC_RC_ABR;
 
-    /* Frame length: 512 is the implemented default; 480 waits on the
-     * 960 = 15x2^6 analysis transform and is gated as UNSUPPORTED; anything
-     * else is a caller error. */
+    /* Frame length: 512 is the implemented default; 480 opens only when the
+     * build carries the 960 = 15x2^6 analysis transform (-Dencoder-eld-480)
+     * and is gated as UNSUPPORTED otherwise; anything else is a caller error. */
     p.eld_frame_length = FAAC_ELD_FRAME_512;
     assert(faac_encoder_open(&p, &enc) == FAAC_OK);
     assert(faac_encoder_close(&enc) == FAAC_OK);
 
     p.eld_frame_length = FAAC_ELD_FRAME_480;
+#if FAAC_ENCODER_ELD_480
+    assert(faac_encoder_open(&p, &enc) == FAAC_OK);
+    assert(faac_encoder_close(&enc) == FAAC_OK);
+#else
     assert(faac_encoder_open(&p, &enc) == FAAC_ERR_UNSUPPORTED);
     assert(enc == NULL);
+#endif
 
     p.eld_frame_length = (enum faac_eld_frame_length)1000;
     assert(faac_encoder_open(&p, &enc) == FAAC_ERR_INVALID_ARGUMENT);

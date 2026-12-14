@@ -19,18 +19,26 @@
 
 #include "asc_codec.h"
 #include "bitstream.h"
+#include "eld_asc.h"
 #include "eld_frame.h"
 #include "eld_tables.h"
 
-int EldEncodeInit(EldEncodeState *st, unsigned long sampleRate, unsigned long bitratePerCh)
+int EldEncodeInit(EldEncodeState *st, unsigned long sampleRate, unsigned long bitratePerCh,
+                  unsigned int frameLen)
 {
     if (!st)
         return 0;
+    if (frameLen != ELD_FRAME_LEN && frameLen != ELD_FRAME_LEN_480)
+        return 0;
+#if !FAAC_ENCODER_ELD_480
+    if (frameLen == ELD_FRAME_LEN_480)
+        return 0;
+#endif
 
     /* The ASC and the band tables must agree on the samplingFrequencyIndex, so
      * resolve the rate through the same helper eld_asc_write uses. */
     int srIdx = asc_codec_sr_idx((uint32_t)sampleRate);
-    const EldSfbLayout *layout = eld_sfb_layout(ELD_FRAME_LEN, srIdx);
+    const EldSfbLayout *layout = eld_sfb_layout(frameLen, srIdx);
     if (!layout)
         return 0;
 
@@ -62,11 +70,12 @@ int EldEncodeInit(EldEncodeState *st, unsigned long sampleRate, unsigned long bi
     st->cfg.quality = DEFQUAL;
     st->cfg.pnslevel = 0;
     st->bitratePerCh = bitratePerCh;
+    st->frameLen = frameLen;
 
     /* ELD v1 has no SBR and no fill syntax, so only the account half of rate
      * control runs: no reservoir, no CBR stuffing floor, per-frame budget
-     * re-derived for the 512-sample frame. */
-    RateControlReset(&st->rc, 1, bitratePerCh, sampleRate, ELD_FRAME_LEN, 0);
+     * re-derived for the frame-length-sized frame. */
+    RateControlReset(&st->rc, 1, bitratePerCh, sampleRate, frameLen, 0);
     return 1;
 }
 
@@ -75,7 +84,12 @@ int EldEncodeFrame(EldEncodeState *st, const float *window, uint8_t *out, unsign
     if (!st || !window || !out)
         return -1;
 
-    EldAnalysisFrame(window, st->coef);
+#if FAAC_ENCODER_ELD_480
+    if (st->frameLen == ELD_FRAME_LEN_480)
+        EldAnalysisFrame480(window, st->coef);
+    else
+#endif
+        EldAnalysisFrame(window, st->coef);
 
     /* BlocQuant accumulates into sf[]/book[] from the reset state, so every
      * frame restarts from identical section state. */
@@ -95,11 +109,12 @@ int EldEncodeFrame(EldEncodeState *st, const float *window, uint8_t *out, unsign
     return (bits + 7) >> 3;
 }
 
-int EldStreamInit(EldStreamState *st, unsigned long sampleRate, unsigned long bitratePerCh)
+int EldStreamInit(EldStreamState *st, unsigned long sampleRate, unsigned long bitratePerCh,
+                  unsigned int frameLen)
 {
     if (!st)
         return 0;
-    if (!EldEncodeInit(&st->enc, sampleRate, bitratePerCh))
+    if (!EldEncodeInit(&st->enc, sampleRate, bitratePerCh, frameLen))
         return 0;
     memset(st->delay, 0, sizeof(st->delay));
     st->fed = 0;
@@ -110,25 +125,34 @@ int EldStreamInit(EldStreamState *st, unsigned long sampleRate, unsigned long bi
 int EldStreamFeed(EldStreamState *st, const float *chunk, unsigned int realLen,
                   uint8_t *out, unsigned int outSize)
 {
-    if (!st || !chunk || realLen > ELD_FRAME_LEN)
+    if (!st || !chunk)
+        return -1;
+    unsigned int fl = st->enc.frameLen;
+    if (realLen > fl)
         return -1;
 
     /* Slide the delay line: drop the oldest hop and append the new one. The
      * frame emitted at this hop analyzes the line's oldest ELD_WINDOW_LEN
-     * samples: frame k's window starts 1792 samples before its output slot,
-     * which trails the newest delayed sample by half a hop. */
-    memmove(st->delay, st->delay + ELD_FRAME_LEN,
-            (ELD_DELAY_LEN - ELD_FRAME_LEN) * sizeof(float));
-    memcpy(st->delay + (ELD_DELAY_LEN - ELD_FRAME_LEN), chunk,
-           ELD_FRAME_LEN * sizeof(float));
-    st->fed += ELD_FRAME_LEN;
+     * samples (1920 for 480 frames): frame k's window starts 3.5 frame
+     * lengths before its output slot, which trails the newest delayed sample
+     * by half a hop. */
+    unsigned int dlen = ELD_WINDOW_LEN + fl / 2;
+#if FAAC_ENCODER_ELD_480
+    if (fl == ELD_FRAME_LEN_480)
+        dlen = ELD480_WINDOW_LEN + fl / 2;
+#endif
+    memmove(st->delay, st->delay + fl,
+            (dlen - fl) * sizeof(float));
+    memcpy(st->delay + (dlen - fl), chunk,
+           fl * sizeof(float));
+    st->fed += fl;
     st->realFed += realLen;
 
-    /* One hop of priming: the first frame's window reaches 256 samples past
+    /* One hop of priming: the first frame's window reaches half a frame past
      * the first hop, so the first hop already completes it. The decoded
      * stream's first ELD_DECODER_DELAY samples are zero preroll -- the
      * gapless priming faacEncoderDelay reports. */
-    if (st->fed < ELD_FRAME_LEN)
+    if (st->fed < fl)
         return 0;
     if (outSize < ELD_ENCODE_MAX_FRAME_BYTES)
         return -1;
@@ -137,16 +161,21 @@ int EldStreamFeed(EldStreamState *st, const float *chunk, unsigned int realLen,
 
 int EldStreamFlush(EldStreamState *st, uint8_t *out, unsigned int outSize)
 {
-    float zeros[ELD_FRAME_LEN];
+    float zeros[ELD_FRAME_LEN];   /* longest frame length */
 
     if (!st)
         return -1;
-    /* Frame k's reconstructed slice covers input[k*512-640 .. k*512-128), so
-     * tail frames still overlap real input while k*512 < realFed +
+    /* Frame k's reconstructed slice covers input[k*F - 1.25F .. k*F - 0.25F),
+     * so tail frames still overlap real input while k*F < realFed +
      * ELD_DECODER_DELAY. Emit one zero-padded frame per call: ELD frames carry
      * no intra-stream framing, so a caller that muxes access units must get
      * exactly one per encode call and loop the flush until this returns 0. */
-    if ((uint64_t)st->fed >= (uint64_t)st->realFed + ELD_DECODER_DELAY)
+    unsigned int delay = ELD_DECODER_DELAY;
+#if FAAC_ENCODER_ELD_480
+    if (st->enc.frameLen == ELD_FRAME_LEN_480)
+        delay = ELD_DECODER_DELAY_480;
+#endif
+    if ((uint64_t)st->fed >= (uint64_t)st->realFed + delay)
         return 0;
     memset(zeros, 0, sizeof(zeros));
     return EldStreamFeed(st, zeros, 0, out, outSize);

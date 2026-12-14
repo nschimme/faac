@@ -22,6 +22,7 @@
 #include <math.h>
 #include <string.h>
 
+#include "eld_asc.h"
 #include "eld_encode.h"
 #include "eld_filterbank.h"
 #include "../../tests/ftest.h"
@@ -55,7 +56,7 @@ static uint8_t g_out[2 * ELD_ENCODE_MAX_FRAME_BYTES];
 
 static void test_init_rates(void)
 {
-    FT_CHECK(EldEncodeInit(&g_st, 48000, 128000) == 1);
+    FT_CHECK(EldEncodeInit(&g_st, 48000, 128000, ELD_FRAME_LEN) == 1);
     FT_CHECK_INT(g_st.coder.block_type, ONLY_LONG_WINDOW);
     FT_CHECK_INT(g_st.coder.sfbn, 36);              /* 512-frame, 48 kHz */
     FT_CHECK_INT(g_st.coder.groups.n, 1);
@@ -66,18 +67,29 @@ static void test_init_rates(void)
     FT_CHECK_INT(g_st.cfg.pnslevel, 0);
 
     /* 44.1 kHz shares the 48 kHz layout. */
-    FT_CHECK(EldEncodeInit(&g_st, 44100, 128000) == 1);
+    FT_CHECK(EldEncodeInit(&g_st, 44100, 128000, ELD_FRAME_LEN) == 1);
     FT_CHECK_INT(g_st.coder.sfbn, 36);
 
     /* Below 22.05 kHz there is no ELD table (samplingFrequencyIndex < 3). */
-    FT_CHECK(EldEncodeInit(&g_st, 8000, 64000) == 0);
+    FT_CHECK(EldEncodeInit(&g_st, 8000, 64000, ELD_FRAME_LEN) == 0);
     /* Above 48 kHz likewise (index > 7). */
-    FT_CHECK(EldEncodeInit(&g_st, 96000, 128000) == 0);
+    FT_CHECK(EldEncodeInit(&g_st, 96000, 128000, ELD_FRAME_LEN) == 0);
+
+#if FAAC_ENCODER_ELD_480
+    /* The 480-frame opens with its own layout and records the frame length. */
+    FT_CHECK(EldEncodeInit(&g_st, 48000, 128000, ELD_FRAME_LEN_480) == 1);
+    FT_CHECK_INT(g_st.frameLen, ELD_FRAME_LEN_480);
+#else
+    FT_CHECK(EldEncodeInit(&g_st, 48000, 128000, ELD_FRAME_LEN_480) == 0);
+#endif
+
+    /* Any other frame length is a caller error. */
+    FT_CHECK(EldEncodeInit(&g_st, 48000, 128000, 1000) == 0);
 }
 
 static void test_encode_tone(void)
 {
-    FT_REQUIRE(EldEncodeInit(&g_st, 48000, 128000) == 1);
+    FT_REQUIRE(EldEncodeInit(&g_st, 48000, 128000, ELD_FRAME_LEN) == 1);
     make_tone(g_window, ELD_WINDOW_LEN, 440.0, 0.9);
     int bytes = EldEncodeFrame(&g_st, g_window, g_out, sizeof(g_out));
     FT_CHECK(bytes > 0);
@@ -95,7 +107,7 @@ static void test_encode_tone(void)
 
 static void test_deterministic(void)
 {
-    FT_REQUIRE(EldEncodeInit(&g_st, 48000, 128000) == 1);
+    FT_REQUIRE(EldEncodeInit(&g_st, 48000, 128000, ELD_FRAME_LEN) == 1);
     make_tone(g_window, ELD_WINDOW_LEN, 1000.0, 0.5);
     int n1 = EldEncodeFrame(&g_st, g_window, g_out, sizeof(g_out));
     uint8_t first[sizeof(g_out)];
@@ -107,7 +119,7 @@ static void test_deterministic(void)
 
 static void test_silence(void)
 {
-    FT_REQUIRE(EldEncodeInit(&g_st, 48000, 128000) == 1);
+    FT_REQUIRE(EldEncodeInit(&g_st, 48000, 128000, ELD_FRAME_LEN) == 1);
     memset(g_window, 0, sizeof(g_window));
     int bytes = EldEncodeFrame(&g_st, g_window, g_out, sizeof(g_out));
     FT_CHECK(bytes > 0);

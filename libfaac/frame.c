@@ -216,12 +216,13 @@ static int faacEncApplyConfigELD(faacEncStruct *hEncoder)
      * at DEFQUAL instead of steering an account toward no rate. */
     hEncoder->eld = (EldStreamState *)AllocMemory(sizeof(EldStreamState));
     if (!hEncoder->eld) return -1;
-    if (!EldStreamInit(hEncoder->eld, hEncoder->sampleRate, hEncoder->config.bitRate))
+    if (!EldStreamInit(hEncoder->eld, hEncoder->sampleRate, hEncoder->config.bitRate,
+                       hEncoder->eldFrameLen))
         return 0;   /* rate has no ELD band table */
 
-    /* The 512-frame SFB layout reaches Nyquist at every supported rate, so ELD
-     * v1 codes the full band; the LC bandwidth limiter does not apply and the
-     * caller's bandwidth option is meaningless here. */
+    /* The ELD SFB layout reaches Nyquist at every supported rate for either
+     * frame length, so ELD v1 codes the full band; the LC bandwidth limiter
+     * does not apply and the caller's bandwidth option is meaningless here. */
     hEncoder->config.bandWidth = (unsigned int)(hEncoder->sampleRate / 2);
     return 1;
 }
@@ -803,13 +804,14 @@ static int faacEncEncodeELD(faacEncStruct *hEncoder, int32_t *inputBuffer,
             return -1;
     }
 
-    if (hEncoder->inputFifoFill >= ELD_FRAME_LEN || (flushing && hEncoder->inputFifoFill > 0)) {
-        float chunk[ELD_FRAME_LEN];
+    unsigned int frameLen = faacFrameSamples(hEncoder);
+    if (hEncoder->inputFifoFill >= frameLen || (flushing && hEncoder->inputFifoFill > 0)) {
+        float chunk[ELD_FRAME_LEN];   /* longest frame length */
         unsigned int n = hEncoder->inputFifoFill;
-        if (n > ELD_FRAME_LEN) n = ELD_FRAME_LEN;
+        if (n > frameLen) n = frameLen;
         memcpy(chunk, hEncoder->inputFifo[0], n * sizeof(float));
-        if (n < ELD_FRAME_LEN)
-            memset(chunk + n, 0, (ELD_FRAME_LEN - n) * sizeof(float));
+        if (n < frameLen)
+            memset(chunk + n, 0, (frameLen - n) * sizeof(float));
         consumeInputFifo(hEncoder, n);
 
         int bytes = EldStreamFeed(eld, chunk, n, outputBuffer + outBytes, bufferSize - outBytes);
