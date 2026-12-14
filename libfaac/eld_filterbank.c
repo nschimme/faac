@@ -351,30 +351,34 @@ static const float eld_analysis_window_512[ELD_WINDOW_ACTIVE] =
 };
 
 /* FFT-based analysis MDCT. The basis cos((2j+1+NA/2)(2i+1)*pi/(4*NA/2)) with
- * NA = ELD_ANALYSIS_LEN factorizes as an NA-point DFT of the pre-emphasis
- * difference modulated by a half-bin phase ramp, followed by a per-output
- * rotation (cf. the paper's Section 3 filterbank):
- *   z[j] = d[j] * exp(-j*pi*j/NA)
- *   Z    = DFT_NA(z)
- *   X[i] = 2 * Re{ exp(-j*256.5*(2i+1)*pi/NA) * Z[i] }
- * with NA/4 + 0.5 = 256.5 for NA = 1024. The rotation folds back into the ramp
- * table, exp(-j*256.5*(2i+1)*pi/NA) = R0 * (-j)^i * ramp[i] with
- * R0 = exp(-j*256.5*pi/NA), so no separate rotation table is stored. The
- * radix-2 DIT FFT keeps a quarter-symmetry twiddle table (W^(k+NA/4) = -j*W^k)
- * and a half-symmetry ramp table (ramp[j+NA/2] = -j*ramp[j]), rebuilding the
- * missing entries with a swap-and-negate. Fused with the windowing /
- * pre-emphasis / modulation and output / reversal / sign stages this runs the
- * analysis in ~6 us/frame instead of ~270 us (float, M-class CPU) and keeps the
- * transform tables near 8 KB of .bss versus the ~16 KB full-period cosine table
- * the direct MDCT needed. Float twiddles and accumulation shift coefficients by
- * an ulp or two against the direct form; the measured decoded differences are
- * inaudible (same class as the float-accumulation change). */
+ * NA = ELD_ANALYSIS_LEN is the odd-bin extraction Z[i] = DFT_NA(d*ramp)[i] of
+ * the pre-emphasis difference d modulated by a half-bin phase ramp (cf. the
+ * paper's Section 3 filterbank); d is real, so those odd bins of the 2*NA-bin
+ * DFT come from a packed NA/2-point real FFT:
+ *   y[q] = (d[2q] + j*d[2q+1]) * W_NA^q,   Y = DFT_{NA/2}(y)
+ *   E[i] = (Y[i] + conj(Y[NA/2-1-i])) / 2
+ *   O[i] = (Y[i] - conj(Y[NA/2-1-i])) / (2j)
+ *   Z[i] = E[i] + exp(-j*pi*(2i+1)/NA) * O[i]
+ * The per-output rotation folds into the ramp table: with j = NA/2-1-i,
+ *   X[i] = 2 * Re{ R0 * (-j)^j * ramp[j] * Z[j] },  R0 = exp(-j*256.5*pi/NA)
+ * (NA/4 + 0.5 = 256.5), so no separate rotation table is stored. The radix-2
+ * DIT FFT keeps a quarter-symmetry twiddle table (W^(k+NA/4) = -j*W^k) and
+ * serves the NA/2-point transform from it unchanged, rebuilding the missing
+ * entries with a swap-and-negate. Fused with the windowing / pre-emphasis /
+ * packing and untangle / output / reversal / sign stages this runs the
+ * analysis in ~5 us/frame instead of ~270 us (float, M-class CPU) with 4 KB
+ * of stack and the transform tables near 7 KB of .bss versus the ~16 KB
+ * full-period cosine table the direct MDCT needed. Float twiddles and
+ * accumulation shift coefficients by an ulp or two against the direct form;
+ * the measured decoded differences are inaudible (same class as the
+ * float-accumulation change). */
 typedef struct { float re, im; } EldCpx;
 
 static EldCpx eld_fft_tw[ELD_ANALYSIS_LEN / 4];       /* W_NA^k, k = 0..NA/4-1 */
 static EldCpx eld_fft_ramp[ELD_ANALYSIS_LEN / 2];     /* exp(-j*pi*j/NA), j = 0..NA/2-1 */
 static float eld_fft_r0_re, eld_fft_r0_im;            /* R0 = exp(-j*256.5*pi/NA) */
-static unsigned short eld_fft_brev[ELD_ANALYSIS_LEN]; /* NA-point bit reversal */
+static float eld_fft_c0_re, eld_fft_c0_im;            /* C0 = exp(-j*pi/NA) */
+static unsigned short eld_fft_brev[ELD_FRAME_LEN];    /* NA/2-point bit reversal */
 
 void EldFilterBankTablesInit(void)
 {
@@ -394,34 +398,32 @@ void EldFilterBankTablesInit(void)
         eld_fft_r0_re = (float)cos(a);
         eld_fft_r0_im = (float)sin(a);
     }
-    for (k = 0; k < ELD_ANALYSIS_LEN; k++) {
+    {
+        double a = -M_PI_DOUBLE / ELD_ANALYSIS_LEN;
+        eld_fft_c0_re = (float)cos(a);
+        eld_fft_c0_im = (float)sin(a);
+    }
+    for (k = 0; k < ELD_FRAME_LEN; k++) {
         unsigned int r = 0;
-        for (b = 0; b < 10; b++)
+        for (b = 0; b < 9; b++)
             if ((k >> b) & 1)
-                r |= 1u << (9 - b);
+                r |= 1u << (8 - b);
         eld_fft_brev[k] = (unsigned short)r;
     }
 }
 
-/* In-place radix-2 DIT FFT of NA = ELD_ANALYSIS_LEN points; the input is
- * expected in bit-reversed order and the output comes out in natural order.
- * Twiddle indices past the stored quarter are rebuilt as -j times the stored
- * entry, so the hot loop carries one predictable branch. */
-static void EldFft1024(float *restrict re, float *restrict im)
+/* In-place radix-2 DIT FFT of NA/2 = ELD_FRAME_LEN points; the caller writes
+ * the input in bit-reversed order (fused into the packing pass) and the output
+ * comes out in natural order. The NA-quarter twiddle table serves this smaller
+ * transform unchanged: stage len wants W_len^j = tw[j*NA/len]. Twiddle indices
+ * past the stored quarter are rebuilt as -j times the stored entry. */
+static void EldFft512(float *restrict re, float *restrict im)
 {
-    int k, len, half, i, j, step;
-    for (k = 0; k < ELD_ANALYSIS_LEN; k++) {
-        int r = eld_fft_brev[k];
-        if (k < r) {
-            float t;
-            t = re[k]; re[k] = re[r]; re[r] = t;
-            t = im[k]; im[k] = im[r]; im[r] = t;
-        }
-    }
-    for (len = 2; len <= ELD_ANALYSIS_LEN; len <<= 1) {
+    int len, half, i, j, step;
+    for (len = 2; len <= ELD_FRAME_LEN; len <<= 1) {
         half = len >> 1;
         step = ELD_ANALYSIS_LEN / len;
-        for (i = 0; i < ELD_ANALYSIS_LEN; i += len) {
+        for (i = 0; i < ELD_FRAME_LEN; i += len) {
             for (j = 0; j < half; j++) {
                 int wi = j * step;
                 float wr, wii, xr, xi, tr, ti;
@@ -447,67 +449,84 @@ static void EldFft1024(float *restrict re, float *restrict im)
 
 void EldAnalysisFrame(const float *restrict in, float *restrict coef)
 {
-    float re[ELD_ANALYSIS_LEN];
-    float im[ELD_ANALYSIS_LEN];
-    int i, j;
+    float re[ELD_FRAME_LEN];
+    float im[ELD_FRAME_LEN];
+    int i, j, q;
 
-    /* Windowing, pre-emphasis difference, and half-bin modulation fused into
-     * the FFT input. Over i < ELD_WINDOW_ACTIVE - N the difference is
-     * +(in[i+N]*w[i+N] - in[i]*w[i]) for odd i and its negative for even i;
-     * past it the window is zero, so the difference reduces to -(in[i]*w[i])
+    /* Windowing, pre-emphasis difference, even-index negation, half-sample
+     * pre-twiddle and packing fused into the FFT input: y[q] = (v[2q] +
+     * j*v[2q+1]) * W_NA^q is written at the bit-reversed index, so the 4 KB
+     * difference buffer stays off the stack. Over q < (ELD_WINDOW_ACTIVE -
+     * N)/2 the difference is +(in[i+N]*w[i+N] - in[i]*w[i]) negated on even
+     * i; past it the window is zero, so the difference reduces to -(in[i]*w[i])
      * with the same sign (0 - x is exactly -x and the signed zero cancels in
-     * the transform). z[i] = d[i]*ramp[i] is written straight into re/im, so
-     * the 4 KB difference buffer stays off the stack. The hi - lo difference
-     * goes through explicit float temporaries because an FMA-contracted
-     * difference rounds differently than the two rounded products; the
-     * temporaries keep it bit-identical on toolchains with and without FMA.
-     * Ramp entries past the stored half are rebuilt as -j times the stored
-     * entry. */
-    for (i = 0; i < ELD_WINDOW_ACTIVE - ELD_ANALYSIS_LEN; i++) {
-        float hi = in[i + ELD_ANALYSIS_LEN] * eld_analysis_window_512[i + ELD_ANALYSIS_LEN];
-        float lo = in[i] * eld_analysis_window_512[i];
-        float v = hi - lo;
-        float rr, ri;
-        if (!(i & 1))
-            v = -v;
-        if (i < ELD_ANALYSIS_LEN / 2) {
-            rr = eld_fft_ramp[i].re;
-            ri = eld_fft_ramp[i].im;
+     * the transform). The hi - lo difference goes through explicit float
+     * temporaries because an FMA-contracted difference rounds differently than
+     * the two rounded products; the temporaries keep it bit-identical on
+     * toolchains with and without FMA. Pre-twiddle entries past the stored
+     * quarter are rebuilt as -j times the stored entry. */
+    for (q = 0; q < ELD_FRAME_LEN; q++) {
+        int i0 = 2 * q, i1 = i0 + 1;
+        float v0, v1, pr, pi;
+        unsigned b;
+        if (q < (ELD_WINDOW_ACTIVE - ELD_ANALYSIS_LEN) / 2) {
+            float hi0 = in[i0 + ELD_ANALYSIS_LEN] * eld_analysis_window_512[i0 + ELD_ANALYSIS_LEN];
+            float lo0 = in[i0] * eld_analysis_window_512[i0];
+            float hi1 = in[i1 + ELD_ANALYSIS_LEN] * eld_analysis_window_512[i1 + ELD_ANALYSIS_LEN];
+            float lo1 = in[i1] * eld_analysis_window_512[i1];
+            v0 = -(hi0 - lo0);
+            v1 = hi1 - lo1;
         } else {
-            rr = eld_fft_ramp[i - ELD_ANALYSIS_LEN / 2].im;
-            ri = -eld_fft_ramp[i - ELD_ANALYSIS_LEN / 2].re;
+            v0 = in[i0] * eld_analysis_window_512[i0];
+            v1 = -(in[i1] * eld_analysis_window_512[i1]);
         }
-        re[i] = v * rr;
-        im[i] = v * ri;
-    }
-    for (; i < ELD_ANALYSIS_LEN; i++) {
-        float v = -(in[i] * eld_analysis_window_512[i]);
-        float rr, ri;
-        if (!(i & 1))
-            v = -v;
-        rr = eld_fft_ramp[i - ELD_ANALYSIS_LEN / 2].im;
-        ri = -eld_fft_ramp[i - ELD_ANALYSIS_LEN / 2].re;
-        re[i] = v * rr;
-        im[i] = v * ri;
+        if (q < ELD_ANALYSIS_LEN / 4) {
+            pr = eld_fft_tw[q].re;
+            pi = eld_fft_tw[q].im;
+        } else {
+            pr = eld_fft_tw[q - ELD_ANALYSIS_LEN / 4].im;
+            pi = -eld_fft_tw[q - ELD_ANALYSIS_LEN / 4].re;
+        }
+        b = eld_fft_brev[q];
+        re[b] = v0 * pr - v1 * pi;
+        im[b] = v0 * pi + v1 * pr;
     }
 
-    EldFft1024(re, im);
+    EldFft512(re, im);
 
-    /* Output, final reversal, and odd-index sign flip fused: coef[i] takes
-     * X[NA/2-1-i] = 2*Re{R0*(-j)^j*ramp[j]*Z[j]} with j = NA/2-1-i. The
-     * (-j)^j factor is a swap-and-negate on the ramp-rotated spectrum. The
-     * paper's derivation prints +2, and end-to-end calibration against the real
+    /* Untangle and output fused: with j = N/2-1-i, the pair (Y[j], Y[i])
+     * gives Z[j] = E + c_j*O with E = (Y[j] + conj(Y[i]))/2,
+     * O = (Y[j] - conj(Y[i]))/(2j) and c_j = C0*W_NA^j; then
+     * coef[i] = (-1)^i * 2 * Re{ R0 * (-j)^j * ramp[j] * Z[j] }. The (-j)^j
+     * factor is a swap-and-negate on the ramp-rotated spectrum. The paper's
+     * derivation prints +2, and end-to-end calibration against the real
      * decoders (fdkdec/FFmpeg: a click must decode with positive polarity)
      * requires +2; an earlier -2 compensated a sign-convention error in the
      * test harness's ported synthesis, not in this analysis. */
     for (i = 0; i < ELD_FRAME_LEN; i++) {
         j = ELD_FRAME_LEN - 1 - i;
         {
-            float zr = re[j], zi = im[j];
-            float rr = eld_fft_ramp[j].re, ri = eld_fft_ramp[j].im;
-            float ur = rr * zr - ri * zi;
-            float ui = rr * zi + ri * zr;
-            float tr, ti, t2, v;
+            float Er = 0.5f * (re[j] + re[i]);
+            float Ei = 0.5f * (im[j] - im[i]);
+            float Or = 0.5f * (im[j] + im[i]);
+            float Oi = 0.5f * (re[i] - re[j]);
+            float wr, wi, cr, ci, Zr, Zi;
+            float rr, ri, ur, ui, tr, ti, t2, v;
+            if (j < ELD_ANALYSIS_LEN / 4) {
+                wr = eld_fft_tw[j].re;
+                wi = eld_fft_tw[j].im;
+            } else {
+                wr = eld_fft_tw[j - ELD_ANALYSIS_LEN / 4].im;
+                wi = -eld_fft_tw[j - ELD_ANALYSIS_LEN / 4].re;
+            }
+            cr = eld_fft_c0_re * wr - eld_fft_c0_im * wi;
+            ci = eld_fft_c0_re * wi + eld_fft_c0_im * wr;
+            Zr = Er + cr * Or - ci * Oi;
+            Zi = Ei + cr * Oi + ci * Or;
+            rr = eld_fft_ramp[j].re;
+            ri = eld_fft_ramp[j].im;
+            ur = rr * Zr - ri * Zi;
+            ui = rr * Zi + ri * Zr;
             if (j & 2) { tr = -ur; ti = -ui; } else { tr = ur; ti = ui; }
             if (j & 1) { t2 = tr; tr = ti; ti = -t2; }
             v = 2.0f * (eld_fft_r0_re * tr - eld_fft_r0_im * ti);
