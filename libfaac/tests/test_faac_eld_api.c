@@ -34,6 +34,7 @@ int main(void)
 
     assert(faac_get_library_info(&lib) == FAAC_OK);
     assert(!!(lib.flags & FAAC_LIB_ELD) == FAAC_ENCODER_ELD);
+    assert(!!(lib.flags & FAAC_LIB_ELD_480) == FAAC_ENCODER_ELD_480);
 
     assert(faac_params_init(&p, sizeof(p)) == FAAC_OK);
     p.object_type   = FAAC_OBJ_ELD;

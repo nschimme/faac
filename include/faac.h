@@ -336,6 +336,7 @@ enum faac_library_flag {
     FAAC_LIB_PS  = 1u << 1,         /* HE-AAC v2 (Parametric Stereo) is compiled in */
     FAAC_LIB_DRC = 1u << 2,         /* Dynamic Range Control support is compiled in */
     FAAC_LIB_ELD = 1u << 3,         /* ER AAC ELD (low delay) encoding is compiled in */
+    FAAC_LIB_ELD_480 = 1u << 4,     /* the 480-sample ELD frame is compiled in */
     FAAC_LIB_FLAG_MAX = 0x7fffffff
 };
 

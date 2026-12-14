@@ -106,7 +106,7 @@ FAACAPI faac_status faac_get_library_info(faac_library_info *out_info)
     info.copyright      = vcopy;
     info.max_channels   = (uint32_t)MAX_CHANNELS;
     info.sbr_decimation = (uint32_t)FAAC_SBR_DECIMATION;
-    info.flags          = (FAAC_ENCODER_SBR ? FAAC_LIB_SBR : 0) | (FAAC_ENCODER_PS ? FAAC_LIB_PS : 0) | (FAAC_ENCODER_DRC ? FAAC_LIB_DRC : 0) | (FAAC_ENCODER_ELD ? FAAC_LIB_ELD : 0);
+    info.flags          = (FAAC_ENCODER_SBR ? FAAC_LIB_SBR : 0) | (FAAC_ENCODER_PS ? FAAC_LIB_PS : 0) | (FAAC_ENCODER_DRC ? FAAC_LIB_DRC : 0) | (FAAC_ENCODER_ELD ? FAAC_LIB_ELD : 0) | (FAAC_ENCODER_ELD_480 ? FAAC_LIB_ELD_480 : 0);
 
     /* Write at most the caller's struct_size so a newer library cannot overrun
      * an older, smaller faac_library_info; report the byte count actually set. */
