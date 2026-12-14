@@ -168,8 +168,8 @@ static faac_status validate_params(const faac_params *p, uint64_t *bit_rate_per_
             if (!IsPS(p->object_type)) return FAAC_ERR_UNSUPPORTED;
             if (p->channels != 2) return FAAC_ERR_INVALID_ARGUMENT;
             break;
+#if FAAC_ENCODER_ELD
         case FAAC_OBJ_ELD:
-            if (!FAAC_ENCODER_ELD) return FAAC_ERR_UNSUPPORTED;
             /* v1 is mono; stereo (CPE with implicit common_window + M/S) is
              * planned once the D2 decoder-acceptance gate is confirmed. */
             if (p->channels != 1) return FAAC_ERR_INVALID_ARGUMENT;
@@ -192,6 +192,11 @@ static faac_status validate_params(const faac_params *p, uint64_t *bit_rate_per_
              * can run. */
             if (p->rate_control == FAAC_RC_CBR) return FAAC_ERR_UNSUPPORTED;
             break;
+#endif
+        /* With encoder-eld off, AOT 39 falls through to default: keeping the
+         * case out of the switch leaves libfaac footprint-identical to a build
+         * that never had ELD. The frontend checks FAAC_LIB_ELD and names the
+         * missing build flag before opening. */
         default:
             return FAAC_ERR_INVALID_ARGUMENT;
     }

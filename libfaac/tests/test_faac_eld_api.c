@@ -17,8 +17,9 @@
  * subset is mono, 22.05-48 kHz, RAW-only and ABR/VBR-only (CBR needs frame
  * stuffing the ELD ICS has no syntax for). With the encoder-eld option a
  * valid configuration opens successfully while invalid parameters are rejected
- * as INVALID_ARGUMENT first; without the option every ELD request is
- * UNSUPPORTED. */
+ * as INVALID_ARGUMENT first; without it the validation case is compiled out
+ * and an ELD request falls through to the switch default, INVALID_ARGUMENT
+ * (the frontend checks FAAC_LIB_ELD and names the build flag before opening). */
 
 #include "config.h"
 #include "faac.h"
@@ -85,14 +86,15 @@ int main(void)
         assert(faac_encoder_close(&enc) == FAAC_OK);
     }
 #else
-    /* Without the build option, every ELD request is UNSUPPORTED. */
-    assert(faac_encoder_open(&p, &enc) == FAAC_ERR_UNSUPPORTED);
+    /* Without the build option the case is compiled out: AOT 39 reaches the
+     * switch default whatever the rest of the parameters say. */
+    assert(faac_encoder_open(&p, &enc) == FAAC_ERR_INVALID_ARGUMENT);
     assert(enc == NULL);
     p.channels = 2;
-    assert(faac_encoder_open(&p, &enc) == FAAC_ERR_UNSUPPORTED);
+    assert(faac_encoder_open(&p, &enc) == FAAC_ERR_INVALID_ARGUMENT);
     p.channels = 1;
     p.stream_format = FAAC_STREAM_ADTS;
-    assert(faac_encoder_open(&p, &enc) == FAAC_ERR_UNSUPPORTED);
+    assert(faac_encoder_open(&p, &enc) == FAAC_ERR_INVALID_ARGUMENT);
 #endif
 
     return 0;
