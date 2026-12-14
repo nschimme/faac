@@ -111,7 +111,9 @@ enum faac_object_type {
     FAAC_OBJ_LC        = 2,          /* AAC-LC                                       */
     FAAC_OBJ_HE_AAC_V1 = 5,          /* AAC-LC + SBR                                 */
     FAAC_OBJ_HE_AAC_V2 = 29,         /* AAC-LC + SBR + PS  (requires encoder-ps build option) */
-    /* AOT 23 (LD), 39 (ELD), 42 (xHE-AAC/USAC) are intentionally NOT reserved
+    FAAC_OBJ_ELD       = 39,         /* ER AAC ELD, low delay; RAW + out-of-band ASC only
+                                      * (requires encoder-eld build option) */
+    /* AOT 23 (LD), 42 (xHE-AAC/USAC) are intentionally NOT reserved
      * here; each would need its own additive configuration surface. */
     FAAC_OBJ_MAX       = 0x7fffffff
 };
@@ -317,6 +319,7 @@ enum faac_library_flag {
     FAAC_LIB_SBR = 1u << 0,         /* HE-AAC v1 (SBR) is compiled in */
     FAAC_LIB_PS  = 1u << 1,         /* HE-AAC v2 (Parametric Stereo) is compiled in */
     FAAC_LIB_DRC = 1u << 2,         /* Dynamic Range Control support is compiled in */
+    FAAC_LIB_ELD = 1u << 3,         /* ER AAC ELD (low delay) encoding is compiled in */
     FAAC_LIB_FLAG_MAX = 0x7fffffff
 };
 

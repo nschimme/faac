@@ -47,10 +47,11 @@
 #define RC_RESERVOIR_START     0.5f
 
 void RateControlReset(RateControl *rc, unsigned int numChannels,
-                      unsigned long bitRate, unsigned long sampleRate, int cbr)
+                      unsigned long bitRate, unsigned long sampleRate,
+                      unsigned int frameLen, int cbr)
 {
     /* unsigned long is 32 bits on Windows: widen before multiplying. */
-    rc->frameBudget = (int)((uint64_t)numChannels * bitRate * FRAME_LEN / sampleRate);
+    rc->frameBudget = (int)((uint64_t)numChannels * bitRate * frameLen / sampleRate);
 
     /* A signed account opens square at zero: any nonzero start is credit the
        stream never earned, which `lend` then spends. */
@@ -73,7 +74,7 @@ void RateControlReset(RateControl *rc, unsigned int numChannels,
            average out, or the decoder buffer drifts by the fraction every
            frame: the remainder is carried into the frames that follow. */
         rc->resDen = (unsigned int)sampleRate;
-        rc->resStep = (unsigned int)((uint64_t)numChannels * bitRate * FRAME_LEN - (uint64_t)rc->frameBudget * sampleRate);
+        rc->resStep = (unsigned int)((uint64_t)numChannels * bitRate * frameLen - (uint64_t)rc->frameBudget * sampleRate);
         /* The carried bit makes the largest credit frameBudget + 1, which the
            buffer must still hold. */
         rc->resCap = (int)numChannels * AAC_MAX_BITS_PER_CH - rc->resMean - (rc->resStep ? 1 : 0);

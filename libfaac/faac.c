@@ -54,7 +54,8 @@ _Static_assert(sizeof(enum faac_drc_profile)   == 4, "faac_drc_profile must be 3
  * translation is a plain field copy. Guard that assumption. */
 _Static_assert((int)FAAC_OBJ_AUTO == AUTO && (int)FAAC_OBJ_LC == LOW
                && (int)FAAC_OBJ_HE_AAC_V1 == HE_V1
-               && (int)FAAC_OBJ_HE_AAC_V2 == HE_V2, "object type drift");
+               && (int)FAAC_OBJ_HE_AAC_V2 == HE_V2
+               && (int)FAAC_OBJ_ELD == ELD, "object type drift");
 _Static_assert((int)FAAC_STEREO_LR == JOINT_NONE && (int)FAAC_STEREO_AUTO == JOINT_MIXED, "joint mode drift");
 _Static_assert((int)FAAC_SHORTCTL_NORMAL == SHORTCTL_NORMAL && (int)FAAC_SHORTCTL_NOLONG == SHORTCTL_NOLONG, "shortctl drift");
 _Static_assert((int)FAAC_STREAM_RAW == RAW_STREAM && (int)FAAC_STREAM_ADTS == ADTS_STREAM
@@ -105,7 +106,7 @@ FAACAPI faac_status faac_get_library_info(faac_library_info *out_info)
     info.copyright      = vcopy;
     info.max_channels   = (uint32_t)MAX_CHANNELS;
     info.sbr_decimation = (uint32_t)FAAC_SBR_DECIMATION;
-    info.flags          = (FAAC_ENCODER_SBR ? FAAC_LIB_SBR : 0) | (FAAC_ENCODER_PS ? FAAC_LIB_PS : 0) | (FAAC_ENCODER_DRC ? FAAC_LIB_DRC : 0);
+    info.flags          = (FAAC_ENCODER_SBR ? FAAC_LIB_SBR : 0) | (FAAC_ENCODER_PS ? FAAC_LIB_PS : 0) | (FAAC_ENCODER_DRC ? FAAC_LIB_DRC : 0) | (FAAC_ENCODER_ELD ? FAAC_LIB_ELD : 0);
 
     /* Write at most the caller's struct_size so a newer library cannot overrun
      * an older, smaller faac_library_info; report the byte count actually set. */
@@ -166,6 +167,30 @@ static faac_status validate_params(const faac_params *p, uint64_t *bit_rate_per_
         case FAAC_OBJ_HE_AAC_V2:
             if (!IsPS(p->object_type)) return FAAC_ERR_UNSUPPORTED;
             if (p->channels != 2) return FAAC_ERR_INVALID_ARGUMENT;
+            break;
+        case FAAC_OBJ_ELD:
+            if (!FAAC_ENCODER_ELD) return FAAC_ERR_UNSUPPORTED;
+            /* v1 is mono; stereo (CPE with implicit common_window + M/S) is
+             * planned once the D2 decoder-acceptance gate is confirmed. */
+            if (p->channels != 1) return FAAC_ERR_INVALID_ARGUMENT;
+            /* The ELD scalefactor/TNS tables are defined for exactly these
+             * sampling rates (samplingFrequencyIndex 3..7); the 16 kHz HomeKit
+             * mapping onto the 24 kHz tables is out of v1 scope. */
+            if (!(p->sample_rate == 48000 || p->sample_rate == 44100 ||
+                  p->sample_rate == 32000 || p->sample_rate == 24000 ||
+                  p->sample_rate == 22050))
+                return FAAC_ERR_INVALID_ARGUMENT;
+            /* ADTS cannot carry AOT 39 (its 2-bit profile field has no ELD
+             * value); RAW frames plus an out-of-band ASC only. */
+            if (p->stream_format != FAAC_STREAM_RAW) return FAAC_ERR_INVALID_ARGUMENT;
+#if FAAC_ENCODER_DRC
+            /* ELD v1 implements no DRC; reject rather than silently ignore it. */
+            if (p->drc_profile != FAAC_DRC_OFF) return FAAC_ERR_UNSUPPORTED;
+#endif
+            /* CBR holds the decoder buffer model by stuffing quiet frames up to
+             * a floor; the ELD ICS has no fill syntax, so only the ABR account
+             * can run. */
+            if (p->rate_control == FAAC_RC_CBR) return FAAC_ERR_UNSUPPORTED;
             break;
         default:
             return FAAC_ERR_INVALID_ARGUMENT;
@@ -375,6 +400,14 @@ static uint32_t faacEncoderDelay(const faacEncStruct *h)
     switch (h->config.aacObjectType) {
         case LOW:   return FRAME_LEN;
         case HE_V1: return 2 * FRAME_LEN + RESAMPLE_FILTER_LEN / 2 + 1;
+#if FAAC_ENCODER_ELD
+        /* ELD v1 starts each frame's 2048-sample analysis window 1792 samples
+         * before its 512-sample output slot; the decoder's overlap-add
+         * reconstructs 1152 samples into the window, so frame k's output lands
+         * at input[k*512-640..]: the decoded stream trails the input by 640
+         * samples of zero preroll, the gapless priming. */
+        case ELD:   return 640;
+#endif
     }
     assert(0 && "faacEncoderDelay: unhandled aacObjectType");
     return FRAME_LEN;

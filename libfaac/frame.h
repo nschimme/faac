@@ -44,6 +44,9 @@ extern "C" {
 #include "stereo.h"
 #include "drc.h"
 #include "drc_analyzer.h"
+#if FAAC_ENCODER_ELD
+#include "eld_encode.h"
+#endif
 
 typedef struct faacEncStruct {
     /* number of channels in AAC file */
@@ -120,6 +123,12 @@ typedef struct faacEncStruct {
     DRCInfo drcInfo;
 #endif
 
+#if FAAC_ENCODER_ELD
+    /* v1 mono ELD encode state: analysis delay line + quantizer, allocated at
+     * open and owned by the handle. NULL for every non-ELD profile. */
+    EldStreamState *eld;
+#endif
+
     /* Keep frame controls before the large coder state, sized at open to
        omit unused channels. */
     CoderInfo coderInfo[];
@@ -134,6 +143,10 @@ int faacEncApplyConfig(faacEncStruct* hEncoder);
  * needs two FRAME_LENs of input to emit one frame at the full rate; LC needs one. */
 static inline unsigned int faacFrameSamples(const faacEncStruct *hEncoder)
 {
+#if FAAC_ENCODER_ELD
+    if (IsELD(hEncoder->config.aacObjectType))
+        return ELD_FRAME_LEN;
+#endif
     return (IsSBR(hEncoder->config.aacObjectType)) ? 2 * FRAME_LEN : FRAME_LEN;
 }
 
