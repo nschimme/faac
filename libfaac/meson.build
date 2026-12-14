@@ -61,6 +61,13 @@ if encoder_drc
     libfaac_src += files('drc.c', 'drc_analyzer.c')
 endif
 
+if encoder_eld
+    libfaac_src += files('eld_asc.c', 'eld_asc.h', 'eld_tables.c', 'eld_tables.h',
+                         'eld_filterbank.c', 'eld_filterbank.h',
+                         'eld_frame.c', 'eld_frame.h',
+                         'eld_encode.c', 'eld_encode.h')
+endif
+
 libfaac = disabler()
 
 common_args = {

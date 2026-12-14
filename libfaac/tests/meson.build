@@ -21,6 +21,47 @@ if is_variable('libfaac_static')
             c_args: common_args['c_args'] + ['-DFAAC_STATIC'],
             link_with: libfaac_static,
             dependencies: [libm]))
+
+    if encoder_eld
+        test('test_unit_faac_eld_asc',
+            executable('test_faac_eld_asc', 'test_faac_eld_asc.c',
+                include_directories: ['..', '../..', '../../include'],
+                link_with: libfaac_static,
+                dependencies: [libm]))
+        test('test_unit_faac_eld_tables',
+            executable('test_faac_eld_tables', 'test_faac_eld_tables.c',
+                include_directories: ['..', '../..', '../../include'],
+                link_with: libfaac_static,
+                dependencies: [libm]))
+        test('test_unit_faac_eld_analysis',
+            executable('test_faac_eld_analysis', 'test_faac_eld_analysis.c',
+                include_directories: ['..', '../..', '../../include'],
+                link_with: libfaac_static,
+                dependencies: [libm]))
+        test('test_unit_faac_eld_frame',
+            executable('test_faac_eld_frame', 'test_faac_eld_frame.c',
+                include_directories: ['..', '../..', '../../include'],
+                link_with: libfaac_static,
+                dependencies: [libm]))
+        test('test_unit_faac_eld_encode',
+            executable('test_faac_eld_encode', 'test_faac_eld_encode.c',
+                include_directories: ['..', '../..', '../../include'],
+                link_with: libfaac_static,
+                dependencies: [libm]))
+        test('test_unit_faac_eld_stream',
+            executable('test_faac_eld_stream', 'test_faac_eld_stream.c',
+                include_directories: ['..', '../..', '../../include'],
+                link_with: libfaac_static,
+                dependencies: [libm]))
+        test('test_unit_faac_eld_rc',
+            executable('test_faac_eld_rc', 'test_faac_eld_rc.c',
+                include_directories: ['..', '../..', '../../include'],
+                link_with: libfaac_static,
+                dependencies: [libm]))
+        test('test_unit_faac_eld_filterbank_pr',
+            executable('test_faac_eld_filterbank_pr', 'test_faac_eld_filterbank_pr.c',
+                dependencies: [libm]))
+    endif
 endif
 
 # quantize.c is included into the test so the static kernels are reachable.
@@ -72,6 +113,12 @@ endif
 
 test('test_unit_faac_info',
     executable('test_faac_info', 'test_faac_info.c',
+        include_directories: ['..', '../..', '../../include'],
+        link_with: libfaac,
+        c_args: c_args + [(cc.get_argument_syntax() == 'msvc') ? '/UNDEBUG' : '-UNDEBUG']))
+
+test('test_unit_faac_eld_api',
+    executable('test_faac_eld_api', 'test_faac_eld_api.c',
         include_directories: ['..', '../..', '../../include'],
         link_with: libfaac,
         c_args: c_args + [(cc.get_argument_syntax() == 'msvc') ? '/UNDEBUG' : '-UNDEBUG']))

@@ -226,8 +226,8 @@ static const help_t help_advanced[] = {
     {"--mpeg-version <2|4>",
      "Force AAC MPEG version (2 or 4).",
      "Alias: --mpeg-vers."},
-    {"--profile <lc|he-v1|he-v2|auto>",
-     "Force AAC profile: lc, he-v1, he-v2, or auto (default).",
+    {"--profile <lc|he-v1|he-v2|eld|auto>",
+     "Force AAC profile: lc, he-v1, he-v2, eld, or auto (default).",
      "Alias: --object-type."},
     {"--block-type <normal|noshort|nolong>",
      "Enforce block type (0=normal (both), 1=noshort, 2=nolong).",
@@ -324,12 +324,17 @@ static void cli_session_start_callback(const encode_session_info_t *info, void *
     default: break;
     }
 
-    fprintf(stderr, "Object type: %s (MPEG-%d)%s%s%s\n",
-            (info->object_type == FAAC_OBJ_HE_AAC_V2) ? "HE-AAC v2 (Parametric Stereo)" : (info->object_type == FAAC_OBJ_HE_AAC_V1) ? "HE-AAC v1" : "Low Complexity",
-            info->mpeg_version,
-            opts->use_tns ? " + TNS" : "",
-            jm_str,
-            info->use_pns ? " + PNS" : "");
+    /* ELD v1 has no TNS, PNS or stereo coding, so the tool suffixes do not
+     * apply to it. */
+    if (info->object_type == FAAC_OBJ_ELD)
+        fprintf(stderr, "Object type: ER AAC ELD (MPEG-%d)\n", info->mpeg_version);
+    else
+        fprintf(stderr, "Object type: %s (MPEG-%d)%s%s%s\n",
+                (info->object_type == FAAC_OBJ_HE_AAC_V2) ? "HE-AAC v2 (Parametric Stereo)" : (info->object_type == FAAC_OBJ_HE_AAC_V1) ? "HE-AAC v1" : "Low Complexity",
+                info->mpeg_version,
+                opts->use_tns ? " + TNS" : "",
+                jm_str,
+                info->use_pns ? " + PNS" : "");
 
     const char *fmt_str = "Unknown";
     if (info->container_mp4)
@@ -701,10 +706,12 @@ int main(int argc, char *argv[])
                 opts.object_type = FAAC_OBJ_HE_AAC_V1;
             else if (!strcmp(optarg, "he-v2") || !strcmp(optarg, "he-aac-v2"))
                 opts.object_type = FAAC_OBJ_HE_AAC_V2;
+            else if (!strcmp(optarg, "eld") || !strcmp(optarg, "aac-eld") || !strcmp(optarg, "er-aac-eld"))
+                opts.object_type = FAAC_OBJ_ELD;
             else if (!strcmp(optarg, "auto"))
                 opts.object_type = FAAC_OBJ_AUTO;
             else
-                dieMessage = "Unrecognized profile (use lc, he-v1, he-v2, or auto)!\n";
+                dieMessage = "Unrecognized profile (use lc, he-v1, he-v2, eld, or auto)!\n";
             break;
         case SHORTCTL_FLAG:
             if (!strcmp(optarg, "normal") || !strcmp(optarg, "0"))

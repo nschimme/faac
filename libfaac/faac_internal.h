@@ -36,6 +36,9 @@
 #ifndef FAAC_ENCODER_DRC
 #define FAAC_ENCODER_DRC 1
 #endif
+#ifndef FAAC_ENCODER_ELD
+#define FAAC_ENCODER_ELD 1
+#endif
 
 #define FAAC_CFG_VERSION 106
 
@@ -45,7 +48,7 @@ enum { MPEG4 = 0, MPEG2 = 1 };
 /* AAC object types this build implements, numbered per the MPEG-4 AOT
  * registry (mirrors the public FAAC_OBJ_* enum in <faac.h>). AUTO defers the
  * choice between LOW and HE_V1 to faacEncApplyConfig. */
-enum { AUTO = 0, LOW = 2, HE_V1 = 5, HE_V2 = 29 };
+enum { AUTO = 0, LOW = 2, HE_V1 = 5, HE_V2 = 29, ELD = 39 };
 
 static inline int IsPS(unsigned int obj)
 {
@@ -57,6 +60,7 @@ static inline int IsPS(unsigned int obj)
 #endif
 }
 static inline int IsSBR(unsigned int obj) { return obj == HE_V1 || IsPS(obj); }
+static inline int IsELD(unsigned int obj) { return obj == ELD; }
 
 /* PS codes one mono core channel carrying both input channels' budget. */
 static inline unsigned int CoreChannels(unsigned int obj, unsigned int n)
