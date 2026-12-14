@@ -52,6 +52,7 @@ void init_encode_options(encode_options_t *opts)
     opts->stream_format = FAAC_STREAM_ADTS;
     opts->mpeg_version = 4;
     opts->object_type = FAAC_OBJ_AUTO;
+    opts->eld_frame_length = FAAC_ELD_FRAME_AUTO;
     opts->joint_mode = FAAC_STEREO_AUTO;
     opts->stream_format = FAAC_STREAM_ADTS;
     opts->shortctl = FAAC_SHORTCTL_NORMAL;
@@ -268,6 +269,8 @@ static const char *open_error(faac_status st, const faac_params *params)
             return "HE-AAC v2 is not in this build (needs -Dencoder-ps=true)";
         if (params->drc_profile != FAAC_DRC_OFF && !(lib.flags & FAAC_LIB_DRC))
             return "Dynamic Range Control (DRC) is not in this build (needs -Dencoder-drc=true)";
+        if (params->object_type == FAAC_OBJ_ELD && params->eld_frame_length == FAAC_ELD_FRAME_480)
+            return "The 480-sample ELD frame is not in this build (needs -Dencoder-eld-480=true)";
     }
     return faac_strerror(st);
 }
@@ -309,6 +312,8 @@ static char *format_encoding_params(const encode_options_t *opts, const faac_enc
     ADD(", %s", info->object_type == FAAC_OBJ_ELD ? "ELD" :
                  info->object_type == FAAC_OBJ_HE_AAC_V2 ? "HE v2" :
                  info->object_type == FAAC_OBJ_HE_AAC_V1 ? "HE v1" : "LC");
+    if (info->object_type == FAAC_OBJ_ELD && opts->eld_frame_length == FAAC_ELD_FRAME_480)
+        ADD(", 480-frame");
 
     /* Mono has no channel pairs, so the stereo mode would claim a tool that
        never ran. */
@@ -596,6 +601,7 @@ int run_encoding_session_ext(const encode_options_t *opts,
     params.sample_rate = sample_rate;
     params.channels = num_channels;
     params.object_type = opts->object_type;
+    params.eld_frame_length = opts->eld_frame_length;
     params.stereo_mode = opts->joint_mode;
     params.flags = (opts->use_tns ? FAAC_FLAG_TNS : 0) | (opts->use_pns ? FAAC_FLAG_PNS : 0);
     params.short_control = opts->shortctl;
@@ -641,11 +647,16 @@ int run_encoding_session_ext(const encode_options_t *opts,
 
     /* An ELD-off build compiles AOT 39 out of the library entirely, so the
      * library rejects the profile as a plain invalid argument; name the
-     * missing build flag here, before opening. */
+     * missing build flag here, before opening. The 480-sample frame is
+     * opt-in (-Dencoder-eld-480) and gets the same treatment. */
     if (params.object_type == FAAC_OBJ_ELD) {
         faac_library_info lib = { .struct_size = sizeof(lib) };
         if (faac_get_library_info(&lib) != FAAC_OK || !(lib.flags & FAAC_LIB_ELD))
             FAIL("ER AAC ELD is not in this build (needs -Dencoder-eld=true)\n");
+        if (params.eld_frame_length == FAAC_ELD_FRAME_480 && !(lib.flags & FAAC_LIB_ELD_480))
+            FAIL("The 480-sample ELD frame is not in this build (needs -Dencoder-eld-480=true)\n");
+    } else if (params.eld_frame_length != FAAC_ELD_FRAME_AUTO) {
+        FAIL("--eld-frame-length only applies to ER AAC ELD; use --profile eld\n");
     }
 
     /* ADTS has no profile value for AOT 39 (ER AAC ELD); the library rejects it
