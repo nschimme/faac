@@ -366,20 +366,27 @@ void EldFilterBankTablesInit(void)
 
 void EldAnalysisFrame(const float *restrict in, float *restrict coef)
 {
-    float z[ELD_WINDOW_LEN];
     float d[ELD_ANALYSIS_LEN];
     double c[ELD_FRAME_LEN];
     int i, j;
 
-    for (i = 0; i < ELD_WINDOW_ACTIVE; i++)
-        z[i] = in[i] * eld_analysis_window_512[i];
-    for (; i < ELD_WINDOW_LEN; i++)
-        z[i] = 0.0f;
-
-    /* Pre-emphasis difference over the paper's N (= ELD_ANALYSIS_LEN), then
-     * negate even indices (NA/4 is even, so the parity is fixed). */
-    for (i = 0; i < ELD_ANALYSIS_LEN; i++) {
-        float v = z[i + ELD_ANALYSIS_LEN] - z[i];
+    /* Pre-emphasis difference over the paper's N (= ELD_ANALYSIS_LEN) with the
+     * window multiply folded in, so the 8 KB window buffer stays off the stack.
+     * Past ELD_WINDOW_ACTIVE the window is zero, so the difference reduces to
+     * -(in[i] * w[i]); 0 - x is exactly -x and the signed zero cancels in the
+     * accumulation, matching the explicit-window form bit for bit. The products
+     * go through explicit float temporaries because an FMA-contracted hi - lo
+     * rounds differently than the two rounded products; the temporaries keep
+     * the result bit-identical on toolchains with and without FMA. Negate even
+     * indices (NA/4 is even, so the parity is fixed). */
+    for (i = 0; i < ELD_WINDOW_ACTIVE - ELD_ANALYSIS_LEN; i++) {
+        float hi = in[i + ELD_ANALYSIS_LEN] * eld_analysis_window_512[i + ELD_ANALYSIS_LEN];
+        float lo = in[i] * eld_analysis_window_512[i];
+        float v = hi - lo;
+        d[i] = (i & 1) ? v : -v;
+    }
+    for (; i < ELD_ANALYSIS_LEN; i++) {
+        float v = -(in[i] * eld_analysis_window_512[i]);
         d[i] = (i & 1) ? v : -v;
     }
 
