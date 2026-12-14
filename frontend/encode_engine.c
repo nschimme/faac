@@ -266,6 +266,8 @@ static const char *open_error(faac_status st, const faac_params *params)
             return "HE-AAC v1 is not in this build (needs -Dencoder-sbr=true)";
         if (params->object_type == FAAC_OBJ_HE_AAC_V2 && !(lib.flags & FAAC_LIB_PS))
             return "HE-AAC v2 is not in this build (needs -Dencoder-ps=true)";
+        if (params->object_type == FAAC_OBJ_ELD && !(lib.flags & FAAC_LIB_ELD))
+            return "ER AAC ELD is not in this build (needs -Dencoder-eld=true)";
         if (params->drc_profile != FAAC_DRC_OFF && !(lib.flags & FAAC_LIB_DRC))
             return "Dynamic Range Control (DRC) is not in this build (needs -Dencoder-drc=true)";
     }
@@ -306,7 +308,8 @@ static char *format_encoding_params(const encode_options_t *opts, const faac_enc
     else
         ADD(", %uHz", sample_rate);
     ADD(", cutoff %uHz", info->bandwidth);
-    ADD(", %s", info->object_type == FAAC_OBJ_HE_AAC_V2 ? "HE v2" :
+    ADD(", %s", info->object_type == FAAC_OBJ_ELD ? "ELD" :
+                 info->object_type == FAAC_OBJ_HE_AAC_V2 ? "HE v2" :
                  info->object_type == FAAC_OBJ_HE_AAC_V1 ? "HE v1" : "LC");
 
     /* Mono has no channel pairs, so the stereo mode would claim a tool that
@@ -637,6 +640,11 @@ int run_encoding_session_ext(const encode_options_t *opts,
                 params.flags &= ~FAAC_FLAG_PNS;
         }
     }
+
+    /* ADTS has no profile value for AOT 39 (ER AAC ELD); the library rejects it
+     * as well, but fail here with the reason rather than a bare status. */
+    if (params.object_type == FAAC_OBJ_ELD && params.stream_format != FAAC_STREAM_RAW)
+        FAIL("ER AAC ELD cannot be carried in ADTS; use an MP4 container or raw output\n");
 
     /* The resampling thresholds below are per channel. */
     const uint32_t rate_per_channel = params.bit_rate / (num_channels ? num_channels : 1);
