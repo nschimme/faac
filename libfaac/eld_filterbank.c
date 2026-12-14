@@ -19,12 +19,14 @@
 #include "util.h"
 
 /* Analysis window: the time-reverse of the AAC-ELD synthesis window (1920
- * samples for a 512-sample frame) seated in a 2048-sample container whose
- * trailing 128 samples are the future-access zeros. The reversed synthesis
- * window is the analysis window that makes the paper's Section 3 filterbank
- * pair perfectly with the reference synthesis; window values are extracted
- * facts (cf. Chivukula/Reznik/Devarajan, ICALIP 2008). */
-static const float eld_analysis_window_512[2048] =
+ * samples for a 512-sample frame). The reversed synthesis window is the
+ * analysis window that makes the paper's Section 3 filterbank pair perfectly
+ * with the reference synthesis; window values are extracted facts (cf.
+ * Chivukula/Reznik/Devarajan, ICALIP 2008). The window samples from
+ * ELD_WINDOW_ACTIVE up to ELD_WINDOW_LEN are the future-access region and
+ * are zero, so the table stores only the non-zero head. */
+#define ELD_WINDOW_ACTIVE 1920
+static const float eld_analysis_window_512[ELD_WINDOW_ACTIVE] =
 {
     -0.001069890f, -0.001083770f, -0.001097640f, -0.001111440f, -0.001125170f, -0.001138770f,
     -0.001152230f, -0.001165520f, -0.001178590f, -0.001191410f, -0.001203970f, -0.001216220f,
@@ -346,28 +348,6 @@ static const float eld_analysis_window_512[2048] =
     0.067683640f, 0.063731730f, 0.059777230f, 0.055813420f, 0.051833570f, 0.047830940f,
     0.043797830f, 0.039724990f, 0.035602610f, 0.031445030f, 0.027292590f, 0.023188090f,
     0.019176640f, 0.015325550f, 0.011726410f, 0.008476770f, 0.005677450f, 0.003388340f,
-    0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f,
-    0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f,
-    0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f,
-    0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f,
-    0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f,
-    0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f,
-    0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f,
-    0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f,
-    0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f,
-    0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f,
-    0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f,
-    0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f,
-    0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f,
-    0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f,
-    0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f,
-    0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f,
-    0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f,
-    0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f,
-    0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f,
-    0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f,
-    0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f, 0.000000000f,
-    0.000000000f, 0.000000000f,
 };
 
 /* ELD MDCT cosine table cos(k*pi / (2*ELD_ANALYSIS_LEN)), k = 0..4*NA-1. The
@@ -391,8 +371,10 @@ void EldAnalysisFrame(const float *restrict in, float *restrict coef)
     double c[ELD_FRAME_LEN];
     int i, j;
 
-    for (i = 0; i < ELD_WINDOW_LEN; i++)
+    for (i = 0; i < ELD_WINDOW_ACTIVE; i++)
         z[i] = in[i] * eld_analysis_window_512[i];
+    for (; i < ELD_WINDOW_LEN; i++)
+        z[i] = 0.0f;
 
     /* Pre-emphasis difference over the paper's N (= ELD_ANALYSIS_LEN), then
      * negate even indices (NA/4 is even, so the parity is fixed). */
