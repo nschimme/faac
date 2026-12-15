@@ -138,6 +138,7 @@ typedef struct
     unsigned tune_min_rate; /* bits/s per channel */
     unsigned nudge_min_rate;
     unsigned rich_min_rate;
+    unsigned vbr_tune_min_quantqual;
     unsigned slope_rate_threshold;
     float slope_reference_rate;
     MaskingProfile profiles[2];
@@ -168,6 +169,12 @@ static const MaskingModel masking_model = {
     .rich_slope = 3.0f,
     .tune_min_rate = 32000, /* fitted profile's lower bound, bits/s per channel */
     .rich_min_rate = 56000, /* steep-slope threshold, bits/s per channel */
+    /* VBR has no rate to gate the profile on, so gate on quality. Measured on
+     * LC stereo at -q 76 to 1323: at or above 158 no clip drops more than 0.03
+     * MOS; at 76-120 the lowest rungs lose up to 0.19. The profile itself is
+     * fit at 32 kbps per channel and up, which these quality settings exceed.
+     * Surround elements are the same pairs and singles as the fit. */
+    .vbr_tune_min_quantqual = 128,
     /* Scalefactor nudge, for any channel count at a set rate. Measured on
      * stereo and mono, LC and HE-AAC, and 5.1. At 24 kbps per channel, 16 kHz
      * mono speech loses up to 0.18 MOS on a few clips; from 28 kbps no clip is
@@ -309,7 +316,8 @@ static float tilt_gain(float khz)
 }
 
 void QuantizeConfigureMask(AACQuantCfg *cfg, unsigned sample_rate,
-                           unsigned long bitrate_per_ch, unsigned channels, int is_he)
+                           unsigned long bitrate_per_ch, unsigned quantqual,
+                           unsigned channels, int is_he)
 {
     /* The profile, nudge and rate floors below were fit on LC. The HE core
      * runs at half the sampling rate and SBR takes a small share of the
@@ -318,8 +326,10 @@ void QuantizeConfigureMask(AACQuantCfg *cfg, unsigned sample_rate,
     const unsigned long fit_rate = is_he ? 2 * bitrate_per_ch : bitrate_per_ch;
     /* Surround elements are the same pairs and single channels as the fit,
      * so only mono LC stays on the default balance. */
-    const int tuned = fit_rate >= masking_model.tune_min_rate
-                   && (channels >= 2 || is_he);
+    const int tuned = (fit_rate >= masking_model.tune_min_rate
+                   && (channels >= 2 || is_he))
+                   || (!bitrate_per_ch && !is_he && channels >= 2
+                       && quantqual >= masking_model.vbr_tune_min_quantqual);
     const unsigned profile = tuned ? MASKING_PROFILE_TUNED : MASKING_PROFILE_DEFAULT;
     /* The tilt knots are positioned for full-band LC frames. */
     cfg->mask_tuned = tuned && !is_he;
