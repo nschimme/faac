@@ -28,6 +28,7 @@ typedef struct
     float treble_slope;
     float tilt_nyquist_khz; /* Nyquist in kHz; the tilt knots are physical kHz */
     int mask_tuned;
+    int mask_rich;
     int sf_nudge;
     /* One short-window group for the frame: the frame after a size cut was
      * needed is likely to need one too, and fewer groups mean fewer
