@@ -87,7 +87,8 @@ enum flags
     RATE_FLAG,
     STREAM_FORMAT_FLAG,
     OPT_DRC,
-    OPT_DRC_REF_LEVEL
+    OPT_DRC_REF_LEVEL,
+    ELD_FRAME_FLAG
 };
 
 static const help_t help_qual[] = {
@@ -232,6 +233,9 @@ static const help_t help_advanced[] = {
     {"--block-type <normal|noshort|nolong>",
      "Enforce block type (0=normal (both), 1=noshort, 2=nolong).",
      "Alias: --shortctl."},
+    {"--eld-frame-length <auto|512|480>",
+     "ELD analysis frame length in samples (default: auto = 512).",
+     "Only meaningful with --profile eld. The 480-sample frame needs a library built with -Dencoder-eld-480."},
     {NULL, NULL, NULL}
 };
 
@@ -536,6 +540,7 @@ int main(int argc, char *argv[])
             {"rate", 1, 0, RATE_FLAG},
             {"drc", required_argument, 0, OPT_DRC},
             {"drc-ref-level", required_argument, 0, OPT_DRC_REF_LEVEL},
+            {"eld-frame-length", required_argument, 0, ELD_FRAME_FLAG},
             {0, 0, 0, 0}
         };
 
@@ -842,6 +847,18 @@ int main(int argc, char *argv[])
                     return 1;
                 }
                 opts.drc_ref_level = val;
+            }
+            break;
+        case ELD_FRAME_FLAG:
+            if (!strcmp(optarg, "auto")) {
+                opts.eld_frame_length = FAAC_ELD_FRAME_AUTO;
+            } else if (!strcmp(optarg, "512")) {
+                opts.eld_frame_length = FAAC_ELD_FRAME_512;
+            } else if (!strcmp(optarg, "480")) {
+                opts.eld_frame_length = FAAC_ELD_FRAME_480;
+            } else {
+                fprintf(stderr, "Invalid --eld-frame-length '%s' (choose auto, 512 or 480)\n", optarg);
+                return 1;
             }
             break;
         case HELP_QUAL:

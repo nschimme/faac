@@ -72,7 +72,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     lib.struct_size = sizeof(lib);
     if (faac_get_library_info(&lib) != FAAC_OK || lib.struct_size < sizeof(lib))
         abort();
-    if (lib.flags & ~(FAAC_LIB_SBR | FAAC_LIB_PS | FAAC_LIB_DRC | FAAC_LIB_ELD))
+    if (lib.flags & ~(FAAC_LIB_SBR | FAAC_LIB_PS | FAAC_LIB_DRC | FAAC_LIB_ELD | FAAC_LIB_ELD_480))
         abort();
 
     /* A truncated struct cannot describe the baseline layout and must be rejected. */

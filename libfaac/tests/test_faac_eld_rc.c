@@ -57,7 +57,7 @@ static void fill_content(void)
 /* Encode the whole content at one target and return the total bytes written. */
 static long encode_at(unsigned long bitratePerCh)
 {
-    FT_REQUIRE(EldStreamInit(&g_st, RATE, bitratePerCh) == 1);
+    FT_REQUIRE(EldStreamInit(&g_st, RATE, bitratePerCh, ELD_FRAME_LEN) == 1);
     long bytes = 0;
     for (int hop = 0; hop < HOPS; hop++) {
         int n = EldStreamFeed(&g_st, g_content + hop * ELD_FRAME_LEN, ELD_FRAME_LEN,

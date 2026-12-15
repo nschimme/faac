@@ -106,7 +106,7 @@ FAACAPI faac_status faac_get_library_info(faac_library_info *out_info)
     info.copyright      = vcopy;
     info.max_channels   = (uint32_t)MAX_CHANNELS;
     info.sbr_decimation = (uint32_t)FAAC_SBR_DECIMATION;
-    info.flags          = (FAAC_ENCODER_SBR ? FAAC_LIB_SBR : 0) | (FAAC_ENCODER_PS ? FAAC_LIB_PS : 0) | (FAAC_ENCODER_DRC ? FAAC_LIB_DRC : 0) | (FAAC_ENCODER_ELD ? FAAC_LIB_ELD : 0);
+    info.flags          = (FAAC_ENCODER_SBR ? FAAC_LIB_SBR : 0) | (FAAC_ENCODER_PS ? FAAC_LIB_PS : 0) | (FAAC_ENCODER_DRC ? FAAC_LIB_DRC : 0) | (FAAC_ENCODER_ELD ? FAAC_LIB_ELD : 0) | (FAAC_ENCODER_ELD_480 ? FAAC_LIB_ELD_480 : 0);
 
     /* Write at most the caller's struct_size so a newer library cannot overrun
      * an older, smaller faac_library_info; report the byte count actually set. */
@@ -168,8 +168,8 @@ static faac_status validate_params(const faac_params *p, uint64_t *bit_rate_per_
             if (!IsPS(p->object_type)) return FAAC_ERR_UNSUPPORTED;
             if (p->channels != 2) return FAAC_ERR_INVALID_ARGUMENT;
             break;
+#if FAAC_ENCODER_ELD
         case FAAC_OBJ_ELD:
-            if (!FAAC_ENCODER_ELD) return FAAC_ERR_UNSUPPORTED;
             /* v1 is mono; stereo (CPE with implicit common_window + M/S) is
              * planned once the D2 decoder-acceptance gate is confirmed. */
             if (p->channels != 1) return FAAC_ERR_INVALID_ARGUMENT;
@@ -191,10 +191,29 @@ static faac_status validate_params(const faac_params *p, uint64_t *bit_rate_per_
              * a floor; the ELD ICS has no fill syntax, so only the ABR account
              * can run. */
             if (p->rate_control == FAAC_RC_CBR) return FAAC_ERR_UNSUPPORTED;
+            /* 480 needs the 960 = 15x2^6 analysis transform, which is built
+             * only with -Dencoder-eld-480; gate it rather than emit a
+             * wrong-length frame. */
+            switch (p->eld_frame_length) {
+                case FAAC_ELD_FRAME_AUTO: case FAAC_ELD_FRAME_512: break;
+#if FAAC_ENCODER_ELD_480
+                case FAAC_ELD_FRAME_480: break;
+#else
+                case FAAC_ELD_FRAME_480: return FAAC_ERR_UNSUPPORTED;
+#endif
+                default: return FAAC_ERR_INVALID_ARGUMENT;
+            }
             break;
+#endif
+        /* With encoder-eld off, AOT 39 falls through to default: keeping the
+         * case out of the switch leaves libfaac footprint-identical to a build
+         * that never had ELD. The frontend checks FAAC_LIB_ELD and names the
+         * missing build flag before opening. */
         default:
             return FAAC_ERR_INVALID_ARGUMENT;
     }
+    if (p->object_type != FAAC_OBJ_ELD && p->eld_frame_length != FAAC_ELD_FRAME_AUTO)
+        return FAAC_ERR_INVALID_ARGUMENT;
     switch (p->stereo_mode) {
         case FAAC_STEREO_LR: case FAAC_STEREO_MS:
         case FAAC_STEREO_IS: case FAAC_STEREO_AUTO: break;
@@ -363,6 +382,12 @@ FAACAPI faac_status faac_encoder_open(const faac_params *caller, faac_encoder **
     }
 #endif
 
+#if FAAC_ENCODER_ELD
+    h->eldFrameLen = (config->object_type == FAAC_OBJ_ELD)
+        ? ((config->eld_frame_length == FAAC_ELD_FRAME_AUTO) ? 512u : config->eld_frame_length)
+        : 0u;
+#endif
+
     applied = faacEncApplyConfig(h);
     if (applied != 1) {
         faacEncClose((faacEncHandle)h);
@@ -401,12 +426,13 @@ static uint32_t faacEncoderDelay(const faacEncStruct *h)
         case LOW:   return FRAME_LEN;
         case HE_V1: return 2 * FRAME_LEN + RESAMPLE_FILTER_LEN / 2 + 1;
 #if FAAC_ENCODER_ELD
-        /* ELD v1 starts each frame's 2048-sample analysis window 1792 samples
-         * before its 512-sample output slot; the decoder's overlap-add
-         * reconstructs 1152 samples into the window, so frame k's output lands
-         * at input[k*512-640..]: the decoded stream trails the input by 640
-         * samples of zero preroll, the gapless priming. */
-        case ELD:   return 640;
+        /* ELD v1 starts each frame's analysis window 3.5 frame lengths before
+         * its output slot (2048 samples for the 512-frame, 1920 for the
+         * 480-frame); the decoder's overlap-add reconstructs 2.25 frame
+         * lengths into the window, so frame k's output lands at
+         * input[k*F-1.25F..]: the decoded stream trails the input by 1.25
+         * frame lengths of zero preroll, the gapless priming. */
+        case ELD:   return (h->eldFrameLen == FAAC_ELD_FRAME_480) ? 600 : 640;
 #endif
     }
     assert(0 && "faacEncoderDelay: unhandled aacObjectType");

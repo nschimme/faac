@@ -74,6 +74,7 @@ typedef struct {
 
     unsigned int mpeg_version; /* 2 or 4 */
     enum faac_object_type object_type;
+    enum faac_eld_frame_length eld_frame_length;
     enum faac_stereo_mode joint_mode;
     enum faac_stream_format stream_format;
     enum faac_shortctl_mode shortctl;

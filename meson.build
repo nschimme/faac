@@ -71,6 +71,12 @@ encoder_drc = get_option('encoder-drc')
 config_h.set10('FAAC_ENCODER_DRC', encoder_drc)
 encoder_eld = get_option('encoder-eld')
 config_h.set10('FAAC_ENCODER_ELD', encoder_eld)
+encoder_eld_480 = get_option('encoder-eld-480')
+if encoder_eld_480 and not encoder_eld
+    warning('encoder-eld-480 requires encoder-eld; disabling encoder-eld-480')
+    encoder_eld_480 = false
+endif
+config_h.set10('FAAC_ENCODER_ELD_480', encoder_eld_480)
 
 config_h.set('FAAC_SBR_DECIMATION', get_option('sbr-decimation'))
 
