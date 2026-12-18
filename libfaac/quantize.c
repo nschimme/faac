@@ -323,6 +323,7 @@ void QuantizeConfigureMask(AACQuantCfg *cfg, unsigned sample_rate,
     const unsigned profile = tuned ? MASKING_PROFILE_TUNED : MASKING_PROFILE_DEFAULT;
     /* The tilt knots are positioned for full-band LC frames. */
     cfg->mask_tuned = tuned && !is_he;
+    cfg->pre_echo = is_he;
     cfg->treble_slope = (bitrate_per_ch >= masking_model.rich_min_rate)
         ? masking_model.rich_slope : 1.0f;
     if (sample_rate > masking_model.slope_rate_threshold)
@@ -351,7 +352,7 @@ static float treble_rolloff(int lo, int hi, float slope_per_line)
 
 static void derive_masking_targets(CoderInfo * __restrict ci, int gnum, int group_start, float quality,
                                     const AACQuantCfg * __restrict cfg, const BandEnergy * __restrict be, float group_total,
-                                    float * __restrict target_out)
+                                    const BandEnergy * __restrict prev, float * __restrict target_out)
 {
     const float treble_slope = cfg->treble_slope;
     const float avg_weight = cfg->avg_weight;
@@ -420,6 +421,18 @@ static void derive_masking_targets(CoderInfo * __restrict ci, int gnum, int grou
          * loudness exponent. */
         if (be[sfb].sum < ref * masking_model.quiet_band)
             target *= sqrtf(loudness(be[sfb].sum / (ref * masking_model.quiet_band), loud_exp));
+
+        /* Pre-echo control: a band rising more than 8x over the preceding
+         * short group gets up to 1.5x the target, so that less of its noise
+         * spreads ahead of the attack. */
+        if (prev)
+        {
+            float before = prev[sfb].sum / (float)ci->groups.len[gnum - 1];
+            float rise = be[sfb].sum / (float)gsize
+                       / (8.0f * fmaxf(before, silence_energy(ci) * (float)(hi - lo)));
+            if (rise > 1.0f)
+                target *= fminf(sqrtf(rise), 1.5f);
+        }
 
         target_out[sfb] = target * quality;
     }
@@ -748,7 +761,8 @@ int BlocQuant(CoderInfo * __restrict coder, float * __restrict xr, AACQuantCfg *
 {
     /* These arrays hold one group; MAX_SCFAC_BANDS spans all short groups. */
     float target[NSFB_LONG];
-    BandEnergy be[NSFB_LONG];
+    /* This group's energies and the preceding one's, taken in turn. */
+    BandEnergy energies[2][NSFB_LONG];
     int qs[FRAME_LEN];
     int i, lastsf = SF_CHAIN_UNSET, qlen = 0;
     float *gxr = xr;
@@ -761,11 +775,15 @@ int BlocQuant(CoderInfo * __restrict coder, float * __restrict xr, AACQuantCfg *
     coder->bandcnt = coder->datacnt = 0;
     for (i = 0; i < coder->groups.n; i++)
     {
+        BandEnergy *be = energies[i & 1];
         float group_total = measure_band_energy(coder, gxr, i, cutoff, be);
         if (coder->useRef)
             group_total = coder->refTotal[i];
 
-        derive_masking_targets(coder, i, group_start, (float)aacquantCfg->quality / DEFQUAL, aacquantCfg, be, group_total, target);
+        derive_masking_targets(coder, i, group_start, (float)aacquantCfg->quality / DEFQUAL,
+                               aacquantCfg, be, group_total,
+                               i && aacquantCfg->pre_echo ? energies[(i - 1) & 1] : NULL,
+                               target);
         assign_band_codebooks(coder, gxr, target, be, i, aacquantCfg->pnslevel, &lastsf, qs, &qlen, aacquantCfg->sf_nudge);
         gxr += coder->groups.len[i] * BLOCK_LEN_SHORT;
         group_start += coder->groups.len[i];
