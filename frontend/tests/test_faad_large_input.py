@@ -104,11 +104,16 @@ with tempfile.TemporaryDirectory(prefix='faad-large-input-') as d:
     mp4_ref = run([faad, '-q', '-w', '-f', 'raw', m4a])
     assert run([faad, '-q', '-w', '-f', 'raw', '-'], input=open(m4a, 'rb').read()) == mp4_ref
     # Streaming output must never truncate its own input, including hardlinks.
+    # Filesystems without hardlinks (exFAT, some FUSE mounts) skip the check.
     alias = os.path.join(d, 'alias.m4a')
-    os.link(m4a, alias)
-    for option in ('-o', '-a'):
-        p = subprocess.run([faad, '--overwrite', option, alias, m4a], capture_output=True)
-        assert p.returncode != 0 and b'different files' in p.stderr
+    try:
+        os.link(m4a, alias)
+    except (OSError, NotImplementedError) as e:
+        print(f'skipped hardlink self-write check: {e}')
+    else:
+        for option in ('-o', '-a'):
+            p = subprocess.run([faad, '--overwrite', option, alias, m4a], capture_output=True)
+            assert p.returncode != 0 and b'different files' in p.stderr
     if os.name != 'nt' and sparse_supported(d):
         big = (1 << 32) + 8191
         sparse = os.path.join(d, 'large.aac')

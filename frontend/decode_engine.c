@@ -720,6 +720,78 @@ static void print_strict_error(const char *filename, uint64_t offset, uint64_t f
             filename ? filename : "input", (unsigned long long)offset, frame_idx, st, faad_strerror(st));
 }
 
+/* Shared state and per-frame accounting for both input framings (MP4 sample
+ * table and ADTS stream), so a decoded frame is always timed, written and
+ * reported the same way. */
+typedef struct {
+    faad_decoder *dec;
+    PCMWriter *writer;
+    MP4Track *track;
+    faad_stream_info sinfo;
+    uint32_t sample_rate;
+    uint32_t num_channels;
+    enum faad_object_type obj_type;
+    uint32_t bytes_per_sample;
+    bool info_only;
+    bool quiet;
+    double jump_seconds;
+    double start_time;
+    uint64_t total_track_samples;
+    uint32_t total_track_frames;
+    uint64_t frames_decoded;
+    uint64_t decoded_samples;
+    double duration_sec;
+    uint32_t max_frame_bytes;
+    progress_callback_t progress_cb;
+    decode_session_start_callback_t session_start_cb;
+    decode_session_info_t *sess_info;
+    bool *session_emitted;
+    uint16_t out_channels;
+    decode_log_message_callback_t log_cb;
+    void *user_data;
+} frame_run_t;
+
+/* One decoded frame with output: refresh the stream state, emit the session
+ * start once the real format is known, write the frame past the jump point,
+ * and account duration, bytes and progress. Returns 0 on success, 1 on a
+ * writer failure, 2 on progress cancellation. */
+static int run_decoded_frame(frame_run_t *r, uint32_t flags, uint8_t *outbuf,
+                             uint32_t bytes_written, uint32_t input_bytes)
+{
+    update_stream_info(r->dec, &r->sinfo, flags, &r->sample_rate, &r->num_channels, &r->obj_type);
+    if (r->session_start_cb && !*r->session_emitted) {
+        r->sess_info->sample_rate = r->sample_rate;
+        r->sess_info->num_channels = r->out_channels;
+        r->sess_info->object_type = r->obj_type;
+        r->sess_info->profile_name = object_type_name(r->obj_type);
+        r->session_start_cb(r->sess_info, r->user_data);
+        *r->session_emitted = true;
+    }
+    if (input_bytes > r->max_frame_bytes) r->max_frame_bytes = input_bytes;
+    uint32_t frame_samples = bytes_written / (r->bytes_per_sample * r->num_channels);
+    double frame_duration = (double)frame_samples / r->sample_rate;
+    if (!r->info_only && r->duration_sec + frame_duration > r->jump_seconds) {
+        if (!pcm_writer_write_frame(r->writer, r->dec, &r->sinfo, r->track, flags, outbuf, bytes_written,
+                                    &r->sample_rate, &r->num_channels, &r->obj_type)) {
+            log_msgf(r->log_cb, r->user_data, 0, "Error processing frame or allocating memory\n");
+            return 1;
+        }
+    }
+    r->duration_sec += frame_duration;
+    r->decoded_samples += frame_samples;
+    r->frames_decoded++;
+    if (r->progress_cb && !r->quiet && !r->info_only) {
+        double time_used = get_wall_time_sec() - r->start_time;
+        progress_info_t prog = build_progress_info(r->decoded_samples, r->total_track_samples,
+                                                   r->sample_rate, r->num_channels, (uint32_t)r->frames_decoded,
+                                                   r->total_track_frames, r->writer->total_pcm_bytes, time_used,
+                                                   false);
+        if (!r->progress_cb(&prog, r->user_data))
+            return 2;
+    }
+    return 0;
+}
+
 int run_decoding_session(const decode_options_t *opts,
                           progress_callback_t progress_cb,
                           void *user_data)
@@ -999,24 +1071,7 @@ int run_decoding_session_ext(const decode_options_t *opts,
     uint32_t sample_rate = 44100;
     uint32_t num_channels = 2;
     enum faad_object_type obj_type = FAAD_OBJ_LC;
-    uint64_t frames_decoded = 0;
-    double duration_sec = 0.0;
     faad_stream_info sinfo = { .struct_size = sizeof(sinfo) };
-
-    uint32_t start_frame = 0;
-    if (is_mp4 && jump_seconds > 0.0) {
-        faad_stream_info sinfo_jump = { .struct_size = sizeof(faad_stream_info) };
-        uint32_t sr = 44100;
-        uint32_t fl = 1024;
-        if (faad_decoder_get_info(dec, &sinfo_jump) == FAAD_OK) {
-            if (sinfo_jump.sample_rate > 0) sr = sinfo_jump.sample_rate;
-            if (sinfo_jump.frame_samples > 0) fl = sinfo_jump.frame_samples;
-        }
-        start_frame = (uint32_t)((jump_seconds * (double)sr) / (double)fl);
-    }
-
-    uint64_t total_track_samples = is_mp4 ? track.num_samples * 1024 : 0;
-    uint32_t total_track_frames = is_mp4 ? track.num_samples : 0;
 
     faad_stream_info init_sinfo = { .struct_size = sizeof(init_sinfo) };
     if (faad_decoder_get_info(dec, &init_sinfo) == FAAD_OK) {
@@ -1024,6 +1079,11 @@ int run_decoding_session_ext(const decode_options_t *opts,
         if (init_sinfo.channels > 0) num_channels = init_sinfo.channels;
         obj_type = init_sinfo.object_type;
     }
+    /* SBR doubles both the output rate and the samples per frame; the track
+     * counts frames, so the sample total must use the decoder's frame size. */
+    uint32_t out_frame_samples = init_sinfo.frame_samples > 0 ? init_sinfo.frame_samples : 1024;
+    uint64_t total_track_samples = is_mp4 ? (uint64_t)track.num_samples * out_frame_samples : 0;
+    uint32_t total_track_frames = is_mp4 ? track.num_samples : 0;
 
     /* Without the layer the decoder plays the core alone, at the wrong rate or channel count. */
     faad_library_info dec_lib = { .struct_size = sizeof(dec_lib) };
@@ -1071,9 +1131,17 @@ int run_decoding_session_ext(const decode_options_t *opts,
         session_emitted = true;
     }
 
-    double start_time = get_wall_time_sec();
-    uint64_t current_decoded_samples = 0;
-    uint32_t max_frame_bytes = 0;
+    frame_run_t run = {
+        .dec = dec, .writer = &writer, .track = &track, .sinfo = sinfo,
+        .sample_rate = sample_rate, .num_channels = num_channels, .obj_type = obj_type,
+        .bytes_per_sample = is_float ? 4 : bit_depth / 8,
+        .info_only = info_only, .quiet = quiet, .jump_seconds = jump_seconds,
+        .start_time = get_wall_time_sec(),
+        .total_track_samples = total_track_samples, .total_track_frames = total_track_frames,
+        .progress_cb = progress_cb, .session_start_cb = session_start_cb,
+        .sess_info = &sess_info, .session_emitted = &session_emitted,
+        .out_channels = out_channels, .log_cb = log_cb, .user_data = user_data
+    };
 
     if (is_mp4) {
         uint64_t cache_offset = UINT64_MAX;
@@ -1117,37 +1185,9 @@ int run_decoding_session_ext(const decode_options_t *opts,
                     goto cleanup;
                 }
             } else if (bytes_written > 0) {
-                if (s < start_frame) {
-                    update_stream_info(dec, &sinfo, flags, &sample_rate, &num_channels, &obj_type);
-                    continue;
-                }
-                if (info_only) {
-                    update_stream_info(dec, &sinfo, flags, &sample_rate, &num_channels, &obj_type);
-                } else {
-                    if (!pcm_writer_write_frame(&writer, dec, &sinfo, &track, flags, outbuf, bytes_written,
-                                                &sample_rate, &num_channels, &obj_type)) {
-                        log_msgf(log_cb, user_data, 0, "Error processing frame or allocating memory\n");
-                        ret_status = DECODE_ERROR;
-                        goto cleanup;
-                    }
-                }
-                if (size > max_frame_bytes) max_frame_bytes = size;
-                uint32_t frame_samples = bytes_written / ((is_float ? 4 : bit_depth / 8) * num_channels);
-                duration_sec += (double)frame_samples / sample_rate;
-                current_decoded_samples += frame_samples;
-                frames_decoded++;
-
-                if (progress_cb && !quiet && !info_only) {
-                    double time_used = get_wall_time_sec() - start_time;
-                    progress_info_t prog = build_progress_info(current_decoded_samples, total_track_samples,
-                                                                 sample_rate, num_channels, (uint32_t)frames_decoded,
-                                                                 total_track_frames, writer.total_pcm_bytes, time_used,
-                                                                 false);
-                    if (!progress_cb(&prog, user_data)) {
-                        ret_status = DECODE_CANCELLED;
-                        goto cleanup;
-                    }
-                }
+                int rc = run_decoded_frame(&run, flags, outbuf, bytes_written, size);
+                if (rc == 2) { ret_status = DECODE_CANCELLED; goto cleanup; }
+                if (rc == 1) { ret_status = DECODE_ERROR; goto cleanup; }
             }
         }
     } else {
@@ -1189,7 +1229,7 @@ int run_decoding_session_ext(const decode_options_t *opts,
                 st = FAAD_ERR_DECODE_FAILED;
             if (st != FAAD_OK) {
                 if (strict_mode) {
-                    print_strict_error(infile, offset, frames_decoded, st);
+                    print_strict_error(infile, offset, run.frames_decoded, st);
                     ret_status = DECODE_ERROR;
                     goto cleanup;
                 }
@@ -1206,66 +1246,34 @@ int run_decoding_session_ext(const decode_options_t *opts,
                 offset += bytes_consumed;
                 continue;
             }
-            update_stream_info(dec, &sinfo, flags, &sample_rate, &num_channels, &obj_type);
-            if (session_start_cb && !session_emitted) {
-                sess_info.sample_rate = sample_rate;
-                sess_info.num_channels = out_channels;
-                sess_info.object_type = obj_type;
-                sess_info.profile_name = object_type_name(obj_type);
-                session_start_cb(&sess_info, user_data);
-                session_emitted = true;
-            }
-            if (bytes_consumed > max_frame_bytes) max_frame_bytes = bytes_consumed;
-            uint32_t frame_samples = bytes_written / ((is_float ? 4 : bit_depth / 8) * num_channels);
-            double frame_duration = (double)frame_samples / sample_rate;
-            if (!info_only && duration_sec + frame_duration > jump_seconds) {
-                if (!pcm_writer_write_frame(&writer, dec, &sinfo, &track, flags, outbuf, bytes_written,
-                                            &sample_rate, &num_channels, &obj_type)) {
-                    log_msgf(log_cb, user_data, 0, "Error processing frame or allocating memory\n");
-                    ret_status = DECODE_ERROR;
-                    goto cleanup;
-                }
-            }
-            duration_sec += frame_duration;
-            current_decoded_samples += frame_samples;
-            frames_decoded++;
+            int rc = run_decoded_frame(&run, flags, outbuf, bytes_written, bytes_consumed);
+            if (rc == 2) { ret_status = DECODE_CANCELLED; goto cleanup; }
+            if (rc == 1) { ret_status = DECODE_ERROR; goto cleanup; }
             input_pos += bytes_consumed;
             offset += bytes_consumed;
-
-            if (progress_cb && !quiet && !info_only) {
-                double time_used = get_wall_time_sec() - start_time;
-                progress_info_t prog = build_progress_info(current_decoded_samples, total_track_samples,
-                                                             sample_rate, num_channels, (uint32_t)frames_decoded,
-                                                             total_track_frames, writer.total_pcm_bytes, time_used,
-                                                             false);
-                if (!progress_cb(&prog, user_data)) {
-                    ret_status = DECODE_CANCELLED;
-                    goto cleanup;
-                }
-            }
         }
     }
 
     if (!info_only) {
-        if (!pcm_writer_release(&writer, dec, &sinfo, &track, &sample_rate, &num_channels, &obj_type) ||
-            !pcm_writer_finish(&writer, sample_rate, num_channels)) {
+        if (!pcm_writer_release(&writer, dec, &run.sinfo, &track, &run.sample_rate, &run.num_channels, &run.obj_type) ||
+            !pcm_writer_finish(&writer, run.sample_rate, run.num_channels)) {
             log_msgf(log_cb, user_data, 0, "Error finalizing PCM output\n");
             ret_status = DECODE_ERROR;
             goto cleanup;
         }
     }
 
-    double total_time_used = get_wall_time_sec() - start_time;
+    double total_time_used = get_wall_time_sec() - run.start_time;
     if (progress_cb && !quiet && !info_only) {
-        progress_info_t prog = build_progress_info(current_decoded_samples, total_track_samples,
-                                                     sample_rate, num_channels, (uint32_t)frames_decoded,
+        progress_info_t prog = build_progress_info(run.decoded_samples, total_track_samples,
+                                                     run.sample_rate, run.num_channels, (uint32_t)run.frames_decoded,
                                                      total_track_frames, writer.total_pcm_bytes, total_time_used,
                                                      true);
         progress_cb(&prog, user_data);
     }
 
-    double avg_bitrate_kbps = (file_len * 8.0) / (duration_sec > 0 ? duration_sec * 1000.0 : 1.0);
-    uint32_t max_kbps = (uint32_t)(((uint64_t)max_frame_bytes * 8 * sample_rate / (1024 * 1000.0)) + 0.5);
+    double avg_bitrate_kbps = (file_len * 8.0) / (run.duration_sec > 0 ? run.duration_sec * 1000.0 : 1.0);
+    uint32_t max_kbps = (uint32_t)(((uint64_t)run.max_frame_bytes * 8 * run.sample_rate / ((double)out_frame_samples * 1000.0)) + 0.5);
     const char *brand = track.major_brand[0] ? track.major_brand : "M4A";
 
     bool has_drc_ref = false;
@@ -1288,13 +1296,13 @@ int run_decoding_session_ext(const decode_options_t *opts,
             json_str(brand);
             printf(",\n");
         }
-        printf("  \"duration_seconds\": %.2f,\n", duration_sec);
+        printf("  \"duration_seconds\": %.2f,\n", run.duration_sec);
         printf("  \"audio\": {\n");
-        printf("    \"profile\": \"%s\",\n", object_type_name(obj_type));
-        printf("    \"channels\": %u,\n", num_channels);
-        printf("    \"sample_rate_hz\": %u,\n", sample_rate);
+        printf("    \"profile\": \"%s\",\n", object_type_name(run.obj_type));
+        printf("    \"channels\": %u,\n", run.num_channels);
+        printf("    \"sample_rate_hz\": %u,\n", run.sample_rate);
         printf("    \"bitrate_avg_kbps\": %.1f,\n", avg_bitrate_kbps);
-        printf("    \"total_frames\": %" PRIu64 "%s\n", frames_decoded, has_drc_ref ? "," : "");
+        printf("    \"total_frames\": %" PRIu64 "%s\n", run.frames_decoded, has_drc_ref ? "," : "");
         if (has_drc_ref) printf("    \"drc_ref_level_dbfs\": %.2f\n", drc_ref);
         printf("  },\n");
         printf("  \"gapless\": { \"encoder_delay\": %u, \"trailing_padding\": %u },\n", track.delay, track.padding);
@@ -1311,7 +1319,7 @@ int run_decoding_session_ext(const decode_options_t *opts,
         printf("File:        %s\n", infile);
         printf("Container:   %s%s%s\n", is_mp4 ? "MP4 / M4A (Major Brand: " : "ADTS Bitstream", is_mp4 ? brand : "", is_mp4 ? ")" : "");
         printf("Duration:    %02d:%02d:%02d.%02d (%.2f seconds)\n\n",
-               (int)duration_sec / 3600, ((int)duration_sec % 3600) / 60, (int)duration_sec % 60, (int)(duration_sec * 100) % 100, duration_sec);
+               (int)run.duration_sec / 3600, ((int)run.duration_sec % 3600) / 60, (int)run.duration_sec % 60, (int)(run.duration_sec * 100) % 100, run.duration_sec);
         if (is_mp4 && track.num_tracks > 1) {
             printf("Tracks:      %u (decoding track %u)\n", track.num_tracks, track.track_id);
             for (uint32_t i = 0; i < track.num_listed; i++) {
@@ -1325,11 +1333,11 @@ int run_decoding_session_ext(const decode_options_t *opts,
             printf("\n");
         }
         printf("Audio Stream:\n");
-        printf("  Profile:   %s\n", object_type_name(obj_type));
-        printf("  Channels:  %u (%s)\n", num_channels, (num_channels == 1) ? "Mono" : ((num_channels == 2) ? "Stereo" : "Multichannel"));
-        printf("  Sample Rate: %.1f kHz\n", sample_rate / 1000.0f);
+        printf("  Profile:   %s\n", object_type_name(run.obj_type));
+        printf("  Channels:  %u (%s)\n", run.num_channels, (run.num_channels == 1) ? "Mono" : ((run.num_channels == 2) ? "Stereo" : "Multichannel"));
+        printf("  Sample Rate: %.1f kHz\n", run.sample_rate / 1000.0f);
         printf("  Bitrate:   %.1f kbps (Avg)\n", avg_bitrate_kbps);
-        printf("  Frames:    %" PRIu64 " frames\n", frames_decoded);
+        printf("  Frames:    %" PRIu64 " frames\n", run.frames_decoded);
         if (has_drc_ref) printf("  DRC Ref:   %.2f dBFS\n", drc_ref);
         if (track.delay || track.padding) {
             printf("\nGapless:\n");
@@ -1345,17 +1353,17 @@ int run_decoding_session_ext(const decode_options_t *opts,
     } else {
         if (summary_cb) {
             decode_summary_t summary = {
-                .frame_count = frames_decoded,
-                .sample_count = current_decoded_samples,
+                .frame_count = run.frames_decoded,
+                .sample_count = run.decoded_samples,
                 .total_pcm_bytes = writer.total_pcm_bytes,
                 .max_bitrate_kbps = max_kbps,
-                .max_frame_bytes = max_frame_bytes,
-                .duration_sec = duration_sec,
+                .max_frame_bytes = run.max_frame_bytes,
+                .duration_sec = run.duration_sec,
                 .time_elapsed_sec = total_time_used,
-                .speed_factor = calc_speed(current_decoded_samples, sample_rate, total_time_used),
+                .speed_factor = calc_speed(run.decoded_samples, run.sample_rate, total_time_used),
                 .avg_bitrate_kbps = avg_bitrate_kbps,
-                .num_channels = (uint16_t)num_channels,
-                .sample_rate = sample_rate,
+                .num_channels = (uint16_t)run.num_channels,
+                .sample_rate = run.sample_rate,
                 .bit_depth = bit_depth,
                 .is_float = is_float,
                 .is_mp4 = is_mp4
@@ -1367,6 +1375,10 @@ int run_decoding_session_ext(const decode_options_t *opts,
 cleanup:
     if (fin && fin != stdin) fclose(fin);
     pcm_writer_close(&writer);
+    /* A cancellation before the first output frame (e.g. during MP4 pre-jump
+     * history) must not leave an empty file behind. */
+    if (ret_status == DECODE_CANCELLED && writer.total_pcm_bytes == 0 && outfile && !write_stdout)
+        remove(outfile);
     if (dec) faad_decoder_close(&dec);
     if (inbuf) free(inbuf);
     if (is_mp4) mp4_free_track(&track);

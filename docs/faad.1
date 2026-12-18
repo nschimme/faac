@@ -89,7 +89,8 @@ Has no effect when the input channel count is already less than or equal to the 
 Start decoding from the specified timestamp, in seconds. (Aliases:
 .BR --seek ,
 .BR --start-time ).
-Only applies to MP4 input.
+Applies to MP4 and ADTS input; the frames before the timestamp are decoded
+for synthesis history but not written.
 A timestamp past the end gives an empty output.
 .TP
 .BR -g ,\  --no-gapless

@@ -106,6 +106,15 @@ def main():
                     input=open(mp4, "rb").read() if source == "-" else None,
                     check=True, capture_output=True)
                 assert result.stdout == expected, ("MP4 jump PCM/history", skipped, source)
+            # A jumped decode still decodes and accounts every frame; the
+            # reported frame count must not shrink to the post-jump ones.
+            full = json.loads(subprocess.run([faad, "--json", mp4], check=True,
+                                             capture_output=True).stdout)
+            jumped = json.loads(subprocess.run([faad, "--json", "-j", jump, mp4], check=True,
+                                               capture_output=True).stdout)
+            assert full["audio"]["total_frames"] > 0, ("MP4 decode frame count", skipped)
+            assert jumped["audio"]["total_frames"] == full["audio"]["total_frames"], \
+                ("MP4 jump frame count", skipped)
             if skipped < 1000:
                 result = subprocess.run([faad, "-q", "-w", "-g", "--jump", jump, mp4],
                                         check=True, capture_output=True)
@@ -340,6 +349,22 @@ def main():
             result = subprocess.run([faad, "-q", *options, changing], capture_output=True)
             assert result.returncode == 1 and b"WAV output cannot change" in result.stderr
         assert pcm(changing, ["-f", "raw"]), "raw output accepts format changes"
+        # A late PS or PCE transition is a mid-stream channel change (mono core
+        # first, stereo after); it must time and pass through like any other.
+        # Single-channel builds have no stereo fixture to change into.
+        if channels >= 2:
+            mono_wav = os.path.join(d, "mono.wav")
+            make_wav(mono_wav, 1, secs=1)
+            mono_aac = os.path.join(d, "mono.aac")
+            subprocess.run([faac, "-a", "-o", mono_aac, mono_wav], check=True, capture_output=True)
+            chan_change = os.path.join(d, "chan_change.aac")
+            with open(chan_change, "wb") as f:
+                f.write(open(mono_aac, "rb").read() + open(adts1, "rb").read())
+            check_duration(chan_change, len(pcm(mono_aac)) / (1 * 2 * 44100) +
+                           len(first_pcm) / (2 * channels * 44100))
+            result = subprocess.run([faad, "-q", "-w", chan_change], capture_output=True)
+            assert result.returncode == 1 and b"WAV output cannot change" in result.stderr
+            assert pcm(chan_change, ["-f", "raw"]), "raw output accepts a channel change"
         assert first_pcm != second_pcm, "track selection fixtures must differ"
         assert pcm(multi, ["--track", "2"]) == second_pcm, "second track PCM"
         assert pcm(multi) == first_pcm, "default first track PCM"
@@ -495,6 +520,16 @@ def main():
             with wave.open(he_out) as w:
                 assert w.getframerate() == (44100 if sbr else 22050) and w.getnchannels() == channels
                 assert w.getnframes() == (88200 if sbr else 44100), "runtime decoder delay changed gapless length"
+                wav_sec = w.getnframes() / w.getframerate()
+            # The MP4 session-start estimate counts frames at the decoder's
+            # output frame size; SBR frames cover 2048 samples at twice the rate.
+            # It keeps encoder priming/padding frames the WAV trims, so allow
+            # frame quantization plus the delay; a rate/frame-size mix-up
+            # (half or double) stays far outside this window.
+            est = subprocess.run([faad, "-v1", "--overwrite", "-o", he_out, he],
+                                 check=True, capture_output=True).stderr.decode(errors="replace")
+            m = re.search(r"Duration:\s+\d+:\d+\.\d\d \(([\d.]+) sec\)", est)
+            assert m and abs(float(m.group(1)) - wav_sec) <= 0.2, est
 
             metadata = json.loads(subprocess.run([faad, "--json", he],
                                                  check=True, capture_output=True).stdout)

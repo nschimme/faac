@@ -84,7 +84,7 @@ static const help_t help_processing[] = {
      "Choose target output channels/layout. Without a mode, mono is selected. This affects decoded PCM, not ADTS extraction."},
     {"-j, --jump <seconds>",
      "Start decoding from specified timestamp.",
-     "Only applies to MP4 input. A timestamp past the end produces an empty output; ADTS input starts at the beginning. Aliases: --seek, --start-time."},
+     "Applies to MP4 and ADTS input; the frames before the timestamp are decoded for synthesis history but not written. A timestamp past the end produces an empty output. Aliases: --seek, --start-time."},
     {"-g, --no-gapless",
      "Disable automatic gapless trim/padding handling",
      "By default, MP4 encoder delay and end padding are applied so decoded output matches the intended audible duration. This option keeps those samples."},
