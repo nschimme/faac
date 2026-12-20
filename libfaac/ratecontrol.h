@@ -49,9 +49,12 @@ typedef struct {
     int prevWant;      /* previous frame's core bits if it was stuffed, else 0 */
 } RateControl;
 
-/* Opens the account and, for CBR, sizes the reservoir from the resolved rate. */
+/* Opens the account and, for CBR, sizes the reservoir from the resolved rate.
+ * frameLen is the coded frame length in samples (1024 for the AAC-LC/HE core,
+ * 512 for ELD); the per-frame budget and the CBR refill scale with it. */
 void RateControlReset(RateControl *rc, unsigned int numChannels,
-                      unsigned long bitRate, unsigned long sampleRate, int cbr);
+                      unsigned long bitRate, unsigned long sampleRate,
+                      unsigned int frameLen, int cbr);
 
 /* Fill after a raw_data_block of payloadBits (no ADTS header). Used by both the
    ADTS header and the controller so the two cannot disagree. */

@@ -33,6 +33,10 @@
 #include "ratecontrol.h"
 #include "atomic.h"
 #include "faac_endian.h"
+#if FAAC_ENCODER_ELD
+#include "eld_asc.h"
+#include "eld_encode.h"
+#endif
 
 /* HE-AAC auto-mode thresholds; measured with ViSQOL and Zimtohrli. */
 #define HE_MIN_SAMPLE_RATE    32000  /* Fs/2 < 16 kHz below this → core too narrow for SBR */
@@ -155,6 +159,12 @@ int faacEncGetDecoderSpecificInfo(faacEncHandle hpEncoder, unsigned char *buf)
         return -1;
     if (hEncoder->config.mpegVersion == MPEG2)
         return -2; /* not supported */
+#if FAAC_ENCODER_ELD
+    /* ELD signals a bare 4-byte AudioSpecificConfig (AOT 39 carried by the
+     * extension type); the AAC-LC/HE writer below does not apply to it. */
+    if (IsELD(hEncoder->config.aacObjectType))
+        return eld_asc_write(buf, hEncoder->sampleRate, 1, 0);
+#endif
 
     int he = IsSBR(hEncoder->config.aacObjectType) && hEncoder->sbrContext;
     InitBitStream(&bs, buf, sizeof(hEncoder->asc));
@@ -188,6 +198,35 @@ int faacEncGetDecoderSpecificInfo(faacEncHandle hpEncoder, unsigned char *buf)
 }
 
 
+#if FAAC_ENCODER_ELD
+/* ELD v1 has its own quantizer config, 512-sample framing and an ABR-account
+ * rate control (no CBR reservoir: the ELD ICS has no fill syntax), so it skips
+ * the AAC-LC/HE profile resolution, psychoacoustic model, element layout and
+ * LC rate-control setup entirely. It reuses the AAC-LC input FIFO purely for
+ * appendInputFifo's one-time de-interleave and float conversion. */
+static int faacEncApplyConfigELD(faacEncStruct *hEncoder)
+{
+    unsigned int cap = 2 * faacFrameSamples(hEncoder);   /* ELD_FRAME_LEN * 2 */
+    hEncoder->inputFifo[0] = (float *)AllocMemory(cap * sizeof(float));
+    if (!hEncoder->inputFifo[0]) return -1;
+    hEncoder->inputFifoCap = cap;
+    hEncoder->inputFifoFill = 0;
+
+    /* A zero (VBR) target stays zero: the encode unit then leaves quality flat
+     * at DEFQUAL instead of steering an account toward no rate. */
+    hEncoder->eld = (EldStreamState *)AllocMemory(sizeof(EldStreamState));
+    if (!hEncoder->eld) return -1;
+    if (!EldStreamInit(hEncoder->eld, hEncoder->sampleRate, hEncoder->config.bitRate))
+        return 0;   /* rate has no ELD band table */
+
+    /* The 512-frame SFB layout reaches Nyquist at every supported rate, so ELD
+     * v1 codes the full band; the LC bandwidth limiter does not apply and the
+     * caller's bandwidth option is meaningless here. */
+    hEncoder->config.bandWidth = (unsigned int)(hEncoder->sampleRate / 2);
+    return 1;
+}
+#endif
+
 /* Called once on a fresh handle with parameters validated by the facade.
  * Resolve the profile and initialize only its final configuration. Returns 1
  * on success, 0 for an unsupported core rate, -1 on allocation failure. */
@@ -195,6 +234,11 @@ int faacEncApplyConfig(faacEncStruct* hEncoder)
 {
     faacEncConfigurationPtr config = &hEncoder->config;
     int maxqual = config->outputFormat ? MAXQUALADTS : MAXQUAL;
+
+#if FAAC_ENCODER_ELD
+    if (IsELD(config->aacObjectType))
+        return faacEncApplyConfigELD(hEncoder);
+#endif
 
     /* Resolve AUTO to LC or HE-AAC. HE-AAC wins for low rates, but only
      * at Fs >= 32 kHz so the Fs/2 core stays >= 16 kHz; below that the
@@ -412,7 +456,7 @@ int faacEncApplyConfig(faacEncStruct* hEncoder)
     RateControlReset(&hEncoder->rc,
                      CoreChannels(hEncoder->config.aacObjectType, hEncoder->numChannels),
                      CoreBitrate(hEncoder->config.aacObjectType, hEncoder->config.bitRate),
-                     hEncoder->sampleRate, hEncoder->config.rateControl == RATE_CBR);
+                     hEncoder->sampleRate, FRAME_LEN, hEncoder->config.rateControl == RATE_CBR);
 
 #if MAX_CHANNELS >= 4
     /* Both the ASC and the in-band repeats copy this image, so it must exist
@@ -659,6 +703,13 @@ int faacEncClose(faacEncHandle hpEncoder)
 
     DrcClose(hEncoder);
 
+#if FAAC_ENCODER_ELD
+    if (hEncoder->eld) {
+        FreeMemory(hEncoder->eld);
+        hEncoder->eld = NULL;
+    }
+#endif
+
     FreeMemory(hEncoder);
 
     return 0;
@@ -734,6 +785,54 @@ static void RestorePassState(faacEncStruct *hEncoder, CoderInfo *coderInfo,
     }
 }
 
+#if FAAC_ENCODER_ELD
+/* v1 mono ELD encode: append the caller's PCM to the input FIFO (which
+ * de-interleaves and converts to float), then drain one 512-sample hop into
+ * the analysis delay line, emitting at most one frame per call. ELD frames
+ * carry no intra-stream framing, so one call's output is exactly one access
+ * unit: a flush call drains one buffered hop per call (zero-padding a short
+ * remainder) and then emits the zero-padded tail frames one per call; the
+ * caller loops flush calls until the encoder returns 0. Returns bytes written,
+ * or -1. */
+static int faacEncEncodeELD(faacEncStruct *hEncoder, int32_t *inputBuffer,
+                            unsigned int samplesInput,
+                            unsigned char *outputBuffer, unsigned int bufferSize)
+{
+    EldStreamState *eld = hEncoder->eld;
+    int flushing = (samplesInput == 0 || inputBuffer == NULL);
+    unsigned int outBytes = 0;
+
+    if (!eld) return -1;
+
+    if (samplesInput > 0 && inputBuffer) {
+        if (appendInputFifo(hEncoder, inputBuffer, samplesInput) < 0)
+            return -1;
+    }
+
+    if (hEncoder->inputFifoFill >= ELD_FRAME_LEN || (flushing && hEncoder->inputFifoFill > 0)) {
+        float chunk[ELD_FRAME_LEN];
+        unsigned int n = hEncoder->inputFifoFill;
+        if (n > ELD_FRAME_LEN) n = ELD_FRAME_LEN;
+        memcpy(chunk, hEncoder->inputFifo[0], n * sizeof(float));
+        if (n < ELD_FRAME_LEN)
+            memset(chunk + n, 0, (ELD_FRAME_LEN - n) * sizeof(float));
+        consumeInputFifo(hEncoder, n);
+
+        int bytes = EldStreamFeed(eld, chunk, n, outputBuffer + outBytes, bufferSize - outBytes);
+        if (bytes < 0) return -1;
+        outBytes += (unsigned int)bytes;
+        return (int)outBytes;   /* one access unit per call */
+    }
+
+    if (flushing) {
+        int bytes = EldStreamFlush(eld, outputBuffer + outBytes, bufferSize - outBytes);
+        if (bytes < 0) return -1;
+        outBytes += (unsigned int)bytes;
+    }
+    return (int)outBytes;
+}
+#endif
+
 int faacEncEncode(faacEncHandle hpEncoder,
                           int32_t *inputBuffer,
                           unsigned int samplesInput,
@@ -744,6 +843,10 @@ int faacEncEncode(faacEncHandle hpEncoder,
     faacEncStruct* hEncoder = (faacEncStruct*)hpEncoder;
     unsigned int channel;
     int frameBytes;
+#if FAAC_ENCODER_ELD
+    if (IsELD(hEncoder->config.aacObjectType))
+        return faacEncEncodeELD(hEncoder, inputBuffer, samplesInput, outputBuffer, bufferSize);
+#endif
 
     CoderInfo *coderInfo = hEncoder->coderInfo;
     unsigned int numChannels = CoreChannels(hEncoder->config.aacObjectType, hEncoder->numChannels);
