@@ -111,7 +111,8 @@ static float gain_with_overflow_clamp(int *sfac, float band_peak)
     return gain;
 }
 
-enum { MASKING_TILT_KNOTS = 8, MASKING_PROFILE_DEFAULT = 0, MASKING_PROFILE_TUNED = 1 };
+enum { MASKING_TILT_KNOTS = 8, MASKING_PROFILE_DEFAULT = 0, MASKING_PROFILE_TUNED = 1,
+       MASKING_PROFILE_RICH = 2 };
 
 typedef struct
 {
@@ -140,8 +141,9 @@ typedef struct
     unsigned rich_min_rate;
     unsigned slope_rate_threshold;
     float slope_reference_rate;
-    MaskingProfile profiles[2];
+    MaskingProfile profiles[3];
     MaskingTiltKnot tilt[MASKING_TILT_KNOTS];
+    float rich_tilt[MASKING_TILT_KNOTS]; /* per-knot multiplier of tilt[].gain */
 } MaskingModel;
 
 /* Masking-model parameters, not AAC syntax constants or an absolute hearing
@@ -187,6 +189,12 @@ static const MaskingModel masking_model = {
          * the fit also covers. Mono LC is outside it and keeps the default
          * balance. */
         { .avg_weight = 0.15f, .loud_exponent = 0.30f, .slope_scale = 3.0f, .peak_floor = 0.0100f },
+        /* Stereo LC at the rich-slope rates, where noise substitution already
+         * covers most of the treble. Fit by coordinate descent on a third of
+         * the corpus (48 kHz, 160-256 kbps) and checked on the rest. Treble
+         * is de-emphasized more steeply and less weight goes to band average
+         * energy, which moves bits from 12-16 kHz into 4-12 kHz. */
+        { .avg_weight = 0.05f, .loud_exponent = 0.25f, .slope_scale = 7.3242f, .peak_floor = 0.0200f },
     },
     /* Empirical target offsets converted to linear multipliers at the knots.
      * Positions are physical kHz at every rate. Read as a fraction of a fixed
@@ -200,6 +208,9 @@ static const MaskingModel masking_model = {
         { 0.5f, 1.0f }, { 1.5f, 0.84139514f }, { 3.0f, 0.84139514f }, { 5.0f, 1.0f },
         { 8.0f, 1.0f }, { 11.0f, 1.41253754f }, { 14.0f, 1.0f }, { 18.0f, 0.70794578f },
     },
+    /* Rich-profile offsets to the knots above: -1.5, +1.5, +1.5, +1.5 and
+     * -3 dB at 0.5, 3, 5, 11 and 14 kHz. */
+    .rich_tilt = { 0.84139514f, 1.0f, 1.18850223f, 1.18850223f, 1.0f, 1.18850223f, 0.70794578f, 1.0f },
 };
 
 typedef struct
@@ -291,17 +302,21 @@ static float loudness(float energy_ratio, float exponent)
 
 /* Frequency is physical kHz. Interpolate the empirical knot gains directly;
  * this is a lower-cost approximation to dB interpolation. */
-static float tilt_gain(float khz)
+static float tilt_gain(float khz, int rich)
 {
-    float gain = masking_model.tilt[MASKING_TILT_KNOTS - 1].gain;
+    float knot[MASKING_TILT_KNOTS];
+    float gain;
     int k;
+    for (k = 0; k < MASKING_TILT_KNOTS; k++)
+        knot[k] = masking_model.tilt[k].gain * (rich ? masking_model.rich_tilt[k] : 1.0f);
+    gain = knot[MASKING_TILT_KNOTS - 1];
     if (khz <= masking_model.tilt[0].frequency_khz)
-        gain = masking_model.tilt[0].gain;
+        gain = knot[0];
     else if (khz < masking_model.tilt[MASKING_TILT_KNOTS - 1].frequency_khz)
     {
         for (k = 0; khz > masking_model.tilt[k + 1].frequency_khz; k++) ;
-        gain = masking_model.tilt[k].gain
-           + (masking_model.tilt[k + 1].gain - masking_model.tilt[k].gain)
+        gain = knot[k]
+           + (knot[k + 1] - knot[k])
            * (khz - masking_model.tilt[k].frequency_khz)
            / (masking_model.tilt[k + 1].frequency_khz - masking_model.tilt[k].frequency_khz);
     }
@@ -320,9 +335,14 @@ void QuantizeConfigureMask(AACQuantCfg *cfg, unsigned sample_rate,
      * so only mono LC stays on the default balance. */
     const int tuned = fit_rate >= masking_model.tune_min_rate
                    && (channels >= 2 || is_he);
-    const unsigned profile = tuned ? MASKING_PROFILE_TUNED : MASKING_PROFILE_DEFAULT;
+    /* The rich profile is fit on stereo LC only. */
+    const int rich = tuned && !is_he && channels == 2
+                  && bitrate_per_ch >= masking_model.rich_min_rate;
+    const unsigned profile = rich ? MASKING_PROFILE_RICH
+                           : tuned ? MASKING_PROFILE_TUNED : MASKING_PROFILE_DEFAULT;
     /* The tilt knots are positioned for full-band LC frames. */
     cfg->mask_tuned = tuned && !is_he;
+    cfg->mask_rich = rich;
     cfg->treble_slope = (bitrate_per_ch >= masking_model.rich_min_rate)
         ? masking_model.rich_slope : 1.0f;
     if (sample_rate > masking_model.slope_rate_threshold)
@@ -408,7 +428,7 @@ static void derive_masking_targets(CoderInfo * __restrict ci, int gnum, int grou
         if (cfg->mask_tuned)
         {
             float center = (float)(lo + hi);
-            float tilt = tilt_gain(0.5f * center * (cfg->tilt_nyquist_khz * inv_block_len));
+            float tilt = tilt_gain(0.5f * center * (cfg->tilt_nyquist_khz * inv_block_len), cfg->mask_rich);
             target *= treble_rolloff(lo, hi, slope_per_line) * tilt;
         }
         else
