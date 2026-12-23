@@ -390,8 +390,8 @@ int faacEncApplyConfig(faacEncStruct* hEncoder)
         const int *sfbOffset[2] = { hEncoder->sfbOffsetLong, hEncoder->sfbOffsetShort };
         const int  sfbn[2]      = { hEncoder->aacquantCfg.max_cbl, hEncoder->aacquantCfg.max_cbs };
         QuantizeConfigureMask(&hEncoder->aacquantCfg, hEncoder->sampleRate,
-                              hEncoder->config.bitRate, hEncoder->numChannels,
-                              IsSBR(hEncoder->config.aacObjectType));
+                              hEncoder->config.bitRate, hEncoder->config.quantqual,
+                              hEncoder->numChannels, IsSBR(hEncoder->config.aacObjectType));
         StereoConfigure(&hEncoder->stereoCfg, (JointMode)hEncoder->config.jointmode, hEncoder->sampleRate,
                         hEncoder->config.bitRate,
                         CoreChannels(hEncoder->config.aacObjectType, hEncoder->numChannels),
