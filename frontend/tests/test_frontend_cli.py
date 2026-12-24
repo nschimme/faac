@@ -99,6 +99,69 @@ class Tools:
         return self.run(self.faam, args, cwd, env)
 
 
+def decoder_config(buf):
+    """The DecoderSpecificInfo of the first track's esds."""
+    a, b = find(buf, ("moov", "trak", "mdia", "minf", "stbl", "stsd"))
+    for kind, x, y in boxes(buf, a + 8, b):
+        for child, p, q in boxes(buf, x + 28, y):
+            if child != b"esds":
+                continue
+            p += 4
+            while p < q:
+                tag, length = buf[p], 0
+                p += 1
+                while True:
+                    length = length << 7 | buf[p] & 0x7F
+                    p += 1
+                    if not buf[p - 1] & 0x80:
+                        break
+                if tag == 5:
+                    return buf[p:p + length]
+                p += {3: 3, 4: 13}.get(tag, length)
+    return None
+
+
+def test_pce_comment(t, d):
+    """A long PCE comment in ADTS input (FFmpeg writes its version there) is left out of the config."""
+    if MAX_CHANNELS < 4:
+        print("note: PCE comment check skipped (max-channels below 4)")
+        return
+    with wave.open(os.path.join(d, "quad.wav"), "wb") as w:
+        w.setnchannels(4)
+        w.setsampwidth(2)
+        w.setframerate(48000)
+        w.writeframes(bytes(4 * 2 * 4800))
+    r = t.run(t.faac, ["-v0", "--channels", "quad", "-o", "quad.aac", "quad.wav"], d)
+    check(r.returncode == 0, "quad ADTS encode")
+    if r.returncode:
+        return
+    data = bytearray(read(os.path.join(d, "quad.aac")))
+    # 7-byte header, then ID_PCE and the quad PCE body in 6 bytes, then the empty comment.
+    check(data[7] >> 5 == 5 and data[13] == 0, "quad ADTS opens with a PCE without a comment")
+    comment = b"Lavc61.19.101"
+    length = ((data[3] & 3) << 11 | data[4] << 3 | data[5] >> 5) + len(comment)
+    data[3] = data[3] & 0xFC | length >> 11
+    data[4] = length >> 3 & 0xFF
+    data[5] = (length & 7) << 5 | data[5] & 0x1F
+    data[13:14] = bytes([len(comment)]) + comment
+    with open(os.path.join(d, "quad_comment.aac"), "wb") as f:
+        f.write(data)
+    configs = []
+    for name in ("quad", "quad_comment"):
+        r = t.faam_run(["-i", f"{name}.aac", "-o", f"{name}.m4a"], d)
+        check(r.returncode == 0, f"{name}: mux")
+        if r.returncode:
+            return
+        configs.append(decoder_config(read(os.path.join(d, f"{name}.m4a"))))
+    check(configs[0] is not None and configs[0] == configs[1],
+          f"PCE comment does not change the decoder config: {configs}")
+    r = t.run(t.faad, ["-o", "quad_comment.wav", "quad_comment.m4a"], d)
+    check(r.returncode == 0, "quad_comment: decode")
+    if r.returncode == 0:
+        with wave.open(os.path.join(d, "quad_comment.wav"), "rb") as w:
+            check(w.getnchannels() == 4, "quad_comment: four channels decoded")
+
+
 def boxes(buf, start=0, end=None):
     end = len(buf) if end is None else end
     pos = start
@@ -350,6 +413,7 @@ def run_all(t, d):
                   f"{name} {flag} prints help and exits successfully")
 
     test_gapless_boxes(t, d)
+    test_pce_comment(t, d)
     wav = os.path.join(d, "s.wav")
     make_wav(wav)
     # tiny GIF/PNG/JPEG stand-ins; only the magic bytes and size matter to the CLI

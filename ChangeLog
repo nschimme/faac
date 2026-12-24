@@ -7,6 +7,11 @@ Unreleased
 	* faar clamps out-of-range float samples before writing 16 or 24-bit PCM
 	  and writes NaN as silence
 
+	[ Nils Schimmelmann ]
+	* faam leaves the comment of an ADTS program config element out of the
+	  decoder configuration. A long one, such as FFmpeg's encoder version,
+	  overran the buffer and was stored truncated
+
 3.1.1 (Dec 21, 2026)
 
 	[ strnaier-cmyk ]

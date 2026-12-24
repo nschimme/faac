@@ -1183,7 +1183,7 @@ static int cmd_mux(int argc, char **argv)
      * faam_muxer_open() call below (it memcpy's codec_data into its own
      * storage at that point) -- since all tracks are configured before
      * that one call, each needs its own buffer alive simultaneously. */
-    uint8_t asc_buf[FAAM_MUX_MAX_TRACKS][16];
+    uint8_t asc_buf[FAAM_MUX_MAX_TRACKS][64]; /* any comment-free PCE plus SBR/PS */
     uint32_t asc_len[FAAM_MUX_MAX_TRACKS] = {0};
     uint8_t vcfg_buf[FAAM_MUX_MAX_TRACKS][ANNEXB_CONFIG_MAX];
     uint32_t vcfg_len[FAAM_MUX_MAX_TRACKS] = {0};
@@ -1434,8 +1434,11 @@ static int cmd_mux(int argc, char **argv)
             build.object_type = (uint8_t)(adts[i].params.profile + 1);
             build.sr_idx = adts[i].params.sr_idx;
             build.channels = adts[i].params.channel_cfg;
+            /* The PCE comment is informative only, and a long one would not fit asc_buf. */
+            AscPce pce = adts[i].pce;
+            pce.comment_bytes = 0;
             if (!build.channels) {
-                build.pce = &adts[i].pce;
+                build.pce = &pce;
                 build.pce_src = adts[i].pce_src;
             }
             if (strcmp(sbr_signaling, "none") != 0) {
