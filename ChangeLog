@@ -1,3 +1,12 @@
+Unreleased
+
+	[ Mike McClintock ]
+	* faac and faar read a plain PCM WAV with a long fmt chunk as integer
+	  samples, where stray bytes at the SubFormat position could make them
+	  read it as float
+	* faar clamps out-of-range float samples before writing 16 or 24-bit PCM
+	  and writes NaN as silence
+
 3.1.1 (Dec 21, 2026)
 
 	[ strnaier-cmyk ]
