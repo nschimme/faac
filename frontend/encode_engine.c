@@ -800,16 +800,15 @@ int run_encoding_session_ext(const encode_options_t *opts,
        (pre-SBR) rate, half the reconstructed output rate. */
     rate_conv_t rc = { .div = (info.object_type == FAAC_OBJ_HE_AAC_V1 || info.object_type == FAAC_OBJ_HE_AAC_V2) ? 2 : 1 };
 
-    /* SBR has most memory in use and spends enough time on a frame to not notice. */
-    const size_t read_ahead_frames = info.frame_samples > 1024 ? 1 : 4;
+    enum { NATIVE_READ_AHEAD_FRAMES = 8 };
     bool native_read_ahead = native && infile->f != stdin;
     size_t pcm_bytes = (size_t)samples_per_frame * sizeof(float);
-    size_t native_batch_cap = samples_per_frame;
     size_t native_batch_samples = 0;
     size_t native_batch_offset = 0;
     if (native_read_ahead) {
-        native_batch_cap *= read_ahead_frames;
-        pcm_bytes = native_batch_cap * infile->samplebytes;
+        size_t batch_bytes = (size_t)samples_per_frame * NATIVE_READ_AHEAD_FRAMES * infile->samplebytes;
+        if (batch_bytes > pcm_bytes)
+            pcm_bytes = batch_bytes;
     }
     pcmbuf = malloc(pcm_bytes);
     bitbuf = malloc(max_output_bytes * sizeof(unsigned char));
@@ -988,7 +987,7 @@ int run_encoding_session_ext(const encode_options_t *opts,
             } else if (native_read_ahead) {
                 if (native_batch_offset == native_batch_samples) {
                     native_batch_samples = wav_read_native(
-                        infile, pcmbuf, native_batch_cap);
+                        infile, pcmbuf, samples_per_frame * NATIVE_READ_AHEAD_FRAMES);
                     native_batch_offset = 0;
                 }
                 samples_read = (int)(native_batch_samples - native_batch_offset);

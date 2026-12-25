@@ -34,18 +34,15 @@ libfaam_args = {
 
 default_lib = get_option('default_library')
 
-# Its speed does not show, but every page it spreads over takes memory in faac.
-libfaam_options = get_option('optimization') in ['2', '3'] ? ['optimization=s'] : []
-
 # The tests link FAAM internals directly, so this archive is always built.
-# The frontend also uses it when frontend-static is enabled. LTO on an
-# installed archive ships unportable compiler bytecode, so keep it off.
+# The frontend also uses it when frontend-static is enabled. LTO on the
+# archive ships unportable compiler bytecode, so keep it off.
 libfaam_static = static_library(
   'faam',
   libfaam_sources,
   kwargs: libfaam_args + {
     'install': default_lib != 'shared',
-    'override_options': libfaam_options + (default_lib == 'shared' ? [] : ['b_lto=false']),
+    'override_options': ['b_lto=false'],
   },
 )
 
@@ -56,7 +53,6 @@ if default_lib == 'shared' or default_lib == 'both'
     'c_args': libfaam_args['c_args'] + ['-DFAAM_BUILDING'],
     'vs_module_defs': 'libfaam.def',
     'install': true,
-    'override_options': libfaam_options,
   }
   # GNU ld version script (ELF only). PE and Mach-O have no symbol versions, so skip them and probe the rest.
   faam_map = meson.current_source_dir() / 'libfaam.map'
