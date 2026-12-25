@@ -55,6 +55,8 @@ struct BitStream;
    analysis on the decoder's grid. */
 #define SBR_ANALYSIS_DELAY   (8 * SBR_QMF_BANDS_64)
 #define SBR_QMF_HIST_LEN     (SBR_QMF_OVL_LEN_64 + SBR_ANALYSIS_DELAY)
+/* The delay of parametric stereo's carrier, which the parameters have to follow. */
+#define PS_CARRIER_DELAY 256
 /* All encoded envelopes use the high-resolution master band table. */
 #define SBR_FREQ_RES_HIGH     1
 /* Every master band is coded; VARFIX grids have no transient envelope. */

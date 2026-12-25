@@ -31,14 +31,13 @@ static inline int env_border(const SignalAnalysis *sa, int e, int num_slots)
 }
 
 /* Multi-pass signal analysis: transient detection, temporal grid selection,
- * and subband energy accumulation. */
+ * and subband energy accumulation. SBR_QMF_HIST_LEN samples precede each frame. */
 void SbrAnalyze(SignalAnalysis *sa, float *fullPtrs[], int nch, const bool *isLfe, int numSamples, struct SBRInfo *sbr)
 {
 #if MAX_CHANNELS < 6
     (void)isLfe;
 #endif
     int num_slots = numSamples / SBR_QMF_BANDS_64;
-    float *workspace = sbr->workspace[0];
 
     float frameStrength = 0.0f;
 
@@ -50,9 +49,7 @@ void SbrAnalyze(SignalAnalysis *sa, float *fullPtrs[], int nch, const bool *isLf
         float smax = 0.0f, ssum = 0.0f;
         for (int slot = 0; slot < num_slots; slot++) {
             /* The analyzed frame starts SBR_ANALYSIS_DELAY back, in the saved history. */
-            int pos = slot * SBR_QMF_BANDS_64 - SBR_ANALYSIS_DELAY;
-            const float * restrict p_in = (pos < 0) ? sbr->ch[ch].qmfOvl64 + SBR_QMF_HIST_LEN + pos
-                                                    : fullPtrs[ch] + pos;
+            const float * restrict p_in = fullPtrs[ch] + slot * SBR_QMF_BANDS_64 - SBR_ANALYSIS_DELAY;
             float stot = 0.0f;
             for (int n = 0; n < SBR_QMF_BANDS_64; n += 4) {
                 float v0 = p_in[0], v1 = p_in[1], v2 = p_in[2], v3 = p_in[3];
@@ -97,24 +94,21 @@ void SbrAnalyze(SignalAnalysis *sa, float *fullPtrs[], int nch, const bool *isLf
 
     if (sbr) {
 #if FAAC_ENCODER_PS
-        if (sbr->is_he_v2) {
-            float *right = sbr->workspace[1];
-            memcpy(workspace, sbr->ch[0].qmfOvl64, SBR_QMF_HIST_LEN * sizeof(float));
-            memcpy(workspace + SBR_QMF_HIST_LEN, fullPtrs[0], numSamples * sizeof(float));
-            memcpy(right, sbr->ch[1].qmfOvl64, SBR_QMF_HIST_LEN * sizeof(float));
-            memcpy(right + SBR_QMF_HIST_LEN, fullPtrs[1], numSamples * sizeof(float));
+        if (PsIsActive(sbr)) {
+            SbrStereo *stereo = sbr->stereo;
+            const float *left = fullPtrs[0] - SBR_QMF_HIST_LEN, *right = fullPtrs[1] - SBR_QMF_HIST_LEN;
             memset(sa->ch[0].bandE, 0, sizeof(sa->ch[0].bandE));
-            memset(sa->psE, 0, sizeof(sa->psE));
-            memset(sa->psCross, 0, sizeof(sa->psCross));
-            memset(sa->psCrossIm, 0, sizeof(sa->psCrossIm));
-            float (*low)[3][44][2] = sa->psLow;
+            memset(stereo->energy, 0, sizeof(stereo->energy));
+            memset(stereo->cross, 0, sizeof(stereo->cross));
+            memset(stereo->crossIm, 0, sizeof(stereo->crossIm));
+            float low[2][3][44][2];
             for (int ch = 0; ch < 2; ch++)
                 for (int k = 0; k < 3; k++)
-                    memcpy(low[ch][k], sbr->psHybrid.history[ch][k], sizeof(sbr->psHybrid.history[ch][k]));
+                    memcpy(low[ch][k], stereo->hybrid.history[ch][k], sizeof(stereo->hybrid.history[ch][k]));
             for (int slot = 0; slot < num_slots + 6; slot++) {
                 float lr[64], li[64], rr[64], ri[64];
                 int sampled = slot < num_slots && slot % FAAC_SBR_DECIMATION == 0;
-                SbrQmfAnalysisComplex(sbr, workspace + slot * 64, lr, li, 0, sampled ? 64 : 3);
+                SbrQmfAnalysisComplex(sbr, left + slot * 64, lr, li, 0, sampled ? 64 : 3);
                 SbrQmfAnalysisComplex(sbr, right + slot * 64, rr, ri, 0, sampled ? 64 : 3);
                 for (int k = 0; k < 3; k++) {
                     low[0][k][slot+6][0]=lr[k]; low[0][k][slot+6][1]=li[k];
@@ -134,17 +128,17 @@ void SbrAnalyze(SignalAnalysis *sa, float *fullPtrs[], int nch, const bool *isLf
                     if (k < 3) continue;
                     /* Band edges are monotonic in k. */
                     while (k >= edges[band-7]) band++;
-                    sa->psE[0][p][band] += lr[k]*lr[k]+li[k]*li[k];
-                    sa->psE[1][p][band] += rr[k]*rr[k]+ri[k]*ri[k];
-                    sa->psCross[p][band] += lr[k]*rr[k]+li[k]*ri[k];
-                    sa->psCrossIm[p][band] += li[k]*rr[k]-lr[k]*ri[k];
+                    stereo->energy[0][p][band] += lr[k]*lr[k]+li[k]*li[k];
+                    stereo->energy[1][p][band] += rr[k]*rr[k]+ri[k]*ri[k];
+                    stereo->cross[p][band] += lr[k]*rr[k]+li[k]*ri[k];
+                    stereo->crossIm[p][band] += li[k]*rr[k]-lr[k]*ri[k];
                 }
             }
-            PsHybridAnalyze(&sbr->psHybrid, low, sa->psE, sa->psCross, sa->psCrossIm, num_slots);
+            PsHybridAnalyze(&stereo->hybrid, low, stereo->energy, stereo->cross, stereo->crossIm, num_slots);
             for (int ch = 0; ch < 2; ch++)
                 for (int k = 0; k < 3; k++)
-                    memcpy(sbr->psHybrid.history[ch][k], low[ch][k] + num_slots,
-                           sizeof(sbr->psHybrid.history[ch][k]));
+                    memcpy(stereo->hybrid.history[ch][k], low[ch][k] + num_slots,
+                           sizeof(stereo->hybrid.history[ch][k]));
             return;
         }
 #endif
@@ -158,16 +152,14 @@ void SbrAnalyze(SignalAnalysis *sa, float *fullPtrs[], int nch, const bool *isLf
 #endif
             memset(sa->ch[ch].bandE, 0, (size_t)sa->numEnvelopes * sizeof(sa->ch[ch].bandE[0]));
 
-            memcpy(workspace, sbr->ch[ch].qmfOvl64, SBR_QMF_HIST_LEN * sizeof(float));
-            memcpy(workspace + SBR_QMF_HIST_LEN, fullPtrs[ch], numSamples * sizeof(float));
-
+            const float *from = fullPtrs[ch] - SBR_QMF_HIST_LEN;
             for (int e = 0; e < sa->numEnvelopes; e++) {
                 int end = env_border(sa, e + 1, num_slots);
                 for (int slot = env_border(sa, e, num_slots); slot < end; slot++) {
 #if FAAC_SBR_DECIMATION > 1
                     if (slot % FAAC_SBR_DECIMATION != 0) continue;
 #endif
-                    SbrQmfAnalysis(sbr, workspace + slot * SBR_QMF_BANDS_64, sa->ch[ch].bandE[e], kx, kEnd);
+                    SbrQmfAnalysis(sbr, from + slot * SBR_QMF_BANDS_64, sa->ch[ch].bandE[e], kx, kEnd);
                 }
             }
         }

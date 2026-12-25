@@ -188,6 +188,14 @@ int faacEncGetDecoderSpecificInfo(faacEncHandle hpEncoder, unsigned char *buf)
 }
 
 
+/* SBR analysis looks back beyond the frame at the front of the input FIFO. */
+static unsigned int inputHistory(const faacEncStruct *hEncoder)
+{
+    if (!IsSBR(hEncoder->config.aacObjectType))
+        return 0;
+    return SBR_QMF_HIST_LEN + (IsPS(hEncoder->config.aacObjectType) ? PS_CARRIER_DELAY : 0);
+}
+
 /* Called once on a fresh handle with parameters validated by the facade.
  * Resolve the profile and initialize only its final configuration. Returns 1
  * on success, 0 for an unsupported core rate, -1 on allocation failure. */
@@ -348,13 +356,14 @@ int faacEncApplyConfig(faacEncStruct* hEncoder)
      * HE-AAC frames are 2*FRAME_LEN (the dual-rate core runs at Fs/2), LC is
      * FRAME_LEN. Allocate for the resolved profile once. */
     {
-        unsigned int cap = 2 * faacFrameSamples(hEncoder);
+        unsigned int cap = 2 * faacFrameSamples(hEncoder), history = inputHistory(hEncoder);
         unsigned int channel;
         for (channel = 0; channel < hEncoder->numChannels; channel++)
         {
-            hEncoder->inputFifo[channel] =
-                (float *)AllocMemory(cap * sizeof(float));
-            if (!hEncoder->inputFifo[channel]) return -1;
+            float *block = (float *)AllocMemory((history + cap) * sizeof(float));
+            if (!block) return -1;
+            memset(block, 0, history * sizeof(float));
+            hEncoder->inputFifo[channel] = block + history;
         }
         hEncoder->inputFifoCap  = cap;
         /* HE-AAC's pipeline delay is 3*FRAME_LEN - 31 full-rate samples, an odd
@@ -647,7 +656,7 @@ int faacEncClose(faacEncHandle hpEncoder)
                 FreeMemory(hEncoder->audioFIFO[channel][buf]);
         }
 		if (hEncoder->inputFifo[channel])
-			FreeMemory (hEncoder->inputFifo[channel]);
+			FreeMemory (hEncoder->inputFifo[channel] - inputHistory(hEncoder));
         if (hEncoder->peakSnap[channel])
             FreeMemory(hEncoder->peakSnap[channel]);
     }

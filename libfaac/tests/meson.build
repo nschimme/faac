@@ -23,6 +23,16 @@ if is_variable('libfaac_static')
             dependencies: [libm]))
 endif
 
+# Its own build of the library, with the allocator replaced.
+test('test_unit_faac_alloc',
+    executable('test_faac_alloc', ['test_faac_alloc.c', libfaac_src],
+        include_directories: ['..', '../..', '../../include', common_inc],
+        c_args: common_args['c_args'] + ['-DFAAC_STATIC'] +
+                ((cc.get_argument_syntax() == 'msvc') ? ['/FI' + meson.current_source_dir() / 'test_alloc.h']
+                                                      : ['-include', meson.current_source_dir() / 'test_alloc.h']),
+        link_with: quantize_simd_libs,
+        dependencies: common_args['dependencies']))
+
 # quantize.c is included into the test so the static kernels are reachable.
 if is_variable('libfaac_static') and config_h.get('HAVE_SSE2')
     test('test_unit_faac_quantize',

@@ -89,8 +89,8 @@ static int write_ps_params(BitStream *bs, const int8_t *cur, const int8_t *prev,
 
 /* The low three QMF bands need finer stereo resolution (ISO/IEC 14496-3 8.6.4.3).
  * Six slots of look-ahead center the 13-tap bank. */
-void PsHybridAnalyze(PsHybrid *state, float in[2][3][44][2], float energy[2][4][64],
-                     float cross[4][64], float crossImag[4][64], int slots)
+void PsHybridAnalyze(PsHybrid *state, float in[2][3][44][2], float energy[2][4][PS_BANDS],
+                     float cross[4][PS_BANDS], float crossImag[4][PS_BANDS], int slots)
 {
     static const float g8[7] = {.00746082949812f,
                                 .02270420949825f,
@@ -175,7 +175,7 @@ typedef struct {
  * bands that could carry a phase difference. The extension costs about 10 bits a frame, and the
  * real-part ICC already turns most phase offsets into lower coherence, so it is worth sending
  * only where this gap is large (inter-channel delay, as in spaced-microphone speech). */
-static float ps_phase_gap(const float energy[2][64], const float crossReal[64],
+static float ps_phase_gap(float energy[2][64], const float crossReal[64],
                           const float crossImag[64], int phases, float l, float r)
 {
     float gap = 0;
@@ -260,7 +260,7 @@ static void ps_analyze_frame(float energy[2][64], const float crossReal[64],
 }
 
 /* The last envelope of a frame is what the next frame's temporal deltas reference. */
-static void ps_capture_ref(PsRef *cur, const SbrFrameData *fd)
+static void ps_capture_ref(PsRef *cur, const PsFrame *fd)
 {
     int e = fd->ps_num_env == 2;
     memcpy(cur->iid, e ? fd->ps_env2.iid : fd->iid, sizeof(cur->iid));
@@ -296,13 +296,13 @@ static uint8_t ps_state_of(const PsRef *ref)
  * produces no access unit for the first LOOKAHEAD_DEPTH ticks, so frame k is written
  * as access unit k + 1 and that is the frameCount whose header cadence it sees. */
 #define PS_WRITE_LAG (SBR_FRAME_FIFO - 1 - LOOKAHEAD_DEPTH)
-static int ps_header_due(const SBRInfo *sbr)
+static int ps_header_due(const SbrStereo *stereo)
 {
-    return (sbr->psAnalyzed + PS_WRITE_LAG) % SBR_HEADER_PERIOD == 0;
+    return (stereo->analyzed + PS_WRITE_LAG) % SBR_HEADER_PERIOD == 0;
 }
 
 /* A temporal reference is unusable across headers and band-mode changes. */
-static const PsRef *ps_usable_ref(const PsRef *ref, int header, const SbrFrameData *fd)
+static const PsRef *ps_usable_ref(const PsRef *ref, int header, const PsFrame *fd)
 {
     return (ref->valid && !header && ref->band_mode == fd->ps_band_mode) ? ref : NULL;
 }
@@ -311,9 +311,9 @@ static const PsRef *ps_usable_ref(const PsRef *ref, int header, const SbrFrameDa
  * header, so it must restate the state the decoder holds -- same grid and band count, ICC and
  * extension as they stand -- with flat parameters and no phase, or the next frame's header-less
  * bits would be read under the wrong layout. */
-void PsNoteSilence(SBRInfo *sbr, SbrFrameData *fd)
+void PsNoteSilence(SbrStereo *stereo, PsFrame *fd)
 {
-    const PsRef *held = &sbr->psPred;
+    const PsRef *held = &stereo->pred;
     if (held->valid) {
         fd->ps_band_mode = held->band_mode;
         fd->enable_icc = held->icc_on;
@@ -321,17 +321,17 @@ void PsNoteSilence(SBRInfo *sbr, SbrFrameData *fd)
     }
     fd->enable_phase = 0;
     fd->ps_send_header = 0;
-    ps_capture_ref(&sbr->psPred, fd);
-    sbr->psAnalyzed++;
+    ps_capture_ref(&stereo->pred, fd);
+    stereo->analyzed++;
 }
 
-void PsAnalyze(SBRInfo *sbr, struct SignalAnalysis *sa, SbrFrameData *fd)
+void PsAnalyze(SbrStereo *stereo, PsFrame *fd)
 {
-    fd->ps_band_mode = sbr->psNumEnv == 1 ? 0 : 1;
+    fd->ps_band_mode = stereo->numEnv == 1 ? 0 : 1;
     int bands = fd->ps_band_mode ? PS_BANDS : PS_LOW_BANDS;
     int phases = fd->ps_band_mode ? PS_PHASE_BANDS : PS_LOW_PHASE_BANDS;
     /* Save low-rate core bits with one envelope and ten parameter bands. */
-    fd->ps_num_env = sbr->psNumEnv;
+    fd->ps_num_env = stereo->numEnv;
     float energy[2][64], crossReal[64], crossImag[64];
     PsFrameParams params = {0};
     fd->enable_icc = fd->enable_phase = 0;
@@ -342,10 +342,10 @@ void PsAnalyze(SBRInfo *sbr, struct SignalAnalysis *sa, SbrFrameData *fd)
         for (int p = e * 4 / fd->ps_num_env; p < (e + 1) * 4 / fd->ps_num_env; p++)
             for (int k = 0; k < PS_BANDS; k++) {
                 int b = fd->ps_band_mode ? k : k / 2;
-                energy[0][b] += sa->psE[0][p][k];
-                energy[1][b] += sa->psE[1][p][k];
-                crossReal[b] += sa->psCross[p][k];
-                crossImag[b] += sa->psCrossIm[p][k];
+                energy[0][b] += stereo->energy[0][p][k];
+                energy[1][b] += stereo->energy[1][p][k];
+                crossReal[b] += stereo->cross[p][k];
+                crossImag[b] += stereo->crossIm[p][k];
             }
         ps_analyze_frame(energy, crossReal, crossImag, &params, bands, phases);
         fd->enable_icc |= params.enable_icc;
@@ -357,27 +357,27 @@ void PsAnalyze(SBRInfo *sbr, struct SignalAnalysis *sa, SbrFrameData *fd)
     }
 
     /* The first analyzed frame follows the silent priming payloads, not nothing. */
-    if (sbr->psAnalyzed == 0 && !sbr->psPred.valid)
-        sbr->psPred.valid = 1; /* the silent priming payload has no ICC and no extension */
-    const PsRef held = sbr->psPred;
-    const PsRef *prev_ref = ps_usable_ref(&sbr->psPred, ps_header_due(sbr), fd);
+    if (stereo->analyzed == 0 && !stereo->pred.valid)
+        stereo->pred.valid = 1; /* the silent priming payload has no ICC and no extension */
+    const PsRef held = stereo->pred;
+    const PsRef *prev_ref = ps_usable_ref(&stereo->pred, ps_header_due(stereo), fd);
 
     fd->ps_pred_used = prev_ref != NULL;
     fd->ps_pred_state = ps_state_of(&held);
     /* The first analyzed frame also restates the state, so the chain never depends on the
      * seed matching the priming payloads. */
-    int mandatory = ps_header_due(sbr) || sbr->psAnalyzed == 0;
+    int mandatory = ps_header_due(stereo) || stereo->analyzed == 0;
 
     /* ICC follows the frame outright (holding it on and sending zeros measured no better);
      * the extension lingers one frame so the decoder sees phase cleared first. */
     int icc = fd->enable_icc, want_ext = fd->enable_phase;
-    int ext = want_ext || (held.ext_on && sbr->psExtIdle < PS_EXT_HOLD);
-    sbr->psExtIdle = ext && !want_ext ? sbr->psExtIdle + 1 : 0;
+    int ext = want_ext || (held.ext_on && stereo->extIdle < PS_EXT_HOLD);
+    stereo->extIdle = ext && !want_ext ? stereo->extIdle + 1 : 0;
     fd->ps_ext = ext;
     fd->ps_send_header = mandatory || fd->ps_band_mode != held.band_mode || icc != held.icc_on ||
                          ext != held.ext_on;
-    ps_capture_ref(&sbr->psPred, fd);
-    sbr->psAnalyzed++;
+    ps_capture_ref(&stereo->pred, fd);
+    stereo->analyzed++;
 }
 
 /* Avoid cancellation in the mono sum while preserving mean stereo energy. */
@@ -385,20 +385,15 @@ static void ps_stereo_energy(const float *left, const float *right, int n, doubl
                              double *er, double *ec)
 {
     /* The products are exact in double; the sums are what is latency-bound. Four independent
-     * accumulators break that chain and vectorize, at the cost of regrouping the rounding. */
+     * accumulators break that chain and vectorize, at the cost of regrouping the rounding.
+     * n is a multiple of four. */
     double l[4] = {0}, r[4] = {0}, cross[4] = {0};
-    int i = 0;
-    for (; i + 4 <= n; i += 4)
+    for (int i = 0; i < n; i += 4)
         for (int j = 0; j < 4; j++) {
             l[j] += (double)left[i + j] * left[i + j];
             r[j] += (double)right[i + j] * right[i + j];
             cross[j] += (double)left[i + j] * right[i + j];
         }
-    for (int j = 0; i < n; i++, j++) {
-        l[j] += (double)left[i] * left[i];
-        r[j] += (double)right[i] * right[i];
-        cross[j] += (double)left[i] * right[i];
-    }
     *el = (l[0] + l[1]) + (l[2] + l[3]);
     *er = (r[0] + r[1]) + (r[2] + r[3]);
     *ec = (cross[0] + cross[1]) + (cross[2] + cross[3]);
@@ -471,10 +466,8 @@ static bool ps_carrier_spectrum(const float *__restrict lf, const float *__restr
         float ri = 0.5f * (lf[m] - lf[k]);
         unreliable |= ps_carrier_bin(lr, li, rr, ri, &re[k], &im[k], 1);
     }
-    for (int k = 1; k < 256; k++) {
-        work[k] = re[k];
-        work[k + 512] = im[k];
-    }
+    memcpy(work + 1, re + 1, 255 * sizeof(float));
+    memcpy(work + 513, im + 1, 255 * sizeof(float));
     for (int k = 1; k < 256; k++) {
         work[512 - k] = re[k];
         work[1024 - k] = -im[k];
@@ -482,10 +475,26 @@ static bool ps_carrier_spectrum(const float *__restrict lf, const float *__restr
     return !unreliable;
 }
 
+/* The same from separate transforms, for channels that nearly cancel. Inputs hold
+ * the previous hop and history the current one. */
+static void ps_carrier_apart(const PsCarrier *state, float *const inputs[2], float *lf, float *work)
+{
+    float rf[1024] = {0};
+    float *spectra[2] = {lf, rf};
+    for (int ch = 0; ch < 2; ch++) {
+        for (int i = 0; i < 256; i++) {
+            work[i] = inputs[ch][i] * state->window[i];
+            work[i + 256] = state->history[ch][i] * state->window[i + 256];
+        }
+        memset(work + 512, 0, 512 * sizeof(float));
+        fft(work, spectra[ch], FFT_LOGM_LONG);
+    }
+    ps_carrier_spectrum(lf, rf, work, false);
+}
+
 void PsSpectralDownmix(PsCarrier *state, float *left, float *right, float *carrier, int n)
 {
-    float *work = state->work;
-    float *lf = state->leftSpectrum;
+    float work[1024], lf[1024];
     if (!state->initialized) {
         for (int i = 0; i < 512; i++)
             state->window[i] = 0.5f - 0.5f * cosf(2.0f * 3.14159265358979323846f * i / 512);
@@ -510,31 +519,25 @@ void PsSpectralDownmix(PsCarrier *state, float *left, float *right, float *carri
             }
         }
         fft(work, lf, FFT_LOGM_LONG);
-        if (!ps_carrier_spectrum(lf, lf, work, true)) {
-            float rf[1024] = {0};
-            float *spectra[2] = {lf, rf};
-            /* Inputs hold the previous hop and history the current one; rebuild
-             * the windowed channels from them. */
-            for (int ch = 0; ch < 2; ch++) {
-                for (int i = 0; i < 256; i++) {
-                    work[i] = inputs[ch][i] * state->window[i];
-                    work[i + 256] = state->history[ch][i] * state->window[i + 256];
-                }
-                memset(work + 512, 0, 512 * sizeof(float));
-                fft(work, spectra[ch], FFT_LOGM_LONG);
-            }
-            ps_carrier_spectrum(lf, rf, work, false);
-        }
+        if (!ps_carrier_spectrum(lf, lf, work, true))
+            ps_carrier_apart(state, inputs, lf, work);
         fft(work, lf, FFT_LOGM_LONG);
         for (int i = 0; i < 256; i++) {
             float w0 = state->window[i], w1 = state->window[i + 256];
-            carrier[offset + i] = (state->overlap[i] + lf[i] * (w0 / 512)) * state->invWindowPower[i];
+            lf[i] = (state->overlap[i] + lf[i] * (w0 / 512)) * state->invWindowPower[i];
             state->overlap[i] = lf[i + 256] * (w1 / 512);
         }
+        if (state->mixing)
+            for (int i = 0; i < 256; i++) {
+                float original = state->gain * (state->weight * inputs[0][i] + (1 - state->weight) * inputs[1][i]);
+                lf[i] = state->blend * lf[i] + (1 - state->blend) * original;
+            }
+        /* Only now, as carrier may be left. */
+        memcpy(carrier + offset, lf, 256 * sizeof(float));
     }
 }
 
-static int ps_phase_body(const SbrFrameData *fd, BitStream *bs, const PsRef *ref)
+static int ps_phase_body(const PsFrame *fd, BitStream *bs, const PsRef *ref)
 {
     /* Two reserved zero bits, then the phase enable flag. */
     PutBit(bs, fd->enable_phase, 3);
@@ -566,7 +569,7 @@ static int ps_phase_body(const SbrFrameData *fd, BitStream *bs, const PsRef *ref
 }
 
 /* The byte count precedes the body, so it is sized by a counting pass first. */
-static int ps_write_phase(const SbrFrameData *fd, BitStream *bs, const PsRef *ref)
+static int ps_write_phase(const PsFrame *fd, BitStream *bs, const PsRef *ref)
 {
     BitStream count;
     ps_counter(&count);
@@ -585,7 +588,7 @@ typedef struct {
     int header, iid, icc, ext, pad;
 } PsBitSplit;
 
-static int ps_write(const SbrFrameData *fd, BitStream *bs, const PsRef *ref, PsBitSplit *split,
+static int ps_write(const PsFrame *fd, BitStream *bs, const PsRef *ref, PsBitSplit *split,
                     int force_header)
 {
     /* Index 0 would mean no envelope, i.e. hold the previous image. */
@@ -643,51 +646,54 @@ static int ps_write(const SbrFrameData *fd, BitStream *bs, const PsRef *ref, PsB
     return n + pad;
 }
 
-int PsWrite(const SbrFrameData *fd, BitStream *bs, const PsRef *ref)
+int PsWrite(const PsFrame *fd, BitStream *bs, const PsRef *ref)
 {
     return ps_write(fd, bs, ref, NULL, 0);
 }
 
 /* Configuration and carrier work run once per frame, outside the QMF kernels. */
-void PsConfigure(SBRInfo *sbr, bool active, unsigned long bitrate, int rateLimited)
+bool PsConfigure(SBRInfo *sbr, bool active, unsigned long bitrate, int rateLimited)
 {
-    sbr->is_he_v2 = active;
-    sbr->psNumEnv = rateLimited && bitrate <= PS_LOW_RATE_MAX_BITRATE ? 1 : 2;
+    if (!active)
+        return true;
+    sbr->stereo = (SbrStereo *)AllocMemory(sizeof(*sbr->stereo));
+    if (!sbr->stereo)
+        return false;
+    memset(sbr->stereo, 0, sizeof(*sbr->stereo));
+    sbr->stereo->numEnv = rateLimited && bitrate <= PS_LOW_RATE_MAX_BITRATE ? 1 : 2;
+    return true;
 }
 
-void PsPrepareCarrier(SBRContext *sCtx, float *fullPtrs[])
+void PsMeasureCarrier(SbrStereo *stereo, float *delayed[])
 {
-    float *spectralCarrier = sCtx->psSpectralCarrier;
-    PsSpectralDownmix(&sCtx->psCarrier, fullPtrs[0], fullPtrs[1], spectralCarrier, 2 * FRAME_LEN);
+    PsCarrier *state = &stereo->carrier;
     double l, r, cross;
-    ps_stereo_energy(fullPtrs[0], fullPtrs[1], 2 * FRAME_LEN, &l, &r, &cross);
-    sCtx->psCarrier.smoothL = 0.9 * sCtx->psCarrier.smoothL + l;
-    sCtx->psCarrier.smoothR = 0.9 * sCtx->psCarrier.smoothR + r;
-    sCtx->psCarrier.smoothCross = 0.9 * sCtx->psCarrier.smoothCross + cross;
-    double rho = sCtx->psCarrier.smoothCross /
-                 (sqrt(sCtx->psCarrier.smoothL * sCtx->psCarrier.smoothR) + 1e-20);
-    float blend = (float)fmax(0, fmin(1, (0.99 - rho) / 0.005));
+    ps_stereo_energy(delayed[0], delayed[1], 2 * FRAME_LEN, &l, &r, &cross);
+    state->smoothL = 0.9 * state->smoothL + l;
+    state->smoothR = 0.9 * state->smoothR + r;
+    state->smoothCross = 0.9 * state->smoothCross + cross;
+    double rho = state->smoothCross / (sqrt(state->smoothL * state->smoothR) + 1e-20);
+    state->blend = (float)fmax(0, fmin(1, (0.99 - rho) / 0.005));
     /* The time-domain carrier only matters for nearly identical channels. */
-    if (blend < 1) {
-        float w, gain = ps_downmix_gain(l, r, cross, &w);
-        for (int i = 0; i < 2 * FRAME_LEN; i++) {
-            float original = gain * (w * fullPtrs[0][i] + (1 - w) * fullPtrs[1][i]);
-            spectralCarrier[i] = blend * spectralCarrier[i] + (1 - blend) * original;
-        }
-    }
+    state->mixing = state->blend < 1;
+    if (state->mixing)
+        state->gain = ps_downmix_gain(l, r, cross, &state->weight);
 }
 
-void PsCommitCarrier(SBRContext *sCtx, float *output)
+void PsCommitCarrier(const SBRInfo *sbr, float *channels[])
 {
-    memcpy(output, sCtx->psSpectralCarrier, sizeof(sCtx->psSpectralCarrier));
+    float *output = channels[0];
+    PsSpectralDownmix(&sbr->stereo->carrier, output, channels[1], output, 2 * FRAME_LEN);
 }
 
 /* Keep dry runs and retries on the preceding access unit's reference. */
-void PsWriteExtension(SBRInfo *sbr, const SbrFrameData *fd, BitStream *bs)
+void PsWriteExtension(SBRInfo *sbr, const SbrFrameData *frame, BitStream *bs)
 {
+    SbrStereo *stereo = sbr->stereo;
+    const PsFrame *fd = PsFrameOf(frame);
     /* Mirror the SBR envelope reference parity: dry runs and core retries
      * may overwrite the current slot but never the previous access unit. */
-    const PsRef *ref = ps_usable_ref(&sbr->psRef[~sbr->frameCount & 1], sbr->sendHeaderThisFrame, fd);
+    const PsRef *ref = ps_usable_ref(&stereo->ref[~sbr->frameCount & 1], sbr->sendHeaderThisFrame, fd);
     BitStream count;
     ps_counter(&count);
     int psBits = ps_write(fd, &count, ref, NULL, sbr->sendHeaderThisFrame);
@@ -696,19 +702,21 @@ void PsWriteExtension(SBRInfo *sbr, const SbrFrameData *fd, BitStream *bs)
     PutBit(bs, psBytes < 15 ? psBytes : 15, 4);
     if (psBytes >= 15) PutBit(bs, psBytes - 15, 8);
     ps_write(fd, bs, ref, NULL, sbr->sendHeaderThisFrame);
-    ps_capture_ref(&sbr->psRef[sbr->frameCount & 1], fd);
+    ps_capture_ref(&stereo->ref[sbr->frameCount & 1], fd);
 }
 
 #ifdef FAAC_STATS
-void PsCountFrame(const SBRInfo *sbr, const SbrFrameData *fd, int id_aac)
+void PsCountFrame(const SBRInfo *sbr, const SbrFrameData *frame, int id_aac)
 {
+    const SbrStereo *stereo = sbr->stereo;
+    const PsFrame *fd = PsFrameOf(frame);
     /* The PS core is a mono SCE, so the element type says nothing about PS here. */
     (void)id_aac;
     if (!PsIsActive(sbr)) return;
-    const PsRef *ref = ps_usable_ref(&sbr->psRef[~sbr->frameCount & 1], sbr->sendHeaderThisFrame, fd);
+    const PsRef *ref = ps_usable_ref(&stereo->ref[~sbr->frameCount & 1], sbr->sendHeaderThisFrame, fd);
     g_faacStats.psFrames++;
     /* Analysis chose its quantizer against the predecessor it assumed; the writer must agree. */
-    const PsRef *raw = &sbr->psRef[~sbr->frameCount & 1];
+    const PsRef *raw = &stereo->ref[~sbr->frameCount & 1];
     if ((ref != NULL) != fd->ps_pred_used ||
         (!sbr->sendHeaderThisFrame && raw->valid && ps_state_of(raw) != fd->ps_pred_state))
         g_faacStats.psRefMismatchFrames++;

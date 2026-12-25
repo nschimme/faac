@@ -27,8 +27,7 @@
 #define PS_LOW_RATE_MAX_BITRATE 16000 /* total bits/s, explicit bitrate only */
 
 struct SBRInfo;
-struct SBRContext;
-struct SignalAnalysis;
+struct SbrStereo;
 struct SbrFrameData;
 struct BitStream;
 
@@ -43,51 +42,69 @@ typedef struct PsHybrid {
     int initialized;
 } PsHybrid;
 
-void PsHybridAnalyze(PsHybrid *, float[2][3][44][2], float[2][4][64], float[4][64],
-                     float[4][64], int);
+void PsHybridAnalyze(PsHybrid *, float[2][3][44][2], float[2][4][PS_BANDS],
+                     float[4][PS_BANDS], float[4][PS_BANDS], int);
 
 typedef struct PsCarrier {
     float history[2][256], overlap[256], window[512], invWindowPower[256];
-    float work[1024], leftSpectrum[1024];
     int initialized;
+    /* how much of the frame is mixed in time instead: see PsMeasureCarrier */
+    bool mixing;
+    float blend, gain, weight;
     double smoothL, smoothR, smoothCross;
 } PsCarrier;
 
 void PsSpectralDownmix(PsCarrier *, float *, float *, float *, int);
 void PsDownmix(float *, const float *, int);
 
+#if FAAC_ENCODER_PS
+/* One frame's coded parameters. */
+typedef struct PsFrame {
+    int8_t iid[PS_BANDS];
+    int8_t icc[PS_BANDS];
+    uint8_t enable_icc;
+    int8_t ipd[PS_PHASE_BANDS], opd[PS_PHASE_BANDS];
+    uint8_t enable_phase;
+    uint8_t ps_num_env;
+    uint8_t ps_band_mode;
+    /* Predecessor PsAnalyze costed against; PsCountFrame checks the writer agrees. */
+    uint8_t ps_pred_used, ps_pred_state;
+    /* Decoder-held PS header state (IID grid, ICC data, extension) is restated only when
+     * it changes or at a random-access point; ps_send_header says this frame does so.
+     * enable_icc and ps_ext are that held state, not whether the frame has anything to say. */
+    uint8_t ps_send_header, ps_ext;
+    /* Second envelope; the first lives in the arrays above. */
+    struct {
+        int8_t iid[PS_BANDS], icc[PS_BANDS];
+        int8_t ipd[PS_PHASE_BANDS], opd[PS_PHASE_BANDS];
+    } ps_env2;
+} PsFrame;
+
 /* Pass the preceding envelope for temporal deltas, or NULL when band modes differ. */
-int PsWrite(const struct SbrFrameData *, struct BitStream *, const PsRef *);
+int PsWrite(const PsFrame *, struct BitStream *, const PsRef *);
+#endif
 
 /* SBR integration hooks. Disabled builds inline these away and omit PS storage.
  * Carrier and extension hooks require the caller to check PsIsActive first. */
 #if FAAC_ENCODER_PS
-void PsConfigure(struct SBRInfo *, bool, unsigned long, int);
-void PsPrepareCarrier(struct SBRContext *, float *[]);
-void PsCommitCarrier(struct SBRContext *, float *);
-void PsAnalyze(struct SBRInfo *, struct SignalAnalysis *, struct SbrFrameData *);
-void PsNoteSilence(struct SBRInfo *, struct SbrFrameData *);
+/* Allocates the stereo state if the stream needs it; false without memory. */
+bool PsConfigure(struct SBRInfo *, bool, unsigned long, int);
+/* Chooses the mix of a frame from its channels, PS_CARRIER_DELAY samples late. */
+void PsMeasureCarrier(struct SbrStereo *, float *[]);
+/* Puts the carrier in place of the left of the two undelayed channels. */
+void PsCommitCarrier(const struct SBRInfo *, float *[]);
+void PsAnalyze(struct SbrStereo *, PsFrame *);
+void PsNoteSilence(struct SbrStereo *, PsFrame *);
 void PsWriteExtension(struct SBRInfo *, const struct SbrFrameData *, struct BitStream *);
 #else
-static inline void PsConfigure(struct SBRInfo *sbr, bool active, unsigned long bitrate, int rateLimited)
+static inline bool PsConfigure(struct SBRInfo *sbr, bool active, unsigned long bitrate, int rateLimited)
 {
     (void)sbr; (void)active; (void)bitrate; (void)rateLimited;
+    return true;
 }
-static inline void PsPrepareCarrier(struct SBRContext *ctx, float *input[])
+static inline void PsCommitCarrier(const struct SBRInfo *sbr, float *channels[])
 {
-    (void)ctx; (void)input;
-}
-static inline void PsCommitCarrier(struct SBRContext *ctx, float *output)
-{
-    (void)ctx; (void)output;
-}
-static inline void PsAnalyze(struct SBRInfo *sbr, struct SignalAnalysis *sa, struct SbrFrameData *fd)
-{
-    (void)sbr; (void)sa; (void)fd;
-}
-static inline void PsNoteSilence(struct SBRInfo *sbr, struct SbrFrameData *fd)
-{
-    (void)sbr; (void)fd;
+    (void)sbr; (void)channels;
 }
 static inline void PsWriteExtension(struct SBRInfo *sbr, const struct SbrFrameData *fd, struct BitStream *bs)
 {

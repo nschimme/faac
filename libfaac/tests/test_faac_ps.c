@@ -19,6 +19,7 @@
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "sbr_internal.h"
@@ -33,7 +34,7 @@
 faacEncStats g_faacStats;
 #endif
 
-static int write_checked(const SbrFrameData *fd, const PsRef *ref, int offset)
+static int write_checked(const PsFrame *fd, const PsRef *ref, int offset)
 {
     unsigned char first[512] = {0}, second[512] = {0};
     BitStream counter;
@@ -54,7 +55,7 @@ static int write_checked(const SbrFrameData *fd, const PsRef *ref, int offset)
 }
 
 /* The IID mode field of the PS header: bits 3..1 of the first byte. */
-static int emitted_iid_mode(const SbrFrameData *fd, const PsRef *ref)
+static int emitted_iid_mode(const PsFrame *fd, const PsRef *ref)
 {
     unsigned char data[512] = {0};
     BitStream bs;
@@ -95,7 +96,7 @@ static void decode_df_iid(const unsigned char *d, int bands, const PsHuffPackedE
 
 static void test_ps_write(void)
 {
-    SbrFrameData fd = {0};
+    PsFrame fd = {0};
     fd.ps_send_header = 1;
     fd.ps_ext = 1;
 
@@ -246,8 +247,8 @@ static void test_ps_write(void)
 /* Two-FFT, full-spectrum carrier as the numerical reference. */
 static void reference_spectral_downmix(PsCarrier *state, float *left, float *right, float *carrier, int n)
 {
-    float *work = state->work;
-    float *lf = state->leftSpectrum;
+    float work[1024];
+    float lf[1024];
     float rf[1024] = {0};
     if (!state->initialized) {
         for (int i = 0; i < 512; i++)
@@ -395,7 +396,9 @@ static void test_spectral_carrier(void)
 static void test_carrier_blend(void)
 {
     enum { N = 2 * FRAME_LEN };
-    SBRContext actual = {0};
+    static SbrStereo actual;
+    static SBRInfo info;
+    info.stereo = &actual;
     PsCarrier reference = {0};
     unsigned seed = 42;
     int pure_time = 0, pure_spectral = 0, mixed = 0;
@@ -415,9 +418,10 @@ static void test_carrier_blend(void)
             right[i] = ref_right[i] = r;
         }
         float *inputs[2] = {left, right};
-        PsPrepareCarrier(&actual, inputs);
+        float *delayed[2] = {ref_left, ref_right};
         PsSpectralDownmix(&reference, ref_left, ref_right, expected, N);
-        assert(memcmp(left, ref_left, sizeof(left)) == 0);
+        PsMeasureCarrier(&actual, delayed);
+        PsCommitCarrier(&info, inputs);
         assert(memcmp(right, ref_right, sizeof(right)) == 0);
         memcpy(original, ref_left, sizeof(original));
         PsDownmix(original, ref_right, N);
@@ -437,7 +441,7 @@ static void test_carrier_blend(void)
         mixed += blend > 0 && blend < 1;
         for (int i = 0; i < N; i++) {
             expected[i] = blend * expected[i] + (1 - blend) * original[i];
-            assert(fabsf(actual.psSpectralCarrier[i] - expected[i]) <= 1e-5f * (1.0f + fabsf(expected[i])));
+            assert(fabsf(left[i] - expected[i]) <= 1e-5f * (1.0f + fabsf(expected[i])));
         }
     }
     assert(pure_time && pure_spectral && mixed);
@@ -446,26 +450,26 @@ static void test_carrier_blend(void)
 /* A drain payload carries no header, so it must restate whatever the decoder holds. */
 static void test_silence_holds_state(void)
 {
-    SBRInfo sbr = {0};
-    sbr.psPred.valid = 1;
-    sbr.psPred.band_mode = 1;
-    sbr.psPred.icc_on = 1;
-    sbr.psPred.ext_on = 1;
-    SbrFrameData fd = {0};
+    static SbrStereo stereo;
+    stereo.pred.valid = 1;
+    stereo.pred.band_mode = 1;
+    stereo.pred.icc_on = 1;
+    stereo.pred.ext_on = 1;
+    PsFrame fd = {0};
     fd.enable_phase = 1;
     fd.ps_send_header = 1;
-    PsNoteSilence(&sbr, &fd);
+    PsNoteSilence(&stereo, &fd);
     assert(fd.ps_band_mode == 1);
     assert(fd.enable_icc == 1 && fd.ps_ext == 1);
     assert(fd.enable_phase == 0 && fd.ps_send_header == 0);
-    assert(sbr.psPred.valid && sbr.psPred.band_mode == 1 && sbr.psPred.icc_on == 1);
-    assert(sbr.psAnalyzed == 1);
+    assert(stereo.pred.valid && stereo.pred.band_mode == 1 && stereo.pred.icc_on == 1);
+    assert(stereo.analyzed == 1);
 }
 
 /* A frame without a header restates nothing: the flag is clear and the saved bits are real. */
 static void test_ps_header_omission(void)
 {
-    SbrFrameData fd = {0};
+    PsFrame fd = {0};
     fd.ps_num_env = 1;
     fd.enable_icc = 1;
     fd.ps_ext = 1;
@@ -489,7 +493,7 @@ static void test_ps_header_omission(void)
         assert(bits_with - bits_without >= 8 && bits_with - bits_without <= 16);
 
         /* The extension off drops its size field and body (a byte at least). */
-        SbrFrameData off = fd;
+        PsFrame off = fd;
         off.ps_ext = 0;
         off.enable_phase = 0;
         assert(PsWrite(&off, &bs, NULL) + 8 <= bits_without);
@@ -499,23 +503,25 @@ static void test_ps_header_omission(void)
 /* Counting passes and CBR retries must keep the previous access unit intact. */
 static void test_extension_retry(void)
 {
-    SBRInfo sbr = {0};
-    SbrFrameData fd = {0};
-    fd.ps_num_env = 2;
-    fd.enable_icc = 1;
-    fd.enable_phase = 1;
-    fd.ps_ext = 1;
-    fd.ps_send_header = 1;
+    static SbrStereo stereo;
+    SBRInfo sbr = {.stereo = &stereo};
+    SbrFrameData *frame = calloc(1, sizeof(*frame) + 2 * sizeof(frame->ch[0]));
+    assert(frame);
+    PsFrame *fd = PsFrameOf(frame);
+    fd->ps_num_env = 2;
+    fd->enable_icc = 1;
+    fd->enable_phase = 1;
+    fd->ps_ext = 1;
+    fd->ps_send_header = 1;
     for (int band_mode = 0; band_mode <= 1; band_mode++) {
-        fd.ps_band_mode = band_mode;
+        fd->ps_band_mode = band_mode;
         for (int b = 0; b < PS_BANDS; b++) {
-            fd.iid[b] = b % 7;
-            fd.ps_env2.iid[b] = (b + 1) % 7;
+            fd->iid[b] = b % 7;
+            fd->ps_env2.iid[b] = (b + 1) % 7;
         }
         for (int parity = 0; parity < 2; parity++) {
             sbr.frameCount = parity;
-            sbr.is_he_v2 = 1;
-            PsRef *previous = &sbr.psRef[~parity & 1];
+            PsRef *previous = &stereo.ref[~parity & 1];
             memset(previous, 0, sizeof(*previous));
             previous->valid = 1;
             previous->band_mode = band_mode;
@@ -525,18 +531,19 @@ static void test_extension_retry(void)
                 unsigned char first[512], retry[512];
                 BitStream dry, bs;
                 InitBitStream(&dry, NULL, sizeof(first));
-                PsWriteExtension(&sbr, &fd, &dry);
+                PsWriteExtension(&sbr, frame, &dry);
                 InitBitStream(&bs, first, sizeof(first));
-                PsWriteExtension(&sbr, &fd, &bs);
+                PsWriteExtension(&sbr, frame, &bs);
                 assert(bs.currentBit == dry.currentBit);
                 InitBitStream(&bs, retry, sizeof(retry));
-                PsWriteExtension(&sbr, &fd, &bs);
+                PsWriteExtension(&sbr, frame, &bs);
                 assert(bs.currentBit == dry.currentBit);
                 assert(memcmp(first, retry, sizeof(first)) == 0);
                 assert(memcmp(previous, &saved, sizeof(saved)) == 0);
             }
         }
     }
+    free(frame);
 }
 
 int main(void)

@@ -202,6 +202,9 @@ void SbrUpdate(SBRInfo *sbr, unsigned long bitRate)
 void SbrEnd(SBRInfo *sbr)
 {
     if (!sbr) return;
+#if FAAC_ENCODER_PS
+    FreeMemory(sbr->stereo);
+#endif
     FreeMemory(sbr);
 }
 
@@ -279,8 +282,7 @@ int SbrContextUpdateConfig(SBRContext *sCtx, int channels, unsigned long bitrate
 {
     sCtx->sbrInfo = SbrInit(channels, sCtx->fullSampleRate, bitrate);
     if (!sCtx->sbrInfo) return 0;
-    PsConfigure(sCtx->sbrInfo, IsPS(aacObjectType), bitrate, rateLimited);
-    return 1;
+    return PsConfigure(sCtx->sbrInfo, IsPS(aacObjectType), bitrate, rateLimited);
 }
 
 void SbrContextProcessFrame(SBRContext *sCtx, int numChannels, const bool *isLfe, int realPerCh, int flushTick, float *inputFifo[MAX_CHANNELS], float *heHalfRate[MAX_CHANNELS])
@@ -304,7 +306,9 @@ void SbrContextProcessFrame(SBRContext *sCtx, int numChannels, const bool *isLfe
             heHalfRate[channel] = rs->halfRate[channel];
         }
         sbr_frame_silence(fd, numChannels);
-        if (PsIsActive(sCtx->sbrInfo)) PsNoteSilence(sCtx->sbrInfo, fd);
+#if FAAC_ENCODER_PS
+        if (PsIsActive(sCtx->sbrInfo)) PsNoteSilence(sCtx->sbrInfo->stereo, PsFrameOf(fd));
+#endif
     } else {
         for (channel = 0; channel < (unsigned int)numChannels; channel++) {
             /* SBR finishes before the FIR overwrites the consumed FIFO front. */
@@ -322,11 +326,17 @@ void SbrContextProcessFrame(SBRContext *sCtx, int numChannels, const bool *isLfe
          * claims SBR_NUM_TIME_SLOTS, so normalizing a short frame over fewer slots
          * would inflate its levels, and the QMF-overlap save below reads the last
          * SBR_QMF_OVL_LEN_64 samples -- behind the buffer for a short frame. */
-        if (PsIsActive(sCtx->sbrInfo)) PsPrepareCarrier(sCtx, fullPtrs);
-        SbrAnalyze(sCtx->signalAnalysis, fullPtrs, numChannels, isLfe, 2 * FRAME_LEN, sCtx->sbrInfo);
+        float *analyzed[MAX_CHANNELS];
+        int delay = PsIsActive(sCtx->sbrInfo) ? PS_CARRIER_DELAY : 0;
+        for (channel = 0; channel < (unsigned int)numChannels; channel++)
+            analyzed[channel] = fullPtrs[channel] - delay;
+#if FAAC_ENCODER_PS
+        if (delay) PsMeasureCarrier(sCtx->sbrInfo->stereo, analyzed);
+#endif
+        SbrAnalyze(sCtx->signalAnalysis, analyzed, numChannels, isLfe, 2 * FRAME_LEN, sCtx->sbrInfo);
         SbrEncode(sCtx->sbrInfo, fullPtrs, numChannels, isLfe, 2 * FRAME_LEN, sCtx->signalAnalysis, fd);
         /* Dual-rate decimation: produces the halved-rate core signal. */
-        if (PsIsActive(sCtx->sbrInfo)) PsCommitCarrier(sCtx, rs->fullRate[0]);
+        if (PsIsActive(sCtx->sbrInfo)) PsCommitCarrier(sCtx->sbrInfo, fullPtrs);
         Resample(rs, 2 * FRAME_LEN);
     }
 }
@@ -483,7 +493,8 @@ static void sbr_quantize_envelopes(const SBRInfo *sbr, int nch, const bool *isLf
                     raw_level = clamp_int(raw_level, 0, fd->eff_amp_res ? 63 : 127);
                 else
                     raw_level = clamp_int(raw_level, prevLevel - dlav, prevLevel + dlav);
-                fd->ch[ch].envData[e][b] = prevLevel = raw_level;
+                prevLevel = raw_level;
+                fd->ch[ch].envData[e][b] = (int8_t)raw_level;
             }
         }
     }
@@ -494,16 +505,19 @@ void SbrEncode(SBRInfo *sbr, float *timeDomain[MAX_CHANNELS], int numChannels, c
 #if MAX_CHANNELS < 6
     (void)isLfe;
 #endif
+    int kept = SBR_QMF_HIST_LEN + (PsIsActive(sbr) ? PS_CARRIER_DELAY : 0);
     for (int ch = 0; ch < numChannels; ch++)
 #if MAX_CHANNELS >= 6
         if (!isLfe[ch])
 #endif
-            memcpy(sbr->ch[ch].qmfOvl64, timeDomain[ch] + numSamples - SBR_QMF_HIST_LEN, SBR_QMF_HIST_LEN * sizeof(float));
+            memcpy(timeDomain[ch] - kept, timeDomain[ch] + numSamples - kept, (size_t)kept * sizeof(float));
 
     sbr_adopt_envelope_grid(sa, fd);
     int coreChannels = numChannels;
     if (PsIsActive(sbr)) {
-        PsAnalyze(sbr, sa, fd);
+#if FAAC_ENCODER_PS
+        PsAnalyze(sbr->stereo, PsFrameOf(fd));
+#endif
         coreChannels = 1;
     }
     sbr_quantize_envelopes(sbr, coreChannels, isLfe, sa, fd);

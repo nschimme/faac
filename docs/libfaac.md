@@ -467,25 +467,25 @@ All encoder state is allocated at open and nothing while encoding or flushing. T
 5 for multichannel HE-AAC, 7 for mono HE-AAC, up to 14 for eight channels (the PCE
 is part of it).
 
-Indicative figures from an arm64 build at 48000 Hz with default options; they are
+Indicative figures from a 64-bit build at 48000 Hz with default options; they are
 not guarantees:
 
 | Configuration | Heap | Frame samples/channel | 16-bit input per call |
 |---|---|---|---|
-| Mono, AAC-LC | 154 KiB | 1024 | 2 KiB |
-| Stereo, AAC-LC | 187 KiB | 1024 | 4 KiB |
-| 5.1, AAC-LC | 319 KiB | 1024 | 12 KiB |
-| 7.1, AAC-LC | 385 KiB | 1024 | 16 KiB |
-| Mono, HE-AAC | 311 KiB | 2048 | 4 KiB |
-| Stereo, HE-AAC | 353 KiB | 2048 | 8 KiB |
+| Mono, AAC-LC | 50 KiB | 1024 | 2 KiB |
+| Stereo, AAC-LC | 90 KiB | 1024 | 4 KiB |
+| 5.1, AAC-LC | 250 KiB | 1024 | 12 KiB |
+| 7.1, AAC-LC | 330 KiB | 1024 | 16 KiB |
+| Mono, HE-AAC | 70 KiB | 2048 | 4 KiB |
+| Stereo, HE-AAC | 120 KiB | 2048 | 8 KiB |
 
 - Add the output buffer (`info.max_output_bytes`, 8 KiB in all rows) and your input
   buffer.
 - Shared tables are separate from the heap. Writable ones are built at first open
   and stay in static storage; measure static storage and stack on your target.
 - Sizes follow pointer width, alignment and options such as `-Dmax-channels`.
-- HE-AAC roughly doubles the heap (half-rate core plus SBR state); use
-  `FAAC_OBJ_LC` when RAM is tight.
+- HE-AAC takes about a third more heap than AAC-LC (half-rate core plus SBR
+  state), and twice the input buffer.
 - The core is single-precision float; double appears only in one-time table setup
   at open.
 

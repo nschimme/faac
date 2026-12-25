@@ -74,13 +74,13 @@ _Static_assert(272 + (2 * 12 + 1) + (2 * T_HUFF_ENV_LAV + 1) == SBR_ENV_CODES_LE
 
 /* Writes a run of envelope values, as time deltas against previous or as
  * frequency deltas along the run; -1 when one falls outside the book. */
-static int code_deltas(const int *values, const int *previous, int count, int time,
+static int code_deltas(const int8_t *values, const int8_t *previous, int count, int time,
                        const SbrDeltaBook *book, BitStream *bs)
 {
     int lav = time ? T_HUFF_ENV_LAV : book->lav;
     const uint16_t *tab = sbr_env_codes + book->offset + time * (2 * book->lav + 1) + lav;
     /* Frequency deltas run against the band before, and open with the first band as is. */
-    const int *ref = time ? previous : values;
+    const int8_t *ref = time ? previous : values;
     int first = !time;
 
     if (first) PutBit(bs, values[0], book->start);
@@ -99,23 +99,21 @@ static void couple_envelopes(SBRInfo *sbr, const SbrFrameData *fd, int ch0)
 {
     int amp = fd->eff_amp_res;
     int pan = amp ? 12 : 24;
-    const int *restrict left = fd->ch[ch0].envData[0], *restrict right = fd->ch[ch0 + 1].envData[0];
-    int *restrict level = sbr->cpl[0].envData[0], *restrict balance = sbr->cpl[1].envData[0];
+    const int8_t *restrict left = fd->ch[ch0].envData[0], *restrict right = fd->ch[ch0 + 1].envData[0];
+    int8_t *restrict level = sbr->cpl[0].envData[0], *restrict balance = sbr->cpl[1].envData[0];
 
-    /* Every slot rather than just the frame's bands: the fixed trip count
-     * compiles to a fraction of the code, and the rest is never read. */
-    for (int b = 0; b < SBR_MAX_ENVELOPES * SBR_MAX_BANDS; b++) {
+    for (int b = 0; b < fd->numEnvelopes * SBR_MAX_BANDS; b++) {
         int l = left[b], r = right[b];
         int d = l > r ? l - r : r - l;
         /* the louder side plus log2((1 + 2^-d) / 2) in level steps, rounded */
-        level[b] = (l > r ? l : r) - (d >= 2) - (!amp && d >= 5);
-        balance[b] = (clamp_int(pan + l - r, 0, 2 * pan) + 1) >> 1;
+        level[b] = (int8_t)((l > r ? l : r) - (d >= 2) - (!amp && d >= 5));
+        balance[b] = (int8_t)((clamp_int(pan + l - r, 0, 2 * pan) + 1) >> 1);
     }
 }
 
 /* What envelope e of channel ch is coded against in time: the one before it,
  * or for the first the channel's last written one. */
-static const int *env_ref(const SBRInfo *sbr, const SbrEnvData *env, int ch, int e)
+static const int8_t *env_ref(const SBRInfo *sbr, const SbrEnvData *env, int ch, int e)
 {
     return e ? env->envData[e - 1] : sbr->ch[ch].ref[~sbr->frameCount & 1].env;
 }
@@ -133,8 +131,8 @@ static int choose_dt(const SBRInfo *sbr, const SbrFrameData *fd, const SbrEnvDat
         for (int t = 0; t <= (e || linked); t++) {
             int lav = t ? T_HUFF_ENV_LAV : book->lav;
             const uint16_t *tab = sbr_env_codes + book->offset + t * (2 * book->lav + 1) + lav;
-            const int *values = env->envData[e];
-            const int *ref = t ? env_ref(sbr, env, ch, e) : values;
+            const int8_t *values = env->envData[e];
+            const int8_t *ref = t ? env_ref(sbr, env, ch, e) : values;
             uint32_t bits = t ? 0 : book->start;
             int i = !t, nb = sbr->numBands;
             for (; i < nb; i++) {
@@ -209,7 +207,7 @@ static int put_channels(SBRInfo *sbr, const SbrFrameData *fd, BitStream *bs, int
 
     for (int ch = 0; ch < nch; ch++) {
         SbrEnvRef *cur = &sbr->ch[ch0 + ch].ref[sbr->frameCount & 1];
-        memcpy(cur->env, env[ch].envData[n_env - 1], nb * sizeof(int));
+        memcpy(cur->env, env[ch].envData[n_env - 1], (size_t)nb);
         cur->nb = nb;
         cur->ampRes = fd->eff_amp_res;
         cur->coupled = coupled;
