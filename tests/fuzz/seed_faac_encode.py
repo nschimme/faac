@@ -29,7 +29,7 @@ def main():
         # rate-control selector 1 is VBR and 2 is CBR.
         flags = (3 << 2) | (1 << 12) | ((2 if cbr else 1) << 17)
         # bit_rate is whole-stream; the non-CBR seed rides VBR with bit_rate 0.
-        header = struct.pack(">IBBHHH", flags, 8, 2,
+        header = struct.pack(">IBBHHH", flags, 8, 1,
                              0 if not cbr else rate_per_channel // 2,
                              0,
                              100 if not cbr else 0)
