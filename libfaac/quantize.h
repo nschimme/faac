@@ -41,6 +41,8 @@ typedef struct
     /* HE below the tuned profile's reach, at a set rate, takes the onset gain
      * to the power 3/4. */
     int onset_soften;
+    /* HE core only: on LC the pre-echo boost costs more quality than it buys. */
+    int pre_echo;
 } AACQuantCfg;
 
 /* Rounding bias for the x^(3/4) quantization: 0.4054f minimizes average
