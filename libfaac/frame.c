@@ -210,7 +210,8 @@ int faacEncApplyConfig(faacEncStruct* hEncoder)
      * LC, since SBR is MPEG-4 only and AUTO must not overrule the version
      * the caller named. */
     if (hEncoder->config.aacObjectType == AUTO) {
-        unsigned long rate_per_ch = config->bitRate;
+        /* An LFE takes next to nothing, so the others share its bits. */
+        unsigned long rate_per_ch = config->bitRate * hEncoder->numChannels / (hEncoder->numChannels - config->useLfe);
         int rate_ok;
         if (rate_per_ch > 0) {
             /* The measured ceiling is one bit/s per channel per Hz through

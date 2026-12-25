@@ -10,6 +10,8 @@ Unreleased
 	  and HE-AAC v2 114 KiB, where both took 183
 	* Surround sounds better at the same bitrate. An attack in one group of
 	  channels no longer makes libfaac code the others in short blocks
+	* 5.1 between 240 and 288 kbit/s sounds better: the automatic profile
+	  no longer counts the LFE as a full channel and picks AAC-LC there
 
 3.1.2 (Dec 24, 2026)
 
