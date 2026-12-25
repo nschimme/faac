@@ -26,7 +26,8 @@ if default_lib == 'static' or default_lib == 'both' or (get_option('frontend') a
     include_directories: inc,
     c_args: libfaar_args,
     dependencies: [m_dep],
-    override_options: ['b_lto=false'],
+    # An installed archive must not contain compiler bytecode.
+    override_options: default_lib == 'shared' ? [] : ['b_lto=false'],
     install: default_lib != 'shared',
   )
 endif

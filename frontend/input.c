@@ -28,7 +28,8 @@
 #include "faac_endian.h"
 
 #define PCM_32BIT_FLOAT_SCALE 2147483648.0f
-#define INPUT_IO_BUFSIZE 65536
+/* For the header: samples are read in larger pieces, which pass it by. */
+#define INPUT_IO_BUFSIZE 4096
 
 
 typedef struct

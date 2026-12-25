@@ -75,8 +75,6 @@ void cli_init_console(void)
         }
     }
     setlocale(LC_CTYPE, ".UTF-8");
-#else
-    setlocale(LC_CTYPE, "");
 #endif
 }
 
@@ -378,11 +376,11 @@ wchar_t *win32_utf8_to_utf16(const char *utf8_str)
 #ifdef HAVE_ICONV
 /* Mirrors the Windows path (assume the current code page, convert to UTF-8)
    using POSIX's equivalent: the locale's codeset name plus iconv(). Returns
-   NULL if it can't repair str. Requires setlocale(LC_CTYPE, "") to have
-   been called at startup -- otherwise nl_langinfo() reports the "C"
-   locale's codeset (ASCII) regardless of the environment. */
+   NULL if it can't repair str. The locale is only read here: its character
+   tables can take more memory than the encoder. */
 static char *repair_to_utf8(const char *str)
 {
+    setlocale(LC_CTYPE, "");
     const char *codeset = nl_langinfo(CODESET);
     if (!codeset || !strcasecmp(codeset, "UTF-8") || !strcasecmp(codeset, "UTF8"))
         return NULL; /* locale already claims UTF-8 (or is unknown): this is

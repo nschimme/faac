@@ -44,7 +44,7 @@
 enum {
     MP4_TRACK_ID = 1, /* single-track file */
 
-    MP4_IO_BUFSIZE = 65536, /* stdio buffer for the mdat write path, see mp4_open() */
+    MP4_IO_BUFSIZE = 8192, /* stdio buffer for the mdat write path, see mp4_open() */
 };
 
 /* The muxer is created on the first frame, not in mp4_open(): the sample rate,
