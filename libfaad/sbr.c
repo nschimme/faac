@@ -359,7 +359,9 @@ static bool sbr_build_limiter(SBRElement *el)
     uint8_t borders[SBR_MAX_PATCHES + 1];
     int nb = 0;
     borders[nb++] = el->kx;
-    for (int i = 0; i < el->num_patches; i++) borders[nb] = (uint8_t)(borders[nb - 1] + el->patch_num[i]), nb++;
+    for (int i = 0; i < el->num_patches - 1; i++) borders[nb] = (uint8_t)(borders[nb - 1] + el->patch_num[i]), nb++;
+    /* Not the end of the last patch: with a narrow one dropped it falls short of the top. */
+    borders[nb++] = (uint8_t)(el->kx + el->M);
 
     uint8_t lim[SBR_MAX_LIM + 1];
     int n = 0;
