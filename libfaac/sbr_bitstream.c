@@ -53,8 +53,7 @@ static void put_grid(const SbrFrameData *fd, BitStream *bs)
         PutBit(bs, fd->tEnv[0], 2);
         PutBit(bs, num_env - 1, 2);
         for (int i = 0; i < num_env - 1; i++) PutBit(bs, (fd->tEnv[i + 1] - fd->tEnv[i] - 2) / 2, 2);
-        /* VARFIX frames carry two envelopes and a two-bit pointer. */
-        PutBit(bs, SBR_GRID_POINTER, 2);
+        PutBit(bs, SBR_GRID_POINTER, num_env > 3 ? 3 : 2);
         for (int i = 0; i < num_env; i++) PutBit(bs, SBR_FREQ_RES_HIGH, 1);
     } else {
         PutBit(bs, num_env >> 1, 2);

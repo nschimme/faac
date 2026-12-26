@@ -21,6 +21,15 @@ if is_variable('libfaac_static')
             c_args: common_args['c_args'] + ['-DFAAC_STATIC'],
             link_with: libfaac_static,
             dependencies: [libm]))
+
+    if encoder_sbr
+        test('test_unit_faac_sbr_grid',
+            executable('test_faac_sbr_grid', 'test_faac_sbr_grid.c',
+                include_directories: ['..', '../..', '../../include', '../../common'],
+                c_args: common_args['c_args'] + ['-DFAAC_STATIC'],
+                link_with: libfaac_static,
+                dependencies: [libm]))
+    endif
 endif
 
 # Its own build of the library, with the allocator replaced.

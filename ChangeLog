@@ -1,6 +1,8 @@
 Unreleased
 
 	[ Nils Schimmelmann ]
+	* HE-AAC blurs attacks less above the crossover. libfaac starts an SBR
+	  envelope at the attack, wherever in the frame it falls
 	* libfaad smooths the gains of the high band over time slots, as the
 	  standard asks for, instead of whole envelopes. HE-AAC streams that turn
 	  smoothing on sounded wrong there, often 1 to 3 dB too loud

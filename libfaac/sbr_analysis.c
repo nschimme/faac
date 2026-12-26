@@ -30,6 +30,73 @@ static inline int env_border(const SignalAnalysis *sa, int e, int num_slots)
     return sa->tEnv[e] * num_slots / SBR_NUM_TIME_SLOTS;
 }
 
+/* How much louder than the slots before it an attack is, and what they hold at least. */
+#define SBR_ATTACK_RATIO    32.0f
+#define SBR_ATTACK_FLOOR    1e4f
+#define SBR_ATTACK_SLOTS    6
+/* From the middle of the first slot's QMF window to the frame. */
+#define SBR_ATTACK_DELAY    (SBR_QMF_HIST_LEN - 5 * SBR_QMF_BANDS_64)
+#define SBR_SLOT_LEN        (2 * SBR_QMF_BANDS_64)
+#define SBR_SLOTS_BEFORE    2
+
+/* The time slot where the treble jumps most, on the even grid of envelope
+ * borders; 0 if nowhere enough. */
+static int find_attack(float *const fullPtrs[], int nch, const bool *isLfe)
+{
+    float best = SBR_ATTACK_RATIO;
+    int attack = 0;
+
+    (void)isLfe;
+    for (int ch = 0; ch < nch; ch++) {
+#if MAX_CHANNELS >= 6
+        if (isLfe[ch]) continue;
+#endif
+        float energy[SBR_SLOTS_BEFORE + SBR_NUM_TIME_SLOTS];
+        const float *p = fullPtrs[ch] - SBR_ATTACK_DELAY - SBR_SLOTS_BEFORE * SBR_SLOT_LEN;
+        for (int t = 0; t < SBR_SLOTS_BEFORE + SBR_NUM_TIME_SLOTS; t++, p += SBR_SLOT_LEN) {
+            float sum = 0.0f;
+            for (int n = 0; n < SBR_SLOT_LEN; n++) {
+                float d = p[n] - 2.0f * p[n - 1] + p[n - 2];
+                sum += d * d;
+            }
+            energy[t] = sum;
+        }
+        for (int t = SBR_SLOTS_BEFORE + 1; t < SBR_SLOTS_BEFORE + SBR_NUM_TIME_SLOTS; t++) {
+            int from = max(t - SBR_ATTACK_SLOTS, 0);
+            float before = 0.0f;
+            for (int i = from; i < t; i++)
+                before += energy[i];
+            float ratio = energy[t] / (before / (float)(t - from) + SBR_ATTACK_FLOOR);
+            if (ratio > best) {
+                best = ratio;
+                attack = (t - SBR_SLOTS_BEFORE) & ~1;
+            }
+        }
+    }
+    return attack;
+}
+
+/* Borders at the attack and two slots after it, so that its level neither
+ * spreads forward nor fades late. Steps can only be 2, 4, 6 or 8 slots. */
+static void attack_grid(SignalAnalysis *sa, int attack)
+{
+    static const uint8_t borders[][SBR_MAX_ENVELOPES + 1] = {
+        { 0, 2, 4, 8, 16 },
+        { 0, 4, 6, 10, 16 },
+        { 0, 6, 8, 12, 16 },
+        { 0, 8, 10, 14, 16 },
+        { 0, 8, 10, 12, 16 },
+        { 0, 8, 12, 14, 16 },
+        { 0, 8, 14, 16 },
+    };
+    const uint8_t *row = borders[attack / 2 - 1];
+
+    sa->frameClass = SBR_FRAME_CLASS_VARFIX;
+    sa->numEnvelopes = row[SBR_MAX_ENVELOPES] ? SBR_MAX_ENVELOPES : SBR_MAX_ENVELOPES - 1;
+    for (int e = 0; e <= sa->numEnvelopes; e++)
+        sa->tEnv[e] = row[e];
+}
+
 /* Multi-pass signal analysis: transient detection, temporal grid selection,
  * and subband energy accumulation. SBR_QMF_HIST_LEN samples precede each frame. */
 void SbrAnalyze(SignalAnalysis *sa, float *fullPtrs[], int nch, const bool *isLfe, int numSamples, struct SBRInfo *sbr)
@@ -39,43 +106,10 @@ void SbrAnalyze(SignalAnalysis *sa, float *fullPtrs[], int nch, const bool *isLf
 #endif
     int num_slots = numSamples / SBR_QMF_BANDS_64;
 
-    float frameStrength = 0.0f;
-
-    /* The strongest non-LFE transient selects the shared envelope grid. */
-    for (int ch = 0; ch < nch; ch++) {
-#if MAX_CHANNELS >= 6
-        if (isLfe[ch]) continue;
-#endif
-        float smax = 0.0f, ssum = 0.0f;
-        for (int slot = 0; slot < num_slots; slot++) {
-            /* The analyzed frame starts SBR_ANALYSIS_DELAY back, in the saved history. */
-            const float * restrict p_in = fullPtrs[ch] + slot * SBR_QMF_BANDS_64 - SBR_ANALYSIS_DELAY;
-            float stot = 0.0f;
-            for (int n = 0; n < SBR_QMF_BANDS_64; n += 4) {
-                float v0 = p_in[0], v1 = p_in[1], v2 = p_in[2], v3 = p_in[3];
-                stot += v0 * v0 + v1 * v1 + v2 * v2 + v3 * v3;
-                p_in += 4;
-            }
-
-            if (stot > smax) {
-                smax = stot;
-            }
-            ssum += stot;
-        }
-
-        float strength = smax * (float)num_slots / (ssum + SBR_ENERGY_FLOOR);
-        if (strength > frameStrength) {
-            frameStrength = strength;
-        }
-    }
-
-    if (frameStrength > (sbr->rich ? SBR_TRANSIENT_THRESH_RICH : SBR_TRANSIENT_THRESH_DEFAULT)) {
-        const int innerSbr = SBR_NUM_TIME_SLOTS / 2;
-        sa->numEnvelopes = 2;
-        sa->frameClass = SBR_FRAME_CLASS_VARFIX;
-        sa->tEnv[0] = 0;
-        sa->tEnv[1] = innerSbr;
-        sa->tEnv[2] = SBR_NUM_TIME_SLOTS;
+    /* The strongest attack of any channel shapes the shared envelope grid. */
+    int attack = find_attack(fullPtrs, nch, isLfe);
+    if (attack) {
+        attack_grid(sa, attack);
     } else {
         int ne = sbr->numEnvFixFix;
         sa->numEnvelopes = ne;
