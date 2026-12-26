@@ -122,7 +122,6 @@ static void test_valid_header_reset_then_invalid_grid(void)
     assert(faad_decoder_open(&cfg, NULL, 0, &dec) == FAAD_OK);
     assert(faad_ensure_sbr(dec) == FAAD_OK);
     dec->core_sample_rate = 24000;
-    dec->asc.sbr_sample_rate = 48000;
 
     SBRElement initial = {0}, changed = {0};
     initial.freq_scale = changed.freq_scale = 2;

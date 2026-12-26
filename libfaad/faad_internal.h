@@ -192,7 +192,6 @@ typedef struct {
     AscPce pce;
     bool is_sbr;
     bool is_ps;
-    uint32_t sbr_sample_rate;
     bool sbr_downsampled; /* output at the core rate all the same */
     bool frame_length_flag; /* false = 1024, true = 960 */
 } AudioSpecificConfig;

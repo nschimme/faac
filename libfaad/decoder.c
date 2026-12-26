@@ -663,6 +663,18 @@ void faad_init_global_tables(void)
     faac_once_run(&once, faad_init_global_tables_impl);
 }
 
+/* 1 if SBR doubles the output rate. */
+static int output_shift(const faad_decoder *dec, bool sbr)
+{
+#ifndef FAAD_DISABLE_SBR
+    return sbr && !dec->asc.sbr_downsampled;
+#else
+    (void)dec;
+    (void)sbr;
+    return 0;
+#endif
+}
+
 static faad_status init_decoder(faad_decoder *dec, const faad_config *resolved,
                                 const uint8_t *asc_buf, uint32_t asc_len,
                                 faad_decoder **out_dec)
@@ -681,10 +693,9 @@ static faad_status init_decoder(faad_decoder *dec, const faad_config *resolved,
         if (dec->num_channels > MAX_CHANNELS) return FAAD_ERR_UNSUPPORTED;
         dec->core_sample_rate = dec->asc.sample_rate ? dec->asc.sample_rate : 44100;
         if (get_sr_index(dec->core_sample_rate) < 0) return FAAD_ERR_UNSUPPORTED;
-        bool upsampled = dec->asc.is_sbr && !dec->asc.sbr_downsampled;
-        dec->sample_rate = upsampled ? dec->asc.sbr_sample_rate : dec->core_sample_rate;
-        uint32_t core_samples = FRAME_IS_960(dec) ? 960 : 1024;
-        dec->frame_samples = upsampled ? (core_samples * 2) : core_samples;
+        int up = output_shift(dec, dec->asc.is_sbr);
+        dec->sample_rate = dec->core_sample_rate << up;
+        dec->frame_samples = (FRAME_IS_960(dec) ? 960 : 1024) << up;
 #ifndef FAAD_DISABLE_SBR
         dec->sbr_scratch.downsampled = dec->asc.sbr_downsampled;
 #endif
@@ -906,13 +917,9 @@ FAADAPI faad_status faad_decoder_get_info(const faad_decoder *decoder, faad_stre
         return FAAD_OK;
     }
     bool sbr = decoder->asc.is_sbr || decoder->sbr_seen;
-    info.sample_rate = decoder->core_sample_rate;
-    uint32_t core_samples = FRAME_IS_960(decoder) ? 960 : 1024;
-    info.frame_samples = core_samples;
-#ifndef FAAD_DISABLE_SBR
-    bool upsampled = sbr && !decoder->asc.sbr_downsampled;
-    if (upsampled) { info.sample_rate *= 2; info.frame_samples = core_samples * 2; }
-#endif
+    int up = output_shift(decoder, sbr);
+    info.sample_rate = decoder->core_sample_rate << up;
+    info.frame_samples = (FRAME_IS_960(decoder) ? 960 : 1024) << up;
     info.channels = decoder->num_channels;
 #ifndef FAAD_DISABLE_PS
     if (decoder->ps_seen && info.channels == 1) info.channels = 2;
@@ -921,7 +928,7 @@ FAADAPI faad_status faad_decoder_get_info(const faad_decoder *decoder, faad_stre
     info.object_type = (decoder->asc.is_ps || decoder->ps_seen) ? FAAD_OBJ_HE_AAC_V2
         : sbr ? FAAD_OBJ_HE_AAC_V1 : FAAD_OBJ_LC;
 #ifndef FAAD_DISABLE_SBR
-    info.decoder_delay = upsampled ? 2 * FAAD_SBR_CORE_DELAY : sbr ? FAAD_SBR_CORE_DELAY : 0;
+    info.decoder_delay = sbr ? FAAD_SBR_CORE_DELAY << up : 0;
 #endif
     info.channel_mask = channel_mask(decoder, info.channels);
     if (decoder->pcm_emitted) {
@@ -1439,8 +1446,8 @@ FAADAPI faad_status faad_decode_frame(faad_decoder *decoder,
     sbr_frame = false;
 #endif
     uint32_t core_samples = FRAME_IS_960(decoder) ? 960 : 1024;
-    bool upsampled = sbr_frame && !decoder->asc.sbr_downsampled;
-    decoder->frame_samples = upsampled ? (core_samples * 2) : core_samples;
+    int up = output_shift(decoder, sbr_frame);
+    decoder->frame_samples = core_samples << up;
 #ifndef FAAD_DISABLE_DRC
     decoder->drc.applied = decoder->drc.boost = false;
     if (decode_success && decoder->drc.present && (decoder->config.drc_cut || decoder->config.drc_boost))
@@ -1490,7 +1497,7 @@ FAADAPI faad_status faad_decode_frame(faad_decoder *decoder,
         sbr_apply(decoder, decoder->num_channels, pcm_final);
         /* With the upper bands empty, this is what a synthesis bank of half
          * the size would give. */
-        if (!upsampled)
+        if (!up)
             for (uint32_t c = 0; c < decoder->num_channels; c++) {
                 float *run = pcm_final + c * 2048;
                 for (uint32_t i = 1; i < core_samples; i++) run[i] = run[2 * i];
@@ -1598,9 +1605,9 @@ output_done:
 
     decoder->format_known = decoder->format_known || decoder->asc.num_channels != 0
         || (decode_success && ch_idx > 0);
-    decoder->sample_rate = upsampled ? 2 * decoder->core_sample_rate : decoder->core_sample_rate;
+    decoder->sample_rate = decoder->core_sample_rate << up;
     uint32_t mask = channel_mask(decoder, num_chs);
-    uint32_t delay = upsampled ? 2 * FAAD_SBR_CORE_DELAY : sbr_active ? FAAD_SBR_CORE_DELAY : 0;
+    uint32_t delay = sbr_active ? FAAD_SBR_CORE_DELAY << up : 0;
     uint32_t flags = 0;
 #ifndef FAAD_DISABLE_DRC
     if (decoder->drc.applied) flags |= FAAD_FRAME_DRC;

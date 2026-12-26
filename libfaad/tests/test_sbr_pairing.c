@@ -152,7 +152,6 @@ static faad_decoder *open_sbr(void)
     assert(faad_decoder_open(&cfg, NULL, 0, &dec) == FAAD_OK);
     assert(faad_ensure_sbr(dec) == FAAD_OK);
     dec->core_sample_rate = 24000;
-    dec->asc.sbr_sample_rate = 48000;
     dec->num_channels = 2;
     return dec;
 }

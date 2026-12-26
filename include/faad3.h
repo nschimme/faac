@@ -208,7 +208,8 @@ typedef struct faad_stream_info {
     uint32_t                channels;         /* Resolved output channel count */
     enum faad_object_type   object_type;      /* Detected object type */
     uint32_t                decoder_delay;    /* Additional delay excluded from container priming,
-                                               * in samples/channel at sample_rate (0 LC, 962 SBR) */
+                                               * in samples/channel at sample_rate (0 LC, 962 SBR,
+                                               * 481 downsampled SBR) */
     uint32_t                frame_samples;    /* 1024, or 2048 with upsampled SBR output */
     uint32_t                max_output_bytes; /* Lifetime PCM capacity, including implicit SBR/PS */
     uint32_t                channel_mask;     /* WAVE speaker mask; 0 for unknown layout */

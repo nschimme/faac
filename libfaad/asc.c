@@ -31,7 +31,7 @@ int get_sr_index(uint32_t sample_rate)
 /* SBR works at twice the core rate; its output has that rate, or the core's. */
 static bool parse_sbr_rate(AudioSpecificConfig *asc, uint32_t rate, uint32_t output_rate)
 {
-    asc->sbr_downsampled = output_rate == rate && rate <= 48000;
+    asc->sbr_downsampled = output_rate == rate;
     return asc->sbr_downsampled || output_rate == 2 * rate;
 }
 
@@ -87,7 +87,6 @@ static faad_status parse_asc(const uint8_t *buf, uint32_t len, AudioSpecificConf
     asc->object_type = FAAD_OBJ_LC;
     asc->sample_rate = rate;
     asc->num_channels = channels;
-    asc->sbr_sample_rate = 2 * rate;
     return FAAD_OK;
 }
 

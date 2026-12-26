@@ -422,8 +422,8 @@ stereo is deterministic and does not widen the gap. Encode comparison streams wi
 
 `decoder_delay` is extra decoder delay that container priming does not include,
 in samples/channel at the reported output rate. LC output reports 0 and
-upsampled SBR reports 962, SBR that stays at the core rate 481. Query it at run time and re-query on
-`FAAD_FRAME_FORMAT_CHANGED`.
+upsampled SBR reports 962, SBR that stays at the core rate 481. Query it at run
+time and re-query on `FAAD_FRAME_FORMAT_CHANGED`.
 
 Trimming a file with gapless data (see `frontend/faad_main.c`), once the output
 format is known:
