@@ -1103,68 +1103,80 @@ static void sbr_hf_adjust(const SBRElement *el, SBRChannel *ch, SBRScratch *sc,
             }
         }
 
-        /* smoothing over the four previous envelopes (§4.6.18.7.6) */
-        /* the history is a ring of four; hist_pos is the oldest entry */
+        /* smoothing over this slot and the four before it (§4.6.18.7.6) */
+        /* the history is a ring of four; hist_pos is the oldest entry. While
+         * hist_mask is 0, the first entry stands for all four. */
         if (prime_hist) {
-            for (int h = 0; h < 4; h++) {
-                memcpy(ch->g_hist[h], gain, sizeof(float) * (size_t)M);
-                memcpy(ch->q_hist[h], q_m, sizeof(float) * (size_t)M);
-            }
+            memcpy(ch->g_hist[0], gain, sizeof(float) * (size_t)M);
+            memcpy(ch->q_hist[0], q_m, sizeof(float) * (size_t)M);
+            ch->hist_pos = ch->hist_mask = 0;
             prime_hist = false;
         }
         float g_filt[SBR_MAX_BANDS], q_filt[SBR_MAX_BANDS];
         bool smooth = (el->smoothing_mode == 0) && !transient;
-        if (smooth) {
-            for (int m = 0; m < M; m++) {
-                g_filt[m] = gain[m] * sbr_h_smooth[0];
-                q_filt[m] = q_m[m] * sbr_h_smooth[0];
-            }
-            for (int h = 0; h < 4; h++) {
-                /* h + 1 envelopes back */
-                const float *gh = ch->g_hist[(ch->hist_pos + 3 - h) & 3];
-                const float *qh = ch->q_hist[(ch->hist_pos + 3 - h) & 3];
-                for (int m = 0; m < M; m++) {
-                    g_filt[m] += gh[m] * sbr_h_smooth[h + 1];
-                    q_filt[m] += qh[m] * sbr_h_smooth[h + 1];
-                }
-            }
-        } else {
-            memcpy(g_filt, gain, sizeof(float) * (size_t)M);
-            if (transient) memset(q_filt, 0, sizeof(float) * (size_t)M);
-            else memcpy(q_filt, q_m, sizeof(float) * (size_t)M);
-        }
-        memcpy(ch->g_hist[ch->hist_pos], gain, sizeof(float) * (size_t)M);
-        memcpy(ch->q_hist[ch->hist_pos], q_m, sizeof(float) * (size_t)M);
-        ch->hist_pos = (uint8_t)((ch->hist_pos + 1) & 3);
+        int nslots = slot1 - slot0;
 
         /* Y = G X + Q noise, plus the sinusoids. The noise index runs on by
          * one per slot and by M across the bands of a slot, and a band with
-         * a sinusoid takes no noise: its Q is zeroed so one uniform pass
+         * a sinusoid takes no noise: its Q is zero so one uniform pass
          * covers every band, then the few sinusoid bands get their tone. */
-        for (int m = 0; m < M; m++) if (s_m[m] != 0.0f) q_filt[m] = 0.0f;
         int noise0 = (ch->index_noise + 1) & 511;
-        int phase0 = ch->index_sine;
-        int nslots = slot1 - slot0;
-        for (int m = 0; m < M; m++) {
-            float (*yb)[2] = sc->y[kx + m] + slot0;
-            float g = g_filt[m], q = q_filt[m];
-            int idx = (noise0 + m) & 511;
-            for (int n = 0; n < nslots; n++) {
-                yb[n][0] = yb[n][0] * g + q * sbr_noise_table[idx][0];
-                yb[n][1] = yb[n][1] * g + q * sbr_noise_table[idx][1];
-                idx = (idx + M) & 511;
-            }
-            if (s_m[m] != 0.0f) {
-                /* exp(j pi/2 idx), the imaginary part alternating in sign
-                 * from band to band */
-                static const float ph_c[4] = { 1.0f, 0.0f, -1.0f, 0.0f };
-                static const float ph_s[4] = { 0.0f, 1.0f, 0.0f, -1.0f };
-                float sr = s_m[m], si = ((kx + m) & 1) ? -s_m[m] : s_m[m];
-                for (int n = 0; n < nslots; n++) {
-                    int ph = (phase0 + n) & 3;
-                    yb[n][0] += sr * ph_c[ph];
-                    yb[n][1] += si * ph_s[ph];
+        for (int done = 0, len; done < nslots; done += len) {
+            bool settling = smooth && done < 4;
+            len = settling ? 1 : nslots - done;
+            if (settling) {
+                memset(g_filt, 0, sizeof(g_filt));
+                memset(q_filt, 0, sizeof(q_filt));
+                for (int back = 0; back < 5; back++) {
+                    int entry = (ch->hist_pos + 4 + done - back) & ch->hist_mask;
+                    const float *g = back > done ? ch->g_hist[entry] : gain;
+                    const float *q = back > done ? ch->q_hist[entry] : q_m;
+                    for (int m = 0; m < M; m++) {
+                        g_filt[m] += g[m] * sbr_h_smooth[back];
+                        q_filt[m] += q[m] * sbr_h_smooth[back];
+                    }
                 }
+            }
+            const float *g_slot = settling ? g_filt : gain, *q_slot = settling ? q_filt : q_m;
+            for (int m = 0; m < M; m++) {
+                float (*yb)[2] = sc->y[kx + m] + slot0 + done;
+                float g = g_slot[m], q = transient || s_m[m] != 0.0f ? 0.0f : q_slot[m];
+                int idx = (noise0 + m + done * M) & 511;
+                for (int n = 0; n < len; n++) {
+                    yb[n][0] = yb[n][0] * g + q * sbr_noise_table[idx][0];
+                    yb[n][1] = yb[n][1] * g + q * sbr_noise_table[idx][1];
+                    idx = (idx + M) & 511;
+                }
+            }
+        }
+        if (nslots >= 4) {
+            ch->hist_pos = ch->hist_mask = 0;
+        } else if (!ch->hist_mask) {
+            for (int h = 1; h < 4; h++) {
+                memcpy(ch->g_hist[h], ch->g_hist[0], sizeof(ch->g_hist[0]));
+                memcpy(ch->q_hist[h], ch->q_hist[0], sizeof(ch->q_hist[0]));
+            }
+            ch->hist_mask = 3;
+        }
+        for (int n = nslots < 4 ? nslots : 1; n > 0; n--) {
+            memcpy(ch->g_hist[ch->hist_pos], gain, sizeof(float) * (size_t)M);
+            memcpy(ch->q_hist[ch->hist_pos], q_m, sizeof(float) * (size_t)M);
+            ch->hist_pos = (uint8_t)((ch->hist_pos + 1) & ch->hist_mask);
+        }
+
+        int phase0 = ch->index_sine;
+        for (int m = 0; m < M; m++) {
+            if (s_m[m] == 0.0f) continue;
+            /* exp(j pi/2 idx), the imaginary part alternating in sign
+             * from band to band */
+            static const float ph_c[4] = { 1.0f, 0.0f, -1.0f, 0.0f };
+            static const float ph_s[4] = { 0.0f, 1.0f, 0.0f, -1.0f };
+            float (*yb)[2] = sc->y[kx + m] + slot0;
+            float sr = s_m[m], si = ((kx + m) & 1) ? -s_m[m] : s_m[m];
+            for (int n = 0; n < nslots; n++) {
+                int ph = (phase0 + n) & 3;
+                yb[n][0] += sr * ph_c[ph];
+                yb[n][1] += si * ph_s[ph];
             }
         }
         ch->index_noise = (uint16_t)((ch->index_noise + nslots * M) & 511);

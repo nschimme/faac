@@ -1,6 +1,9 @@
 Unreleased
 
 	[ Nils Schimmelmann ]
+	* libfaad smooths the gains of the high band over time slots, as the
+	  standard asks for, instead of whole envelopes. HE-AAC streams that turn
+	  smoothing on sounded wrong there, often 1 to 3 dB too loud
 	* libfaad gives the topmost bands of some HE-AAC streams the right gain.
 	  They were wrong when the last SBR patch was too narrow to be used
 	* libfaad no longer takes the first part of some HE-AAC frames for an attack.

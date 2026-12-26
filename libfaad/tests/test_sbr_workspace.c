@@ -298,8 +298,59 @@ static void test_varfix_attack(void)
     }
 }
 
+/* High band gains per slot, for a constant input whose level steps. */
+static void adjust(int smoothing_mode, const uint8_t *borders, int envelopes, float out[2 * SBR_SLOTS])
+{
+    static float qmf[SBR_MAX_BANDS][SBR_BUF_SLOTS][2];
+    static float E[SBR_MAX_ENV][SBR_MAX_BANDS], Q[2][SBR_MAX_NQ];
+    static const float level[2][4] = { { 1e8f, 9e8f, 4e8f, 25e8f }, { 5e8f, 16e8f, 2e8f, 9e8f } };
+    SBRElement el = { .kx = 10, .M = 4, .n_high = 1, .n_low = 1, .n_q = 1, .n_lim = 1,
+                      .limiter_gains = 3, .interpol_freq = 1, .smoothing_mode = (uint8_t)smoothing_mode,
+                      .f_high = { 10, 14 }, .f_low = { 10, 14 }, .f_noise = { 10, 14 }, .f_lim = { 10, 14 } };
+    SBRScratch sc = { .x_low = qmf, .y = qmf };
+    SBRChannel *ch = calloc(1, sizeof(*ch));
+    assert(ch);
+    ch->unit_energy = 1.0f;
+    ch->l_A = ch->l_A_prev = -1;
+    ch->L_E = (uint8_t)envelopes;
+    ch->L_Q = 1;
+    for (int l = 0; l <= envelopes; l++) ch->t_E[l] = borders[l];
+    ch->t_Q[1] = borders[envelopes];
+    for (int frame = 0; frame < 2; frame++) {
+        for (int k = 10; k < 14; k++)
+            for (int n = 0; n < SBR_BUF_SLOTS; n++) {
+                qmf[k][n][0] = 1000.0f;
+                qmf[k][n][1] = 0.0f;
+            }
+        for (int l = 0; l < envelopes; l++) E[l][0] = level[frame][l];
+        sbr_hf_adjust(&el, ch, &sc, E, Q);
+        for (int n = 0; n < SBR_SLOTS; n++) out[frame * SBR_SLOTS + n] = qmf[12][n + SBR_T_HFADJ][0];
+    }
+    free(ch);
+}
+
+/* Smoothing weighs a slot's gain with those of the four slots before it,
+ * across envelopes and frames, however long the envelopes are. */
+static void test_gain_smoothing(void)
+{
+    static const uint8_t borders[][5] = { { 0, 16 }, { 0, 8, 16 }, { 0, 1, 2, 3, 16 }, { 0, 2, 9, 10, 16 } };
+    static const int envelopes[] = { 1, 2, 4, 4 };
+    float plain[2 * SBR_SLOTS], smooth[2 * SBR_SLOTS];
+    for (int grid = 0; grid < 4; grid++) {
+        adjust(1, borders[grid], envelopes[grid], plain);
+        adjust(0, borders[grid], envelopes[grid], smooth);
+        for (int n = 0; n < 2 * SBR_SLOTS; n++) {
+            float want = 0.0f;
+            for (int back = 0; back < 5; back++) want += sbr_h_smooth[back] * plain[n > back ? n - back : 0];
+            assert(fabsf(smooth[n] - want) < 1e-4f * want);
+        }
+        assert(plain[2 * SBR_SLOTS - 1] != plain[0]);
+    }
+}
+
 int main(void)
 {
+    test_gain_smoothing();
     test_varfix_attack();
     test_sbr_frequency_tables();
     test_truncated_history();
