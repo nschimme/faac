@@ -1,6 +1,8 @@
 Unreleased
 
 	[ Nils Schimmelmann ]
+	* libfaac describes the high band of HE-AAC from 24 kbit/s per channel in
+	  narrower bands, which keeps single tones from spreading
 	* libfaad gives the topmost bands of some HE-AAC streams the right gain.
 	  They were wrong when the last SBR patch was too narrow to be used
 	* libfaad no longer takes the first part of some HE-AAC frames for an attack.

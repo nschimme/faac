@@ -107,8 +107,10 @@ struct BitStream;
 #define SBR_FOUR_ENV_BITRATE_BPS        17000u
 /* Master table density, bands per octave 12/10/8 for bs_freq_scale 1/2/3:
  * the coarsest table wins from 12 kbps/ch up, but below that it costs
- * speech-like clips more than it saves. */
+ * speech-like clips more than it saves. From 24 kbps/ch the bits for narrower
+ * bands are there, and they keep a tone from spreading as far. */
 #define SBR_FREQ_SCALE_COARSE_BPS       12000u
+#define SBR_FREQ_SCALE_COARSE_MAX_BPS   24000u
 /* Stop-frequency search bounds (bs_stop_freq). The search starts at 0 so a
  * low crossover still finds a stop within the span decoders accept. 13 is
  * the largest worth searching: it already pins k2 to its 64-band ceiling at
