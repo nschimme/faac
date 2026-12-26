@@ -30,8 +30,10 @@ static inline int env_border(const SignalAnalysis *sa, int e, int num_slots)
     return sa->tEnv[e] * num_slots / SBR_NUM_TIME_SLOTS;
 }
 
-/* How much louder than the slots before it an attack is, and what they hold at least. */
-#define SBR_ATTACK_RATIO    32.0f
+/* How much louder than the slots before it an attack is, and what they hold at
+ * least. Four even envelopes follow a weak one well enough, a single one not. */
+#define SBR_ATTACK_RATIO    80.0f
+#define SBR_ATTACK_RATIO_ONE_ENVELOPE 32.0f
 #define SBR_ATTACK_FLOOR    1e4f
 #define SBR_ATTACK_SLOTS    6
 /* From the middle of the first slot's QMF window to the frame. */
@@ -41,9 +43,8 @@ static inline int env_border(const SignalAnalysis *sa, int e, int num_slots)
 
 /* The time slot where the treble jumps most, on the even grid of envelope
  * borders; 0 if nowhere enough. */
-static int find_attack(float *const fullPtrs[], int nch, const bool *isLfe)
+static int find_attack(float *const fullPtrs[], int nch, const bool *isLfe, float best)
 {
-    float best = SBR_ATTACK_RATIO;
     int attack = 0;
 
     (void)isLfe;
@@ -107,7 +108,8 @@ void SbrAnalyze(SignalAnalysis *sa, float *fullPtrs[], int nch, const bool *isLf
     int num_slots = numSamples / SBR_QMF_BANDS_64;
 
     /* The strongest attack of any channel shapes the shared envelope grid. */
-    int attack = find_attack(fullPtrs, nch, isLfe);
+    int attack = find_attack(fullPtrs, nch, isLfe,
+                             sbr->numEnvFixFix > 1 ? SBR_ATTACK_RATIO : SBR_ATTACK_RATIO_ONE_ENVELOPE);
     if (attack) {
         attack_grid(sa, attack);
     } else {
