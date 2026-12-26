@@ -1171,6 +1171,7 @@ static void sbr_hf_adjust(const SBRElement *el, SBRChannel *ch, SBRScratch *sc,
         ch->index_sine = (uint8_t)((ch->index_sine + nslots) & 3);
         if (l == ch->L_E - 1) memcpy(ch->s_index_prev, s_index, (size_t)M);
     }
+    if (sc->downsampled) memset(sc->y + 32, 0, sizeof(sc->y[0]) * (SBR_MAX_BANDS - 32));
 }
 
 /* Run the analysis bank on one channel's core PCM, filling the scratch

@@ -25,6 +25,7 @@
  * Both sides are this repository's code, so this shows the two agree with each other and
  * with the declared delays, not that either conforms to the standard. */
 #include <math.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include "faac.h"
 #include "faad3.h"
@@ -40,6 +41,9 @@ typedef struct {
     uint32_t rate, channels, delay; /* delay: encoder + decoder, samples per channel */
     unsigned flags;     /* FAAD_FRAME_* seen across the stream */
 } decoded;
+
+/* Whether the decoder is told that SBR streams play at the core rate. */
+static bool downsampled;
 
 static decoded roundtrip(enum faac_object_type object, uint32_t rate, uint32_t channels, uint32_t bit_rate,
                          const int16_t *in, uint32_t frames)
@@ -77,9 +81,12 @@ static decoded roundtrip(enum faac_object_type object, uint32_t rate, uint32_t c
     faad_decoder *dec = NULL;
     faad_stream_info si = { .struct_size = sizeof(si) };
     faad_config_init(&cfg, sizeof(cfg));
-    cfg.stream_format = FAAD_STREAM_ADTS;
+    /* SBR with a core and an output of 24 kHz, stereo */
+    static const uint8_t at_core_rate[] = { 0x2b, 0x13, 0x08, 0x00 };
+    uint32_t header = downsampled ? 7 : 0;
+    cfg.stream_format = downsampled ? FAAD_STREAM_RAW : FAAD_STREAM_ADTS;
     cfg.output_format = FAAD_OUTPUT_16BIT;
-    FT_REQUIRE(faad_decoder_open(&cfg, NULL, 0, &dec) == FAAD_OK);
+    FT_REQUIRE(faad_decoder_open(&cfg, downsampled ? at_core_rate : NULL, downsampled ? sizeof(at_core_rate) : 0, &dec) == FAAD_OK);
 
     size_t out_cap = (size_t)frames * 4 * channels * sizeof(int16_t) + 65536, out_len = 0;
     uint8_t *out = (uint8_t *)malloc(out_cap);
@@ -88,9 +95,9 @@ static decoded roundtrip(enum faac_object_type object, uint32_t rate, uint32_t c
         uint32_t used = 0, written = 0, flags = 0;
         uint32_t packet = ((uint32_t)(stream[pos + 3] & 3) << 11) | ((uint32_t)stream[pos + 4] << 3) | (stream[pos + 5] >> 5);
         FT_REQUIRE(faad_decoder_get_info(dec, &si) == FAAD_OK);
-        FT_REQUIRE(faad_decode_frame(dec, stream + pos, packet, &used, out + out_len,
+        FT_REQUIRE(faad_decode_frame(dec, stream + pos + header, packet - header, &used, out + out_len,
                                      (uint32_t)(out_cap - out_len), &written, &flags) == FAAD_OK);
-        FT_REQUIRE(used == packet);
+        FT_REQUIRE(used == packet - header);
         d.flags |= flags;
         out_len += written;
         pos += packet;
@@ -308,6 +315,34 @@ static void test_he_band(void)
     FT_CHECK(10.0 * log10(with / without) >= 25.0);
 }
 
+/* Output at the core rate is every second sample of the usual one, as long as
+ * nothing lies above what it can hold. */
+static void test_he_downsampled(void)
+{
+    enum { FRAMES = 48000 };
+    const double hz[2] = { 1000.0, 3100.0 };
+    int16_t *in = tones(48000, 2, FRAMES, hz, 8000.0);
+    decoded full = roundtrip(FAAC_OBJ_HE_AAC_V1, 48000, 2, 24000, in, FRAMES);
+    downsampled = true;
+    decoded half = roundtrip(FAAC_OBJ_HE_AAC_V1, 48000, 2, 24000, in, FRAMES);
+    downsampled = false;
+    FT_CHECK(half.rate == 24000 && full.rate == 48000);
+    FT_CHECK(half.flags & FAAD_FRAME_SBR);
+    FT_CHECK(full.delay - half.delay == 481); /* 962 and 481, each at its own rate */
+    FT_CHECK(half.frames * 2 == full.frames);
+    double signal = 0.0, error = 0.0;
+    for (size_t i = 0; i < 2 * half.frames; i++) {
+        double want = full.pcm[2 * (i & ~(size_t)1) + (i & 1)], got = half.pcm[i];
+        signal += want * want;
+        error += (want - got) * (want - got);
+    }
+    printf("downsampled SBR: %.1f dB\n", 10.0 * log10(signal / (error + 1e-9)));
+    FT_CHECK(signal > 1000.0 * error);
+    free(full.pcm);
+    free(half.pcm);
+    free(in);
+}
+
 int main(int argc, char **argv)
 {
     faac_library_info enc = { .struct_size = sizeof(enc) };
@@ -335,6 +370,8 @@ int main(int argc, char **argv)
         test_silence();
     if (stereo && enc_sbr && (dec.flags & FAAD_LIB_SBR) && (all || strcmp(argv[1], "he-aac-band") == 0))
         test_he_band();
+    if (stereo && enc_sbr && (dec.flags & FAAD_LIB_SBR) && (all || strcmp(argv[1], "he-aac-downsampled") == 0))
+        test_he_downsampled();
     if (ps && (all || strcmp(argv[1], "align-ps-48000") == 0))
         test_alignment_ps(48000, 16000, "PS 48k");
     if (ps && (all || strcmp(argv[1], "ps-tone-level-and-channels") == 0))
@@ -349,6 +386,7 @@ int main(int argc, char **argv)
         || strcmp(argv[1], "tone-level-and-channels") == 0
         || strcmp(argv[1], "silence") == 0
         || strcmp(argv[1], "he-aac-band") == 0
+        || strcmp(argv[1], "he-aac-downsampled") == 0
         || strcmp(argv[1], "align-ps-48000") == 0
         || strcmp(argv[1], "ps-tone-level-and-channels") == 0
         || strcmp(argv[1], "ps-silence") == 0)

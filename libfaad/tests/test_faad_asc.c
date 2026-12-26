@@ -60,6 +60,10 @@ int main(void)
     check("no coreCoderDelay", no_delay, sizeof(no_delay), FAAD_OK, 44100);
     check("coreCoderDelay present", with_delay, sizeof(with_delay), FAAD_OK, 44100);
     check("coreCoderDelay then SBR extension", with_delay_sbr, sizeof(with_delay_sbr), FAAD_OK, (library.flags & FAAD_LIB_SBR) ? 88200 : 44100);
+    /* SBR whose output stays at the core rate, signaled both ways. */
+    static const uint8_t core_rate[] = { 0x2a, 0x0a, 0x08, 0x00 }, core_rate_ext[] = { 0x12, 0x08, 0x56, 0xe5, 0xa0 };
+    check("downsampled SBR", core_rate, sizeof(core_rate), FAAD_OK, 44100);
+    check("downsampled SBR extension", core_rate_ext, sizeof(core_rate_ext), FAAD_OK, 44100);
     check("plain LC", plain, sizeof(plain), FAAD_OK, 44100);
     return failures ? 1 : 0;
 }

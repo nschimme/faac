@@ -95,11 +95,11 @@ if get_option('encoder')
         link_with: [libfaad, libfaac], dependencies: [libm])
     foreach case_name : [
         'align-lc-44100', 'align-lc-48000', 'align-he-48000', 'align-he-32000',
-        'tone-level-and-channels', 'silence', 'he-aac-band',
+        'tone-level-and-channels', 'silence', 'he-aac-band', 'he-aac-downsampled',
         'align-ps-48000', 'ps-tone-level-and-channels', 'ps-silence'
     ]
         # These cases encode HE-AAC, which an LC-only encoder cannot do.
-        if not encoder_sbr and (case_name == 'align-he-48000' or case_name == 'align-he-32000' or case_name == 'he-aac-band')
+        if not encoder_sbr and (case_name == 'align-he-48000' or case_name == 'align-he-32000' or case_name == 'he-aac-band' or case_name == 'he-aac-downsampled')
             continue
         endif
         # PS needs both the encoder and the decoder side compiled in.

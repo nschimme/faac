@@ -28,6 +28,13 @@ int get_sr_index(uint32_t sample_rate)
     return -1;
 }
 
+/* SBR works at twice the core rate; its output has that rate, or the core's. */
+static bool parse_sbr_rate(AudioSpecificConfig *asc, uint32_t rate, uint32_t output_rate)
+{
+    asc->sbr_downsampled = output_rate == rate && rate <= 48000;
+    return asc->sbr_downsampled || output_rate == 2 * rate;
+}
+
 /* The shared ASC helper accepts zero-filled truncated syntax for container
  * probing; decoder initialization must not, so it is parsed here instead. */
 static faad_status parse_asc(const uint8_t *buf, uint32_t len, AudioSpecificConfig *asc, bool *frame_length)
@@ -51,7 +58,7 @@ static faad_status parse_asc(const uint8_t *buf, uint32_t len, AudioSpecificConf
     if (br.pos > br.len_bits || !rate || !output_rate || (channels > 7 && channels != 11 && channels != 12))
         return FAAD_ERR_INVALID_ARGUMENT;
     if (aot != 2) return FAAD_ERR_UNSUPPORTED;
-    if (explicit_sbr && output_rate != 2 * rate) return FAAD_ERR_UNSUPPORTED;
+    if (explicit_sbr && !parse_sbr_rate(asc, rate, output_rate)) return FAAD_ERR_UNSUPPORTED;
     *frame_length = asc_br_get(&br, 1) != 0;
     if (asc_br_get(&br, 1)) asc_skip_core_coder_delay(&br);
     bool extension = asc_br_get(&br, 1) != 0;
@@ -70,9 +77,8 @@ static faad_status parse_asc(const uint8_t *buf, uint32_t len, AudioSpecificConf
         if (ext_aot == 5 && asc_br_get(&br, 1)) {
             uint32_t ext_rate = asc_parse_sample_rate(&br);
             if (!ext_rate || br.pos > br.len_bits) return FAAD_ERR_INVALID_ARGUMENT;
-            if (ext_rate != rate * 2) return FAAD_ERR_UNSUPPORTED;
+            if (!parse_sbr_rate(asc, rate, ext_rate)) return FAAD_ERR_UNSUPPORTED;
             asc->is_sbr = true;
-            output_rate = ext_rate;
             if (asc_br_remaining(&br) >= 11 && asc_br_get(&br, 11) == ASC_SYNC_EXTENSION_PS)
                 asc->is_ps = asc_br_get(&br, 1) != 0;
         }
@@ -81,7 +87,7 @@ static faad_status parse_asc(const uint8_t *buf, uint32_t len, AudioSpecificConf
     asc->object_type = FAAD_OBJ_LC;
     asc->sample_rate = rate;
     asc->num_channels = channels;
-    asc->sbr_sample_rate = output_rate;
+    asc->sbr_sample_rate = 2 * rate;
     return FAAD_OK;
 }
 

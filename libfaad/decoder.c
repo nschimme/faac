@@ -681,9 +681,13 @@ static faad_status init_decoder(faad_decoder *dec, const faad_config *resolved,
         if (dec->num_channels > MAX_CHANNELS) return FAAD_ERR_UNSUPPORTED;
         dec->core_sample_rate = dec->asc.sample_rate ? dec->asc.sample_rate : 44100;
         if (get_sr_index(dec->core_sample_rate) < 0) return FAAD_ERR_UNSUPPORTED;
-        dec->sample_rate = dec->asc.is_sbr ? dec->asc.sbr_sample_rate : dec->core_sample_rate;
+        bool upsampled = dec->asc.is_sbr && !dec->asc.sbr_downsampled;
+        dec->sample_rate = upsampled ? dec->asc.sbr_sample_rate : dec->core_sample_rate;
         uint32_t core_samples = FRAME_IS_960(dec) ? 960 : 1024;
-        dec->frame_samples = dec->asc.is_sbr ? (core_samples * 2) : core_samples;
+        dec->frame_samples = upsampled ? (core_samples * 2) : core_samples;
+#ifndef FAAD_DISABLE_SBR
+        dec->sbr_scratch.downsampled = dec->asc.sbr_downsampled;
+#endif
         dec->asc_parsed = true;
         faad_layout_update(dec);
         dec->format_known = dec->asc.num_channels != 0 || dec->asc.pce.channels != 0;
@@ -906,7 +910,8 @@ FAADAPI faad_status faad_decoder_get_info(const faad_decoder *decoder, faad_stre
     uint32_t core_samples = FRAME_IS_960(decoder) ? 960 : 1024;
     info.frame_samples = core_samples;
 #ifndef FAAD_DISABLE_SBR
-    if (sbr) { info.sample_rate *= 2; info.frame_samples = core_samples * 2; }
+    bool upsampled = sbr && !decoder->asc.sbr_downsampled;
+    if (upsampled) { info.sample_rate *= 2; info.frame_samples = core_samples * 2; }
 #endif
     info.channels = decoder->num_channels;
 #ifndef FAAD_DISABLE_PS
@@ -916,7 +921,7 @@ FAADAPI faad_status faad_decoder_get_info(const faad_decoder *decoder, faad_stre
     info.object_type = (decoder->asc.is_ps || decoder->ps_seen) ? FAAD_OBJ_HE_AAC_V2
         : sbr ? FAAD_OBJ_HE_AAC_V1 : FAAD_OBJ_LC;
 #ifndef FAAD_DISABLE_SBR
-    info.decoder_delay = sbr ? 2 * FAAD_SBR_CORE_DELAY : 0;
+    info.decoder_delay = upsampled ? 2 * FAAD_SBR_CORE_DELAY : sbr ? FAAD_SBR_CORE_DELAY : 0;
 #endif
     info.channel_mask = channel_mask(decoder, info.channels);
     if (decoder->pcm_emitted) {
@@ -1434,7 +1439,8 @@ FAADAPI faad_status faad_decode_frame(faad_decoder *decoder,
     sbr_frame = false;
 #endif
     uint32_t core_samples = FRAME_IS_960(decoder) ? 960 : 1024;
-    decoder->frame_samples = sbr_frame ? (core_samples * 2) : core_samples;
+    bool upsampled = sbr_frame && !decoder->asc.sbr_downsampled;
+    decoder->frame_samples = upsampled ? (core_samples * 2) : core_samples;
 #ifndef FAAD_DISABLE_DRC
     decoder->drc.applied = decoder->drc.boost = false;
     if (decode_success && decoder->drc.present && (decoder->config.drc_cut || decoder->config.drc_boost))
@@ -1482,6 +1488,13 @@ FAADAPI faad_status faad_decode_frame(faad_decoder *decoder,
             memmove(pcm_final + c * 2048, pcm_final + c * FRAME_LEN_LONG,
                     sizeof(float[FRAME_LEN_LONG]));
         sbr_apply(decoder, decoder->num_channels, pcm_final);
+        /* With the upper bands empty, this is what a synthesis bank of half
+         * the size would give. */
+        if (!upsampled)
+            for (uint32_t c = 0; c < decoder->num_channels; c++) {
+                float *run = pcm_final + c * 2048;
+                for (uint32_t i = 1; i < core_samples; i++) run[i] = run[2 * i];
+            }
     }
 
     uint32_t frame_samples = decoder->frame_samples;
@@ -1585,9 +1598,9 @@ output_done:
 
     decoder->format_known = decoder->format_known || decoder->asc.num_channels != 0
         || (decode_success && ch_idx > 0);
-    decoder->sample_rate = sbr_active ? 2 * decoder->core_sample_rate : decoder->core_sample_rate;
+    decoder->sample_rate = upsampled ? 2 * decoder->core_sample_rate : decoder->core_sample_rate;
     uint32_t mask = channel_mask(decoder, num_chs);
-    uint32_t delay = sbr_active ? 2 * FAAD_SBR_CORE_DELAY : 0;
+    uint32_t delay = upsampled ? 2 * FAAD_SBR_CORE_DELAY : sbr_active ? FAAD_SBR_CORE_DELAY : 0;
     uint32_t flags = 0;
 #ifndef FAAD_DISABLE_DRC
     if (decoder->drc.applied) flags |= FAAD_FRAME_DRC;

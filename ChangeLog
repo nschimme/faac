@@ -1,6 +1,8 @@
 Unreleased
 
 	[ Nils Schimmelmann ]
+	* libfaad decodes HE-AAC with downsampled SBR, whose output stays at the
+	  sample rate of the core. It refused such files
 	* libfaad gives the topmost bands of some HE-AAC streams the right gain.
 	  They were wrong when the last SBR patch was too narrow to be used
 	* libfaad no longer takes the first part of some HE-AAC frames for an attack.

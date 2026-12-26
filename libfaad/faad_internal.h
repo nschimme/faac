@@ -193,6 +193,7 @@ typedef struct {
     bool is_sbr;
     bool is_ps;
     uint32_t sbr_sample_rate;
+    bool sbr_downsampled; /* output at the core rate all the same */
     bool frame_length_flag; /* false = 1024, true = 960 */
 } AudioSpecificConfig;
 
@@ -393,6 +394,7 @@ typedef struct {
 typedef struct {
     float (*x_low)[SBR_BUF_SLOTS][2]; /* low bands of the shared QMF workspace */
     float (*y)[SBR_BUF_SLOTS][2]; /* shared QMF workspace: generated HF replaces unused low bands */
+    bool downsampled; /* only the lower half of the bands is heard */
 } SBRScratch;
 
 #if MAX_CHANNELS >= 3

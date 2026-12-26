@@ -67,7 +67,7 @@ you define `FAAD_DISABLE_SBR`, `FAAD_DISABLE_PS`, `FAAD_DISABLE_DAB` or
 | Feature | Option (default) | Runtime check | When absent |
 |---|---|---|---|
 | AAC-LC | always built | none | |
-| HE-AAC v1 (SBR) | `decoder-sbr` (true) | `flags & FAAD_LIB_SBR` | no SBR output |
+| HE-AAC v1 (SBR, downsampled too) | `decoder-sbr` (true) | `flags & FAAD_LIB_SBR` | no SBR output |
 | HE-AAC v2 (SBR + PS) | `decoder-sbr` and `decoder-ps` (true); needs 2+ compiled channels | `flags & FAAD_LIB_PS` and `max_channels` | no PS stereo output |
 | DAB+ (960/120-sample frames) | `decoder-dab` (true) | `flags & FAAD_LIB_DAB` | 960-sample streams fail to open with `FAAD_ERR_UNSUPPORTED`; 1024-sample streams are unaffected |
 | Dynamic range control | `decoder-drc` (true) | `flags & FAAD_LIB_DRC` | DRC settings are accepted and ignored |
@@ -422,7 +422,7 @@ stereo is deterministic and does not widen the gap. Encode comparison streams wi
 
 `decoder_delay` is extra decoder delay that container priming does not include,
 in samples/channel at the reported output rate. LC output reports 0 and
-upsampled SBR reports 962. Query it at run time and re-query on
+upsampled SBR reports 962, SBR that stays at the core rate 481. Query it at run time and re-query on
 `FAAD_FRAME_FORMAT_CHANGED`.
 
 Trimming a file with gapless data (see `frontend/faad_main.c`), once the output
