@@ -66,11 +66,11 @@ faad_status decode_cce(BitReader *bs, struct faad_decoder *dec)
     if (bands > 128) return FAAD_ERR_DECODE_FAILED;
     for (unsigned l = 0; l < lists; l++) {
         bool common = l == 0 || independent || bits_get(bs, 1);
-        int gain = l && common ? decode_coupling_gain(bs) : 0;
+        int gain = l && common ? decode_sf_delta(bs) : 0;
         for (unsigned b = 0; b < (independent ? 1 : bands); b++) {
             unsigned g = cc->ics.max_sfb ? b / cc->ics.max_sfb : 0;
             unsigned sfb = cc->ics.max_sfb ? b % cc->ics.max_sfb : 0;
-            if (!common && cc->ics.sfb_cb[g][sfb]) gain += decode_coupling_gain(bs);
+            if (!common && cc->ics.sfb_cb[g][sfb]) gain += decode_sf_delta(bs);
             /* The sign bit belongs to the accumulated gain, not its delta.
              * Division rounds down for signed odd exponents. */
             int exponent = sign && !common ? (gain - (gain & 1)) / 2 : gain;

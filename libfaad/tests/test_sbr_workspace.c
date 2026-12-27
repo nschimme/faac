@@ -289,7 +289,7 @@ static void test_varfix_attack(void)
         bits_init(&bs, payload, sizeof(payload));
         SBRChannel *ch = calloc(1, sizeof(*ch));
         assert(ch);
-        assert(sbr_read_grid(&bs, ch, 16));
+        assert(sbr_read_grid(&bs, ch, 16, 4));
         assert(bits_get_consumed(&bs) == pos);
         assert(ch->l_A == attack[pointer]);
         assert(ch->t_Q[1] == noise_border[pointer]);

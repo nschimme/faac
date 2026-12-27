@@ -35,6 +35,11 @@ option('decoder-dab',
     type: 'boolean',
     value: true)
 
+option('decoder-usac',
+    description: 'Enable USAC (xHE-AAC) support in libfaad',
+    type: 'boolean',
+    value: true)
+
 # Muxer (libfaam)
 option('muxer',
     description: 'Build the faam CLI tool (libfaam itself is always built)',

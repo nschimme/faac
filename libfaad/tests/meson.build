@@ -159,6 +159,14 @@ if get_option('decoder-sbr') and (default_lib == 'static' or default_lib == 'bot
     test('test_unit_faad_sbr_workspace', test_sbr_workspace)
 endif
 
+if get_option('decoder-sbr') and get_option('decoder-usac') and (default_lib == 'static' or default_lib == 'both')
+    test_sbr_usac = executable('test_sbr_usac', 'test_sbr_usac.c',
+        c_args: faad_c_args + ['-DFAAD_STATIC'],
+        include_directories: ['..', '../..', '../../include', common_inc],
+        link_with: [libfaad_static], dependencies: [libm])
+    test('test_unit_faad_sbr_usac', test_sbr_usac)
+endif
+
 if get_option('decoder-sbr') and get_option('max-channels') >= 2 and (default_lib == 'static' or default_lib == 'both')
     test_sbr_pairing = executable('test_sbr_pairing', 'test_sbr_pairing.c',
         c_args: faad_c_args + ['-DFAAD_STATIC'],
@@ -174,4 +182,25 @@ if get_option('decoder-sbr') and get_option('max-channels') >= 2 and (default_li
                  args: ['6', shard.to_string(), sbr_layout_shards.to_string()], timeout: 60)
         endforeach
     endif
+endif
+
+if get_option('decoder-usac') and (default_lib == 'static' or default_lib == 'both')
+    usac_tests = ['transform', 'core', 'lpd', 'streams']
+    if get_option('decoder-sbr')
+        usac_tests += 'sbr'
+        if get_option('decoder-ps') and get_option('max-channels') >= 2
+            usac_tests += 'cues'
+            if cc.compiles('#include <complex.h>\ndouble complex x(void) { return I * cexp(1.0); }', name: 'complex numbers')
+                usac_tests += 'mps'
+            endif
+        endif
+    endif
+    foreach name : usac_tests
+        # book12 writes scalefactors and prediction values
+        test_usac_part = executable('test_usac_' + name, 'test_usac_' + name + '.c', '../../libfaac/huffdata.c',
+            c_args: faad_c_args + ['-DFAAD_STATIC'],
+            include_directories: ['..', '../..', '../../include', '../../libfaac', common_inc],
+            link_with: [libfaad_static], dependencies: [libm, codec_dep])
+        test('test_unit_faad_usac_' + name, test_usac_part, timeout: 60)
+    endforeach
 endif

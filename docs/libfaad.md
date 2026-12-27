@@ -52,14 +52,14 @@ cc -std=c11 -Wall -Wextra adts_decode.c -o adts_decode $(pkg-config --cflags --l
 
 ### Without Meson
 
-Compile every `libfaad/*.c` plus `common/fft.c`, `common/sbr_tables.c` and
-`common/sfb_tables.c`, with `common/` and `include/` on the include path. Define
-`PACKAGE`, `PACKAGE_VERSION` and `COMMON_PREFIX=faad_`, and `FAAD_BUILDING` for a
-Windows DLL.
+Compile every `libfaad/*.c` plus `common/fft.c`, `common/sbr_tables.c`,
+`common/sfb_tables.c`, `common/usac_ac_tables.c` and `common/usac_lpd_tables.c`, with
+`common/` and `include/` on the include path. Define `PACKAGE`, `PACKAGE_VERSION` and
+`COMMON_PREFIX=faad_`, and `FAAD_BUILDING` for a Windows DLL.
 
 An undefined `MAX_CHANNELS` is 8 (`-Dmax-channels`), and every feature is built unless
 you define `FAAD_DISABLE_SBR`, `FAAD_DISABLE_PS`, `FAAD_DISABLE_DAB`,
-`FAAD_DISABLE_DRC` or `FAAD_DISABLE_DOWNMIX`, which is what the `decoder-*` options do. Check the
+`FAAD_DISABLE_USAC`, `FAAD_DISABLE_DRC` or `FAAD_DISABLE_DOWNMIX`, which is what the `decoder-*` options do. Check the
 result with `faad_get_library_info()`. Define `FAAC_CONST_TABLES` for the
 `const-tables` option, which changes where the
 [tables](#allocation-and-memory) are stored.
@@ -72,6 +72,7 @@ result with `faad_get_library_info()`. Define `FAAC_CONST_TABLES` for the
 | HE-AAC v1 (SBR, downsampled too) | `decoder-sbr` (true) | `flags & FAAD_LIB_SBR` | no SBR output |
 | HE-AAC v2 (SBR + PS) | `decoder-sbr` and `decoder-ps` (true); needs 2+ compiled channels | `flags & FAAD_LIB_PS` and `max_channels` | no PS stereo output |
 | DAB+ (960/120-sample frames) | `decoder-dab` (true) | `flags & FAAD_LIB_DAB` | 960-sample streams fail to open with `FAAD_ERR_UNSUPPORTED`; 1024-sample streams are unaffected |
+| xHE-AAC (USAC), RAW only | `decoder-usac` (true); SBR and PS need their options | `flags & FAAD_LIB_USAC` | fails to open with `FAAD_ERR_UNSUPPORTED` |
 | Dynamic range control | `decoder-drc` (true) | `flags & FAAD_LIB_DRC` | DRC settings are accepted and ignored |
 | Downmix | `decoder-downmix` (true) | `flags & FAAD_LIB_DOWNMIX` | a `downmix_mode` other than `NONE` fails to open with `FAAD_ERR_UNSUPPORTED`, so streams above `max_channels` cannot be played |
 | ADTS | always built | select `FAAD_STREAM_ADTS` | one raw data block per ADTS frame |
@@ -302,6 +303,17 @@ on first use when the bitstream signals it. So is what a build for fewer channel
 than the stream needs to mix it down. ADTS that changes to more channels there can
 free its SBR blocks and allocate larger ones.
 
+Only xHE-AAC streams allocate these:
+
+| xHE-AAC feature | Extra heap |
+|---|---|
+| First element, each further one | 1.8 KB, 1.2 KB |
+| 768-line core | 3.4 KB |
+| Speech mode, per channel | 6.9 KB |
+| SBR, one channel | 19 to 22 KB |
+| SBR, pair (most with parametric stereo) | 33 to 53 KB |
+| Harmonic transposition, per SBR channel | 52 KB |
+
 Indicative figures from an arm64 build with default options except as listed; they
 are not guarantees:
 
@@ -319,8 +331,9 @@ are not guarantees:
 - Writable tables are initialized at first open and stay in static storage; their
   placement depends on the linker configuration.
 - `-Dconst-tables=true` stores them as constant data instead. That frees the static
-  RAM, for about 20 KB more flash (LC only) to 40 KB (all features), and the first
-  open no longer computes them. Decoding can be slower where flash is; see
+  RAM, for about 20 KB more flash (LC only) to 57 KB (all features), and the first
+  open no longer computes them. xHE-AAC takes 3 to 13 KB less heap where it uses such
+  tables. Decoding can be slower where flash is; see
   [Tables in flash](#tables-in-flash).
 - Per-frame scratch is in the instance; measure stack on your target.
 - Independent handles may run concurrently; one handle belongs to one thread at a
@@ -394,9 +407,9 @@ change it later. Set `struct_size` once; the library writes back the populated s
 | Field | Meaning |
 |---|---|
 | `sample_rate`, `channels` | Rate and channel count of the emitted PCM |
-| `object_type` | Detected type: LC, HE-AAC v1 or v2 |
+| `object_type` | Detected type: LC, HE-AAC v1 or v2, or USAC |
 | `decoder_delay` | See [Decoder delay](#decoder-delay) |
-| `frame_samples` | Samples/channel per frame: 1024, or 960 for DAB+ streams, doubled (2048 or 1920) with upsampled SBR |
+| `frame_samples` | Samples/channel per frame: 1024, or 960 for DAB+ streams, doubled (2048 or 1920) with upsampled SBR; USAC: 768 or 1024, or 2048 or 4096 with SBR |
 | `max_output_bytes` | Lifetime PCM capacity, including implicit SBR/PS |
 | `channel_mask` | WAVE speaker mask; 0 for an unknown layout |
 | `flags` | `FAAD_STREAM_FORMAT_KNOWN`, `FAAD_STREAM_DRC_REF_LEVEL`, `FAAD_STREAM_SBR_HEADER` (HE-AAC that is still mono by then normally stays mono) |
@@ -511,9 +524,11 @@ Apple's decoder returns element order, FC first and the LFE last.
 ## Decoder delay
 
 `decoder_delay` is extra decoder delay that container priming does not include,
-in samples/channel at the reported output rate. LC output reports 0 and
-upsampled SBR reports 962, SBR that stays at the core rate 481. Query it at run
-time and re-query on `FAAD_FRAME_FORMAT_CHANGED`.
+in samples/channel at the reported output rate. LC and USAC output reports 0
+and upsampled SBR reports 962, SBR that stays at the core rate 481. USAC streams
+that allow harmonic transposition put the low band out one frame later; their
+container priming already covers that. Query it at run time and re-query on
+`FAAD_FRAME_FORMAT_CHANGED`.
 
 Trimming a file with gapless data (see `frontend/faad_main.c`), once the output
 format is known:

@@ -20,9 +20,6 @@
 
 typedef float fftfloat;
 
-#ifndef FAAD_DISABLE_DAB
-#define FFT_LOGM_5     5  /* 32-sample FFT for 480 PFA */
-#endif
 #define FFT_LOGM_SHORT 6  /* 256-sample short block MDCT, SBR QMF */
 #define FFT_LOGM_LONG  9  /* 2048-sample long block MDCT */
 
@@ -40,8 +37,12 @@ typedef float fftfloat;
 /* Builds the process-wide twiddle tables; the caller runs it exactly once. */
 void fft_init(void);
 
-/* Complex FFT of x into y, natural order; x is used as scratch. */
+/* Complex FFT of x into y, natural order; x is used as scratch. logm is 5, 6 or 9. */
 void fft(float * restrict x, float * restrict y, int logm);
+#ifndef FAAD_DISABLE_USAC
+/* The same for every logm from 3 to 9. */
+void fft_any(float * restrict x, float * restrict y, int logm);
+#endif
 #ifndef FAAD_DISABLE_DAB
 void fft60(float * restrict x, float * restrict y);
 void fft480(float * restrict x, float * restrict y);

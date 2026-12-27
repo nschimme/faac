@@ -24,6 +24,7 @@
 #define COMMON_CAT(prefix, name) COMMON_CAT_IMPL(prefix, name)
 
 #define fft COMMON_CAT(COMMON_PREFIX, fft)
+#define fft_any COMMON_CAT(COMMON_PREFIX, fft_any)
 #define fft_init COMMON_CAT(COMMON_PREFIX, fft_init)
 #define num_sfbs_1024 COMMON_CAT(COMMON_PREFIX, num_sfbs_1024)
 #define num_sfbs_128 COMMON_CAT(COMMON_PREFIX, num_sfbs_128)
@@ -39,5 +40,17 @@
 #define sfb_offsets_960 COMMON_CAT(COMMON_PREFIX, sfb_offsets_960)
 #define sfb_offsets_120 COMMON_CAT(COMMON_PREFIX, sfb_offsets_120)
 #endif
+#define usac_ac_cum COMMON_CAT(COMMON_PREFIX, usac_ac_cum)
+#define usac_ac_half COMMON_CAT(COMMON_PREFIX, usac_ac_half)
+#define usac_ac_model1 COMMON_CAT(COMMON_PREFIX, usac_ac_model1)
+#define usac_ac_page COMMON_CAT(COMMON_PREFIX, usac_ac_page)
+#define usac_ac_page8 COMMON_CAT(COMMON_PREFIX, usac_ac_page8)
+#define usac_ac_run COMMON_CAT(COMMON_PREFIX, usac_ac_run)
+#define usac_lpd_code_gain COMMON_CAT(COMMON_PREFIX, usac_lpd_code_gain)
+#define usac_lpd_freq COMMON_CAT(COMMON_PREFIX, usac_lpd_freq)
+#define usac_lpd_interp COMMON_CAT(COMMON_PREFIX, usac_lpd_interp)
+#define usac_lpd_leader COMMON_CAT(COMMON_PREFIX, usac_lpd_leader)
+#define usac_lpd_leader_first COMMON_CAT(COMMON_PREFIX, usac_lpd_leader_first)
+#define usac_lpd_pitch_gain COMMON_CAT(COMMON_PREFIX, usac_lpd_pitch_gain)
 
 #endif

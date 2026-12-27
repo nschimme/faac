@@ -6,6 +6,9 @@ fft_c_args = ['-DCOMMON_PREFIX=faad_']
 if not get_option('decoder-dab')
     fft_c_args += ['-DFAAD_DISABLE_DAB']
 endif
+if not get_option('decoder-usac')
+    fft_c_args += ['-DFAAD_DISABLE_USAC']
+endif
 test_common_fft = executable('test_fft', 'test_fft.c',
     c_args: fft_c_args,
     include_directories: common_inc,

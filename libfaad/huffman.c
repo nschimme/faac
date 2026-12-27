@@ -24,6 +24,10 @@ void init_dequant_tables(void)
     build_dequant_tables();
 }
 
+#ifndef FAAD_DISABLE_USAC
+const float *pow_4_3_table(void) { return pow_4_3_lut; }
+#endif
+
 float intensity_scale(int position)
 {
     if (position < -IS_POS_RANGE) position = -IS_POS_RANGE;
@@ -100,8 +104,8 @@ static inline uint32_t huff_decode(BitReader *bs, int book)
 
 #define DECODE_HUFF_SF(bs) ((int)huff_decode((bs), 12))
 
-#if MAX_CHANNELS >= 3
-int decode_coupling_gain(BitReader *bs)
+#if MAX_CHANNELS >= 3 || !defined(FAAD_DISABLE_USAC)
+int decode_sf_delta(BitReader *bs)
 {
     return DECODE_HUFF_SF(bs) - 60;
 }

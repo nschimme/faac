@@ -15,6 +15,7 @@
 
 #include "faad_internal.h"
 #include "fft.h"
+#include "usac_common.h"
 #include "imdct_tables.h"
 
 void init_windows(void)
@@ -151,3 +152,140 @@ void imdct_window(struct faad_decoder *dec, uint8_t window_sequence, uint8_t win
 #endif
     imdct_window_1024(dec, window_sequence, window_shape, prev_shape, overlap, spec, out_pcm);
 }
+
+#ifndef FAAD_DISABLE_USAC
+UsacRotor usac_rotor(float angle, float step)
+{
+    float h = sinf(0.5f * step);
+    UsacRotor r = { cosf(angle), sinf(angle), -2 * h * h, sinf(step) };
+    return r;
+}
+
+void imdct_cosine(const float * restrict in, float * restrict buf, int M)
+{
+    if (M == 1024 || M == 128) {
+        dct4(in, buf, M);
+        return;
+    }
+    int K = M / 2, runs = M % 3 ? 1 : 3, m = K / runs, logm = 3;
+    while (1 << logm < m) logm++;
+
+    float *w = buf + 2 * runs * m;
+    const UsacRotor first = usac_rotor(-0.125f * (float)M_PI / (float)M, -(float)M_PI / (float)M);
+    UsacRotor r = first;
+    for (int n = 0; n < K; n++) {
+        /* Good-Thomas order: n = m * run + 3 * i modulo K, and 171 * 3 is 1 modulo m */
+        float *z = buf + (runs == 3 ? 2 * m * (n * m % 3) + (n * 171 & (m - 1)) : n);
+        float a = in[2 * n], b = in[M - 1 - 2 * n];
+        z[0] = a * r.c - b * r.s;
+        z[m] = a * r.s + b * r.c;
+        usac_rotate(&r);
+    }
+    for (int i = 0; i < runs; i++)
+        fft_any(buf + 2 * m * i, w + 2 * m * i, logm);
+
+    r = first;
+    for (int k = 0; k < K; k++) {
+        const float *p = w + (k & (m - 1));
+        float re = p[0], im = p[m];
+        if (runs == 3) {
+            const float *q = p + 2 * m, *t = q + 2 * m;
+            float sum_re = q[0] + t[0], sum_im = q[m] + t[m];
+            if (k % 3 == 0) {
+                re += sum_re;
+                im += sum_im;
+            } else {
+                float h = k % 3 == 1 ? 0.866025404f : -0.866025404f;
+                re += h * (q[m] - t[m]) - 0.5f * sum_re;
+                im += h * (t[0] - q[0]) - 0.5f * sum_im;
+            }
+        }
+        buf[2 * k] = re * r.c - im * r.s;
+        buf[M - 1 - 2 * k] = -(re * r.s + im * r.c);
+        usac_rotate(&r);
+    }
+}
+
+#ifdef FAAC_CONST_TABLES
+const float *imdct_kbd_768(void) { return kbd_window_768; }
+#else
+void imdct_kbd_768(float *kbd)
+{
+    kbd_window(kbd, 768, 4.0);
+    kbd_window(kbd + 768, 96, 6.0);
+}
+#endif
+
+/* The rising (left) or falling half of an inverse transform of N lines, from its
+ * cosine transform u. The slope of len samples in its middle is windowed unless raw. */
+static void usac_half(const float * restrict u, float * restrict x, int N, bool rising,
+                      bool raw, int shape, int len, const float *kbd)
+{
+    const float scale = 1.0f / (float)N;
+    int H = N / 2, flat = (N - len) / 2;
+
+    if (rising) {
+        for (int i = 0; i < H; i++) x[i] = u[H + i] * scale;
+        for (int i = 0; i < H; i++) x[H + i] = -u[N - 1 - i] * scale;
+    } else {
+        for (int i = 0; i < H; i++) x[i] = -u[H - 1 - i] * scale;
+        for (int i = 0; i < H; i++) x[H + i] = -u[i] * scale;
+    }
+    if (raw) return;
+
+    const float * restrict w = shape != KBD_WINDOW
+        ? (len == 1024 ? sine_window_2048 : len == 128 ? sine_window_256 : NULL)
+        : (len == 1024 ? kbd_window_2048 : len == 128 ? kbd_window_256 : len == 768 ? kbd : kbd + 768);
+    memset(rising ? x : x + flat + len, 0, (size_t)flat * sizeof(*x));
+    x += flat;
+    if (!w) {
+        UsacRotor r = usac_rotor((float)M_PI / (float)(4 * len), (float)M_PI / (float)(2 * len));
+        for (int i = 0; i < len; i++, usac_rotate(&r)) x[i] *= rising ? r.s : r.c;
+    } else if (rising) {
+        for (int i = 0; i < len; i++) x[i] *= w[i];
+    } else {
+        for (int i = 0; i < len; i++) x[i] *= w[len - 1 - i];
+    }
+}
+
+static void add_to(float * restrict sum, const float * restrict x, int n)
+{
+    for (int i = 0; i < n; i++) sum[i] += x[i];
+}
+
+void imdct_usac(int N, const float *kbd, int sequence, int shape, int prev_shape, bool enter,
+                const float *spec, float *work, float *overlap, float *out)
+{
+    int S = N / 8, flat = (N - S) / 2;
+    bool brief = sequence == EIGHT_SHORT_SEQUENCE, raw = !out;
+
+    if (brief) {
+        /* work: the 9 S samples that are not flat, a rising half, a cosine transform */
+        float *acc = work, *half = work + 9 * S, *u = half + S;
+        memset(acc, 0, (size_t)S * sizeof(*acc));
+        for (int w = 0; w < 8; w++, acc += S, spec += S) {
+            imdct_cosine(spec, u, S);
+            usac_half(u, half, S, true, w == 0 && enter, w ? shape : prev_shape, S, kbd);
+            add_to(acc, half, S);
+            usac_half(u, acc + S, S, false, w == 7 && raw, shape, S, kbd);
+        }
+        if (out) {
+            memset(out, 0, (size_t)flat * sizeof(*out));
+            memcpy(out + flat, work, (size_t)(N - flat) * sizeof(*out));
+        }
+    } else {
+        imdct_cosine(spec, work, N);
+        if (out)
+            usac_half(work, out, N, true, enter, prev_shape,
+                      sequence == LONG_STOP_SEQUENCE || sequence == STOP_START_SEQUENCE ? S : N, kbd);
+    }
+    if (out && !enter) add_to(out, overlap, N);
+    if (brief) {
+        memcpy(overlap, work + N - flat, (size_t)(N - flat) * sizeof(*overlap));
+        memset(overlap + N - flat, 0, (size_t)flat * sizeof(*overlap));
+    } else {
+        usac_half(work, overlap, N, false, raw, shape,
+                  sequence == LONG_START_SEQUENCE || sequence == STOP_START_SEQUENCE ? S : N, kbd);
+    }
+}
+#endif

@@ -53,6 +53,14 @@ static faad_status parse_asc(const uint8_t *buf, uint32_t len, AudioSpecificConf
     if (aot == 31) aot = 32 + asc_br_get(&br, 6);
     uint32_t rate = asc_parse_sample_rate(&br);
     uint32_t channels = asc_br_get(&br, 4);
+#ifndef FAAD_DISABLE_USAC
+    if (aot == FAAD_OBJ_XHE_AAC) {
+        /* The rate and channels that count are in the USAC configuration behind these. */
+        asc->object_type = FAAD_OBJ_XHE_AAC;
+        *frame_length = false;
+        return br.pos > br.len_bits ? FAAD_ERR_INVALID_ARGUMENT : FAAD_OK;
+    }
+#endif
     uint32_t output_rate = rate * 2;
     bool explicit_sbr = aot == 5 || aot == 29;
     if (explicit_sbr) {
@@ -103,6 +111,14 @@ faad_status asc_decode(BitReader *bs, AudioSpecificConfig *asc)
     bool frame_length;
     faad_status status = parse_asc(bs->buffer, bs->len, asc, &frame_length);
     if (status != FAAD_OK) return status;
+#ifndef FAAD_DISABLE_USAC
+    if (asc->object_type == FAAD_OBJ_XHE_AAC) {
+        /* What usac_open() reads starts behind the object type, rate and channels. */
+        asc_bitreader br = { bs->buffer, bs->len * 8, 5 + 6 };
+        asc_parse_sample_rate(&br);
+        bits_skip(bs, br.pos + 4);
+    }
+#endif
 
     if (frame_length) {
 #ifndef FAAD_DISABLE_DAB

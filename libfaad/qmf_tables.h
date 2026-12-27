@@ -209,6 +209,12 @@ static const float ana_post_c[32] = { CT_REP32(ANA_POST_C, 0) }, ana_post_s[32] 
 static const float syn_rot_c[32] = { CT_REP32(SYN_ROT_C, 0) }, syn_rot_s[32] = { CT_REP32(SYN_ROT_S, 0) };
 static const float syn_a_c[32] = { CT_REP32(SYN_A_C, 0) }, syn_a_s[32] = { CT_REP32(SYN_A_S, 0) };
 static const float syn_b_c[32] = { CT_REP32(SYN_B_C, 0) }, syn_b_s[32] = { CT_REP32(SYN_B_S, 0) };
+#ifndef FAAD_DISABLE_USAC
+#define ANA_THIRD_C(k) (float)CT_COSQ(((k) + 0.5) / 12)
+#define ANA_THIRD_S(k) (float)CT_SINQ(((k) + 0.5) / 12)
+static const float ana_third_c[24] = { CT_REP16(ANA_THIRD_C, 0), CT_REP8(ANA_THIRD_C, 16) };
+static const float ana_third_s[24] = { CT_REP16(ANA_THIRD_S, 0), CT_REP8(ANA_THIRD_S, 16) };
+#endif
 
 static void build_qmf_tables(void) {}
 
@@ -219,6 +225,9 @@ static float ana_post_c[32], ana_post_s[32]; /* exp(-j*pi*(k+1/2)/128) */
 static float syn_rot_c[32], syn_rot_s[32];   /* exp(-j*pi*(n+1/8)/64) */
 static float syn_a_c[32], syn_a_s[32];       /* the same, over 128 */
 static float syn_b_c[32], syn_b_s[32];       /* the same times exp(+j*2*pi*k/64), over 128 */
+#ifndef FAAD_DISABLE_USAC
+static float ana_third_c[24], ana_third_s[24]; /* exp(+j*pi*(k+1/2)/24) */
+#endif
 
 /* The shared table holds the first 384 prototype taps; the rest mirror them,
  * with a sign flip at the taps 384 and 512. */
@@ -235,6 +244,12 @@ static void build_qmf_tables(void)
         ana_post_c[k] = (float)cos(-0.5 * M_PI * (k + 0.5) / 64.0);
         ana_post_s[k] = (float)sin(-0.5 * M_PI * (k + 0.5) / 64.0);
     }
+#ifndef FAAD_DISABLE_USAC
+    for (int k = 0; k < 24; k++) {
+        ana_third_c[k] = (float)cos(M_PI * (k + 0.5) / 24.0);
+        ana_third_s[k] = (float)sin(M_PI * (k + 0.5) / 24.0);
+    }
+#endif
     for (int n = 0; n < 32; n++) {
         double a = -M_PI * (n + 0.125) / 64.0, b = a + 2.0 * M_PI * n / 64.0;
         syn_rot_c[n] = (float)cos(a);

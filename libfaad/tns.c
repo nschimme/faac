@@ -55,6 +55,37 @@ static void tns_ar_filter(float * restrict spec, int length, int dir, const floa
     }
 }
 
+void tns_filter(float *spec, int num_lines, int dir, const int8_t *coef, int order, int res_idx)
+{
+    /* Reflection coefficients to LPC by Levinson-Durbin step-down. */
+    float rc[TNS_ORDER_LIMIT];
+    float lpc[TNS_ORDER_LIMIT];
+    float lpc_tmp[TNS_ORDER_LIMIT];
+    /* §4.6.9.3: the quantizer is asymmetric, one more step on the
+     * negative side: iqfac = (2^(bits-1) -/+ 0.5) / (pi/2). */
+    static const float tns_rc_lut[2][16] = {
+        { -0.342020143f, -0.642787610f, -0.866025404f, -0.984807753f, -0.984807753f, -0.866025404f, -0.642787610f, -0.342020143f, 0.000000000f, 0.433883739f, 0.781831482f, 0.974927912f, 0.974927912f, 0.781831482f, 0.433883739f, 0.000000000f },
+        { -0.995734176f, -0.961825643f, -0.895163291f, -0.798017227f, -0.673695644f, -0.526432163f, -0.361241666f, -0.183749518f, 0.000000000f, 0.207911691f, 0.406736643f, 0.587785252f, 0.743144825f, 0.866025404f, 0.951056516f, 0.994521895f },
+    };
+
+    for (int i = 0; i < order; i++) {
+        int8_t val = coef[i];
+        rc[i] = tns_rc_lut[res_idx][(val >= -8 && val <= 7) ? (val + 8) : 8];
+    }
+
+    for (int m = 0; m < order; m++) {
+        lpc[m] = rc[m];
+        for (int i = 0; i < m; i++) {
+            lpc_tmp[i] = lpc[i] + rc[m] * lpc[m - 1 - i];
+        }
+        for (int i = 0; i < m; i++) {
+            lpc[i] = lpc_tmp[i];
+        }
+    }
+
+    tns_ar_filter(spec, num_lines, dir, lpc, order);
+}
+
 void apply_tns(ICSInfo *ics, float *spec)
 {
 #ifndef FAAD_DISABLE_TNS
@@ -90,34 +121,8 @@ void apply_tns(ICSInfo *ics, float *spec)
 
             if (num_lines <= 0) continue;
 
-            /* Reflection coefficients to LPC by Levinson-Durbin step-down. */
-            float rc[TNS_MAX_ORDER];
-            float lpc[TNS_MAX_ORDER];
-            float lpc_tmp[TNS_MAX_ORDER];
-            /* §4.6.9.3: the quantizer is asymmetric, one more step on the
-             * negative side: iqfac = (2^(bits-1) -/+ 0.5) / (pi/2). */
-            static const float tns_rc_lut[2][16] = {
-                { -0.342020143f, -0.642787610f, -0.866025404f, -0.984807753f, -0.984807753f, -0.866025404f, -0.642787610f, -0.342020143f, 0.000000000f, 0.433883739f, 0.781831482f, 0.974927912f, 0.974927912f, 0.781831482f, 0.433883739f, 0.000000000f },
-                { -0.995734176f, -0.961825643f, -0.895163291f, -0.798017227f, -0.673695644f, -0.526432163f, -0.361241666f, -0.183749518f, 0.000000000f, 0.207911691f, 0.406736643f, 0.587785252f, 0.743144825f, 0.866025404f, 0.951056516f, 0.994521895f },
-            };
-
-            int res_idx = ics->tns_coef_res[w] ? 1 : 0;
-            for (int i = 0; i < order; i++) {
-                int8_t val = ics->tns_coef[w][f][i];
-                rc[i] = tns_rc_lut[res_idx][(val >= -8 && val <= 7) ? (val + 8) : 8];
-            }
-
-            for (int m = 0; m < order; m++) {
-                lpc[m] = rc[m];
-                for (int i = 0; i < m; i++) {
-                    lpc_tmp[i] = lpc[i] + rc[m] * lpc[m - 1 - i];
-                }
-                for (int i = 0; i < m; i++) {
-                    lpc[i] = lpc_tmp[i];
-                }
-            }
-
-            tns_ar_filter(window_spec + start_line, num_lines, dir, lpc, order);
+            tns_filter(window_spec + start_line, num_lines, dir, ics->tns_coef[w][f], order,
+                       ics->tns_coef_res[w] ? 1 : 0);
         }
     }
 #else

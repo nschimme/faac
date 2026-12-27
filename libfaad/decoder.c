@@ -14,6 +14,7 @@
  */
 
 #include "faad_internal.h"
+#include "usac.h"
 
 #ifdef FAAD_STATS
 #include <stdio.h>
@@ -189,23 +190,38 @@ void faad_layout_update(struct faad_decoder *dec)
     L->cfg = (uint8_t)cfg;
 }
 
+/* The element types of a configuration, two bits each, behind a leading 1. */
+static uint32_t config_seq(uint32_t cfg, uint32_t *n)
+{
+    uint32_t seq = 1;
+    for (*n = 0; *n < 5 && config_elements[cfg][*n] != 0xff; ++*n) {
+        uint32_t e = config_elements[cfg][*n];
+        seq = seq << 2 | ((e >> 5) == ASC_PCE_LFE ? ID_LFE : (e >> 4) & 1 ? ID_CPE : ID_SCE);
+    }
+    return seq;
+}
+
 /* A configuration 0 stream may only get its PCE some frames in; the elements
  * of its first frame stand for the common configuration they match. */
 void faad_layout_infer(struct faad_decoder *dec, uint32_t seq)
 {
     for (uint32_t cfg = CFG_7_1; cfg >= CFG_3_0; cfg--) {
-        uint32_t want = 1, n = 0;
-        for (; n < 5 && config_elements[cfg][n] != 0xff; n++) {
-            uint32_t e = config_elements[cfg][n];
-            want = want << 2 | ((e >> 5) == ASC_PCE_LFE ? ID_LFE : (e >> 4) & 1 ? ID_CPE : ID_SCE);
-        }
-        if (want == seq) {
+        uint32_t n;
+        if (config_seq(cfg, &n) == seq) {
             /* A writer that signals layouts by PCE means front, side, back by 7.1. */
             layout_build(dec, config_elements[cfg == CFG_7_1 ? CFG_7_1_SIDE_BACK : cfg], n, false);
             return;
         }
     }
 }
+
+#ifndef FAAD_DISABLE_USAC
+bool faad_layout_is(uint32_t cfg, uint32_t seq)
+{
+    uint32_t n;
+    return cfg < sizeof(config_elements) / sizeof(config_elements[0]) && config_seq(cfg, &n) == seq;
+}
+#endif
 
 /* Tags put the elements of a PCE layout in their slots wherever they sit in the
  * stream. A tag the PCE does not list means the writer did not number them as its
@@ -450,6 +466,9 @@ FAADAPI faad_status faad_get_library_info(faad_library_info *out_info)
 #ifndef FAAD_DISABLE_DOWNMIX
     info.flags |= FAAD_LIB_DOWNMIX;
 #endif
+#ifndef FAAD_DISABLE_USAC
+    info.flags |= FAAD_LIB_USAC;
+#endif
 
     memcpy(out_info, &info, info.struct_size);
     return FAAD_OK;
@@ -489,6 +508,9 @@ static uint32_t output_capacity(const faad_decoder *dec)
 #ifndef FAAD_DISABLE_SBR
     samples *= 2;
 #endif
+#ifndef FAAD_DISABLE_USAC
+    if (dec->usac) samples = usac_longest_frame(dec);
+#endif
     return samples * channels * output_sample_bytes(dec->config.output_format);
 }
 
@@ -499,6 +521,16 @@ static uint32_t channel_mask(const faad_decoder *dec, uint32_t channels)
     static const uint32_t masks[] = { 0, SPK_FC, SPK_FRONT };
     return channels <= 2 ? masks[channels] : faad_layout_mask(dec, channels);
 }
+
+#ifndef FAAD_DISABLE_DRC
+/* Bends what exceeds -1 dBFS so that it stays below full scale. */
+static inline float soft_limit(float sample)
+{
+    float magnitude = fabsf(sample);
+    return magnitude > 0.89f
+        ? copysignf(0.89f + 0.11f * (1.0f - 1.0f / (1.0f + (magnitude - 0.89f) / 0.11f)), sample) : sample;
+}
+#endif
 
 #ifndef FAAD_DISABLE_DRC
 /* A private cursor makes truncated metadata harmless to the audio parser. */
@@ -599,9 +631,7 @@ static bool drc_output(faad_decoder *dec, const float *src[], uint32_t num_chs,
                 float sample = src[c][i] * gain;
                 if (floating) ((float *)out_pcm)[i * num_chs + c] = sample;
                 else {
-                    float magnitude = fabsf(sample);
-                    if (limit && magnitude > 0.89f)
-                        sample = copysignf(0.89f + 0.11f * (1.0f - 1.0f / (1.0f + (magnitude - 0.89f) / 0.11f)), sample);
+                    if (limit) sample = soft_limit(sample);
                     ((float *)src[c])[i] = sample * 32768.0f;
                 }
             }
@@ -618,8 +648,8 @@ static bool drc_output(faad_decoder *dec, const float *src[], uint32_t num_chs,
 
 #endif
 
-#if FAAD_FOLDS || !defined(FAAD_DISABLE_SBR)
-static faad_status alloc_optional(faad_decoder *dec, void **ptr, size_t size)
+#if FAAD_FOLDS || !defined(FAAD_DISABLE_SBR) || !defined(FAAD_DISABLE_USAC)
+faad_status faad_alloc_optional(faad_decoder *dec, void **ptr, size_t size)
 {
     if (*ptr) return FAAD_OK;
     *ptr = AllocMemory(size);
@@ -669,7 +699,7 @@ static faad_status fold_begin(struct faad_decoder *dec, float w[DM_CH][STREAM_CH
     *outs = 0;
     if (!dec->fold) {
         if (!active) return FAAD_OK;
-        if (alloc_optional(dec, (void **)&dec->fold, sizeof(*dec->fold)) != FAAD_OK) return FAAD_ERR_NO_MEMORY;
+        if (faad_alloc_optional(dec, (void **)&dec->fold, sizeof(*dec->fold)) != FAAD_OK) return FAAD_ERR_NO_MEMORY;
     }
     if (dec->fold->active != active) {
         /* The histories hold outputs in one case and channels in the other. */
@@ -936,6 +966,15 @@ static faad_status init_decoder(faad_decoder *dec, const faad_config *resolved,
         bits_init(&bs, asc_buf, asc_len);
         faad_status st = asc_decode(&bs, &dec->asc);
         if (st != FAAD_OK) return st;
+#ifndef FAAD_DISABLE_USAC
+        if (dec->asc.object_type == FAAD_OBJ_XHE_AAC) {
+            if (dec->config.stream_format != FAAD_STREAM_RAW) return FAAD_ERR_UNSUPPORTED;
+            st = usac_open(dec, &bs);
+            if (st != FAAD_OK) return st;
+            dec->asc_parsed = dec->format_known = true;
+            goto configured;
+        }
+#endif
 
         dec->num_channels = asc_channels(&dec->asc);
         if (!faad_stream_fits(dec, dec->num_channels)) return FAAD_ERR_UNSUPPORTED;
@@ -960,6 +999,9 @@ static faad_status init_decoder(faad_decoder *dec, const faad_config *resolved,
         dec->frame_samples = 1024;
     }
     dec->core_channels = dec->num_channels;
+#ifndef FAAD_DISABLE_USAC
+configured:
+#endif
     dec->max_output_bytes = output_capacity(dec);
 
 #ifdef FAAD_STATS
@@ -981,6 +1023,9 @@ static void free_split_state(faad_decoder *dec)
         FreeMemory(dec->coupling);
         dec->coupling = next;
     }
+#endif
+#ifndef FAAD_DISABLE_USAC
+    usac_close(dec);
 #endif
     FREE_PART(spec);
     FREE_PART(overlap);
@@ -1007,6 +1052,30 @@ static void free_split_state(faad_decoder *dec)
 #undef FREE_PART
 }
 
+#ifndef FAAD_DISABLE_USAC
+faad_status faad_grow_pcm(faad_decoder *dec, size_t samples)
+{
+    float *pcm = NULL;
+    size_t old = dec->pcm_samples;
+    if (samples <= old) return FAAD_OK;
+    if (!dec->usac) { /* opening: no frame is lost with the old one, and both need not fit */
+        FreeMemory(dec->pcm);
+        dec->pcm = NULL;
+        dec->allocated_bytes -= old * sizeof(float);
+        dec->pcm_samples = old = 0;
+    }
+    if (faad_alloc_optional(dec, (void **)&pcm, samples * sizeof(float)) != FAAD_OK) return FAAD_ERR_NO_MEMORY;
+    if (dec->pcm) FreeMemory(dec->pcm);
+    dec->allocated_bytes -= old * sizeof(float);
+    dec->pcm = pcm;
+    dec->pcm_samples = samples;
+#if !defined(FAAD_DISABLE_SBR) && MAX_CHANNELS >= 2
+    dec->scratch = (FrameScratch *)(dec->pcm + MAX_CHANNELS * FRAME_LEN_LONG);
+#endif
+    return FAAD_OK;
+}
+#endif
+
 #ifndef FAAD_DISABLE_SBR
 faad_status faad_ensure_sbr(faad_decoder *dec)
 {
@@ -1029,12 +1098,12 @@ faad_status faad_ensure_sbr(faad_decoder *dec)
     }
     channels = dec->sbr_channels;
     if (faad_folded(dec)
-        && alloc_optional(dec, (void **)&dec->fold_overlap, sizeof(float[FRAME_LEN_LONG]) * channels) != FAAD_OK)
+        && faad_alloc_optional(dec, (void **)&dec->fold_overlap, sizeof(float[FRAME_LEN_LONG]) * channels) != FAAD_OK)
         return FAAD_ERR_NO_MEMORY;
 #endif
-    if (alloc_optional(dec, (void **)&dec->sbr, sizeof(SBRChannel) * channels) != FAAD_OK
-        || alloc_optional(dec, (void **)&dec->sbr_el, sizeof(SBRElement) * channels) != FAAD_OK
-        || alloc_optional(dec, (void **)&dec->sbr_scratch.y,
+    if (faad_alloc_optional(dec, (void **)&dec->sbr, sizeof(SBRChannel) * channels) != FAAD_OK
+        || faad_alloc_optional(dec, (void **)&dec->sbr_el, sizeof(SBRElement) * channels) != FAAD_OK
+        || faad_alloc_optional(dec, (void **)&dec->sbr_scratch.y,
                           sizeof(float[SBR_MAX_BANDS][SBR_BUF_SLOTS][2])) != FAAD_OK)
         return FAAD_ERR_NO_MEMORY;
     dec->sbr_scratch.x_low = dec->sbr_scratch.y;
@@ -1044,7 +1113,7 @@ faad_status faad_ensure_sbr(faad_decoder *dec)
 #ifndef FAAD_DISABLE_PS
 faad_status faad_ensure_ps(faad_decoder *dec)
 {
-    return alloc_optional(dec, (void **)&dec->ps, sizeof(PSState));
+    return faad_alloc_optional(dec, (void **)&dec->ps, sizeof(PSState));
 }
 #endif
 #endif
@@ -1081,6 +1150,9 @@ FAADAPI faad_status faad_decoder_open(const faad_config *config,
     ALLOC_PART(overlap, sizeof(float[MAX_CHANNELS][FRAME_LEN_LONG]));
     ALLOC_PART(prev_spec, sizeof(float[MAX_CHANNELS][FRAME_LEN_LONG]));
     ALLOC_PART(pcm, sizeof(float[MAX_CHANNELS * FRAME_SAMPLES_MAX]));
+#ifndef FAAD_DISABLE_USAC
+    dec->pcm_samples = MAX_CHANNELS * FRAME_SAMPLES_MAX;
+#endif
 #if !defined(FAAD_DISABLE_SBR) && MAX_CHANNELS >= 2
     /* Core PCM is packed into the first half until every IMDCT finishes. */
     dec->scratch = (FrameScratch *)(dec->pcm + MAX_CHANNELS * FRAME_LEN_LONG);
@@ -1090,7 +1162,7 @@ FAADAPI faad_status faad_decoder_open(const faad_config *config,
     faad_status st = init_decoder(dec, &resolved, asc_buf, asc_len, out);
     if (st != FAAD_OK) { free_split_state(dec); return st; }
 #if FAAD_FOLDS
-    if (faad_folded(dec)) st = alloc_optional(dec, (void **)&dec->fold, sizeof(*dec->fold));
+    if (faad_folded(dec)) st = faad_alloc_optional(dec, (void **)&dec->fold, sizeof(*dec->fold));
 #endif
 #ifndef FAAD_DISABLE_SBR
     if (st == FAAD_OK && dec->asc.is_sbr && faad_ensure_sbr(dec) != FAAD_OK) st = FAAD_ERR_NO_MEMORY;
@@ -1210,6 +1282,14 @@ FAADAPI faad_status faad_decoder_get_info(const faad_decoder *decoder, faad_stre
 #ifndef FAAD_DISABLE_SBR
     info.decoder_delay = sbr ? FAAD_SBR_CORE_DELAY << up : 0;
 #endif
+#ifndef FAAD_DISABLE_USAC
+    if (decoder->usac) {
+        info.object_type = FAAD_OBJ_XHE_AAC;
+        info.sample_rate = decoder->sample_rate;
+        info.frame_samples = decoder->frame_samples;
+        info.decoder_delay = 0; /* container priming covers all of it */
+    }
+#endif
     info.channel_mask = channel_mask(decoder, info.channels);
     if (decoder->pcm_emitted) {
         info.sample_rate = decoder->emitted_format.sample_rate;
@@ -1271,6 +1351,9 @@ FAADAPI faad_status faad_decoder_flush(faad_decoder *decoder)
 #endif
     decoder->sbr_present = false;
     decoder->ps_present = false;
+#ifndef FAAD_DISABLE_USAC
+    if (decoder->usac) usac_flush(decoder);
+#endif
 
     return FAAD_OK;
 }
@@ -1367,7 +1450,6 @@ static bool spectrum_plausible(const float *spec)
     return !bad;
 }
 #endif
-
 FAADAPI faad_status faad_decode_frame(faad_decoder *decoder,
                                       const uint8_t *in_buf, uint32_t in_bytes,
                                       uint32_t *bytes_consumed,
@@ -1442,8 +1524,28 @@ FAADAPI faad_status faad_decode_frame(faad_decoder *decoder,
 #endif
     bool decode_success = true;
     bool degraded = false;
+    bool sbr_frame, downmixed = false;
+    int up = 0;
+    uint32_t ch_idx = 0, num_chs, flags = 0;
+    float *pcm_final;
 #ifdef FAAD_STATS
     g_faadStats.totalFrames++;
+#endif
+#ifndef FAAD_DISABLE_USAC
+    if (decoder->usac) {
+        bool lost;
+        faad_status st = usac_decode(decoder, &bs, &lost);
+        if (st != FAAD_OK) return st;
+        ch_idx = num_chs = decoder->num_channels;
+#ifdef FAAD_STATS
+        g_faadStats.errorConcealmentFrames += lost;
+#endif
+        decode_success = !lost;
+        flags = usac_flags(decoder);
+        sbr_frame = flags & FAAD_FRAME_SBR;
+        pcm_final = decoder->pcm;
+        goto output;
+    }
 #endif
     uint32_t active_chs = decoder->num_channels;
     if (active_chs > MAX_CHANNELS) active_chs = MAX_CHANNELS;
@@ -1464,7 +1566,6 @@ FAADAPI faad_status faad_decode_frame(faad_decoder *decoder,
     for (CouplingChannel *cc = decoder->coupling; cc; cc = cc->next) cc->present = false;
 #endif
     bool have_coupling = false;
-    uint32_t ch_idx = 0;
     uint32_t last_elem_type = ID_SCE;
     uint32_t last_elem_ch = 0;
     uint32_t occupied = 0;
@@ -1752,21 +1853,20 @@ FAADAPI faad_status faad_decode_frame(faad_decoder *decoder,
 #ifndef FAAD_DISABLE_PS
     if (decoder->ps_present || decoder->asc.is_ps) decoder->ps_seen = true;
 #endif
-    bool sbr_frame = decoder->asc.is_sbr || decoder->sbr_present || decoder->sbr_seen;
+    sbr_frame = decoder->asc.is_sbr || decoder->sbr_present || decoder->sbr_seen;
 #ifdef FAAD_DISABLE_SBR
     sbr_frame = false;
 #endif
     uint32_t core_samples = FRAME_IS_960(decoder) ? 960 : 1024;
-    int up = output_shift(decoder, sbr_frame);
+    up = output_shift(decoder, sbr_frame);
     decoder->frame_samples = core_samples << up;
 #ifndef FAAD_DISABLE_DRC
     decoder->drc.applied = decoder->drc.boost = false;
     if (!folded && decode_success && decoder->drc.present && (decoder->config.drc_cut || decoder->config.drc_boost))
         apply_drc(decoder);
 #endif
-    float *pcm_final = decoder->pcm;
-    uint32_t num_chs = decoder->num_channels;
-    bool downmixed = false;
+    pcm_final = decoder->pcm;
+    num_chs = decoder->num_channels;
     if (MAX_CHANNELS >= 3 && DOWNMIX_MODE(decoder) != FAAD_DOWNMIX_NONE && decoder->spectral_downmix_active
         && (sbr_frame || have_coupling || decoder->num_channels <= 2
             || decoder->spectral_downmix_channels != decoder->num_channels
@@ -1824,10 +1924,17 @@ FAADAPI faad_status faad_decode_frame(faad_decoder *decoder,
             }
     }
 
+#ifndef FAAD_DISABLE_USAC
+output:
+    ;
+#endif
     uint32_t frame_samples = decoder->frame_samples;
     /* Channel runs sit at a fixed stride: the IMDCT and SBR buffers are sized
      * for 1024- and 2048-sample frames whatever the core frame length. */
     uint32_t pcm_stride = sbr_frame ? 2 * FRAME_LEN_LONG : FRAME_LEN_LONG;
+#ifndef FAAD_DISABLE_USAC
+    if (decoder->usac) pcm_stride = frame_samples;
+#endif
 
     /* Output in the WAV / SMPTE order (FL FR FC LFE BL BR SL SR), taken
      * from the element order the channel configuration implies. */
@@ -1925,10 +2032,15 @@ output_done:
 
     decoder->format_known = decoder->format_known || decoder->asc.num_channels != 0
         || (decode_success && ch_idx > 0);
-    decoder->sample_rate = decoder->core_sample_rate << up;
+#ifndef FAAD_DISABLE_USAC
+    if (!decoder->usac)
+#endif
+        decoder->sample_rate = decoder->core_sample_rate << up;
     uint32_t mask = channel_mask(decoder, num_chs);
     uint32_t delay = sbr_active ? FAAD_SBR_CORE_DELAY << up : 0;
-    uint32_t flags = 0;
+#ifndef FAAD_DISABLE_USAC
+    if (decoder->usac) delay = 0; /* container priming covers all of it */
+#endif
 #ifndef FAAD_DISABLE_DRC
     if (decoder->drc.applied) flags |= FAAD_FRAME_DRC;
     if (decoder->drc.present) flags |= FAAD_FRAME_DRC_INFO;

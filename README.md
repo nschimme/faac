@@ -4,7 +4,7 @@ FAAC is an LGPL-licensed, dependency-free AAC encoder and decoder suite with a r
 
 ## Key Features
 
-- **Codecs:** MPEG-4 AAC-LC, HE-AAC v1 (SBR), and HE-AAC v2 (PS) encoding and decoding.
+- **Codecs:** MPEG-4 AAC-LC, HE-AAC v1 (SBR), and HE-AAC v2 (PS) encoding and decoding, and xHE-AAC (USAC) decoding.
 - **Formats:** 8 kHz to 96 kHz sample rates, mono up to 7.1 and 5.1.2 surround.
 - **Rate control:** VBR, ABR, and CBR.
 - **Embedded-ready:** No external dependencies; compile-time feature gating keeps binaries small.
@@ -48,13 +48,14 @@ How the tests are organised, and how to run them on other architectures, is in
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `const-tables` | false | Store the lookup tables of `libfaac` and `libfaad` as constant data instead of computing them at the first open: about 20 to 60 KB less static RAM per library for about 20 to 40 KB more flash |
+| `const-tables` | false | Store the lookup tables of `libfaac` and `libfaad` as constant data instead of computing them at the first open: about 20 to 60 KB less static RAM per library for about as much more flash |
 | `decoder` | true | Build `libfaad` and the `faad` frontend |
 | `decoder-dab` | true | Digital Audio Broadcasting (960/120 frame length) support in `libfaad` |
 | `decoder-downmix` | true | Downmixing in `libfaad` (`--downmix`), also of streams with more channels than `max-channels` |
 | `decoder-drc` | true | Dynamic range control support in `libfaad` |
 | `decoder-ps` | true | Parametric Stereo (HE-AAC v2) support in `libfaad`; needs `decoder-sbr` |
 | `decoder-sbr` | true | Spectral Band Replication (HE-AAC v1) support in `libfaad` |
+| `decoder-usac` | true | xHE-AAC (USAC) support in `libfaad` |
 | `encoder` | true | Build `libfaac` and the `faac` frontend |
 | `encoder-drc` | true | Dynamic range control metadata generation in `libfaac` (`--drc`) |
 | `encoder-ps` | false | Enable HE-AAC v2 Parametric Stereo encoding; needs `encoder-sbr` |

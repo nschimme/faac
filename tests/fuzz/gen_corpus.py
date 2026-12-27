@@ -3,6 +3,7 @@
 # Encoder-derived seeds need the faac CLI. Add past crash reproducers below as
 # byte literals.
 # usage: gen_corpus.py <outdir> <stamp> [faac-binary]
+import random
 import subprocess
 import sys
 import tempfile
@@ -160,6 +161,118 @@ if faac:
 surround, mono = bytes([0, 5, 0x2b, 0, 1, 9, 3, 7]), bytes([0, 5, 1, 0, 7])
 put('faad_elements', 'surround', b'\x00' + surround * 2)
 put('faad_elements', 'switch', b'\x00' + surround + mono + surround)
+
+def bits(*fields):
+    # (value, width) pairs, most significant bit first, zeros behind
+    assert all(0 <= v < 1 << w for v, w in fields)
+    text = ''.join(format(v, '0%db' % w) for v, w in fields)
+    text += '0' * (-len(text) % 8)
+    return int(text, 2).to_bytes(len(text) // 8, 'big')
+
+
+def usac(selector, config, *frames):
+    # 48 kHz, no extensions of the configuration
+    asc = bits((31, 5), (10, 6), (3, 4), (1, 4), (3, 5), *config, (0, 1))
+    return bytes([0x80 | selector, len(asc)]) + asc + b''.join(
+        len(f).to_bytes(2, 'little') + f for f in frames)
+
+
+def usac_speech(subframes, after_speech):
+    # Four speech quarters, then frequency sets that repeat the last one.
+    same = [(1, 1), (15, 4), (0x36, 6)]
+    fields = [(0, 3), (0, 5), (1, 1), (after_speech, 1), (0, 1)]
+    for _ in range(4):
+        fields.append((1, 2))
+        for n in range(subframes):
+            fields += [(5, 9 if n in (0, subframes - 2) and n != 1 else 6), (0, 1), (0x12345, 20), (60, 7)]
+    fields += [(40, 8)] + same[1:] + (1 if after_speech else 2) * same
+    return fields + [(3, 2), (7, 3), (15, 4), (0, 2)]
+
+
+# A normal channel: gain, noise filling at full level, a long window without bands,
+# no aliasing data.
+usac_noise = [(100, 8), (7, 3), (16, 5), (0, 9), (0, 1)]
+usac_frame = bits((1, 1), (0, 2), *usac_noise)
+put('faad_raw960', 'usac_single', usac(
+    0, [(0, 3), (1, 5), (0, 4), (0, 2), (1, 2)], usac_frame,
+    bits((0, 1), (1, 1), *usac_speech(3, 0)), bits((0, 1), (1, 1), *usac_speech(3, 1)), usac_frame))
+put('faad_raw960', 'usac_pair', usac(
+    1, [(1, 3), (2, 5), (0, 4), (1, 2), (1, 2)], bits((1, 1), (0, 4), *usac_noise, *usac_noise),
+    bits((1, 1), (2, 2), *usac_speech(4, 0), (0, 1), *usac_noise)))
+
+
+# Shared TNS, before or after complex prediction: a frame to
+# start from, then ones that predict from the previous downmix and code the
+# coefficients along time. Whatever the bits behind say is spectrum.
+def usac_predicted(independent, sequence, tns_last, tail):
+    is_long = sequence != 2
+    window = [(sequence, 2), (1, 1), *([(8, 6)] if is_long else [(8, 4), (0x5b, 7)])]
+    groups = 1 if is_long else 3
+    tns = [(1, 2), (1, 1), (63, 6), (4, 4), (0, 1), (0, 1), (5, 4), (12, 4), (3, 4), (14, 4)] if is_long else \
+        8 * [(1, 1), (1, 1), (15, 4), (2, 3), (1, 1), (0, 1), (5, 4), (12, 4)]
+    return bits((independent, 1), (0, 2), (1, 1), (1, 1), *window, (1, 1), (3, 2), (1, 1), (tns_last, 1), (1, 1),
+                *([] if independent else [(1, 1), (1, 1)]), *groups * 4 * [(4, 3), (10, 4)],
+                (1, 1), (tns_last, 1), *tns, (120, 8), (7, 3), (16, 5), (0, groups * 8 - 1), *((b, 8) for b in tail))
+
+
+tail = random.Random(2)
+put('faad_raw960', 'usac_predicted', usac(
+    1, [(1, 3), (2, 5), (0, 4), (1, 2), (1, 2)], *(
+        usac_predicted(int(i % 4 == 0), (0, 1, 2, 3)[i % 4], i >> 2 & 1, tail.randbytes(60)) for i in range(64))))
+
+# An extension element with a random access point's earlier frames, then a single.
+pre_roll = bits((0, 4), (0, 2), (2, 2), *2 * [(len(usac_frame), 16), *((b, 8) for b in usac_frame)])
+put('faad_raw960', 'usac_pre_roll', usac(
+    0, [(1, 3), (1, 5), (1, 4), (3, 2), (3, 4), (0, 6), (0, 2), (1, 2)],
+    bits((1, 1), (1, 1), (0, 1), (len(pre_roll), 8), *((b, 8) for b in pre_roll), (0, 2), *usac_noise)))
+
+# A tone with SBR, then with parametric stereo in each order of the two tools, then the
+# harmonic transposer and predicted envelopes: the configuration and two frames, as
+# test_usac_sbr.c writes them.
+for name, *parts in (
+    ('sbr_mono_4_1', 'f94e2381000b40',
+     '9182b00000000003edaf2d296e021000e00000000000',
+     '1182b00000000003f6d79694b7020007000000000000'),
+    ('sbr_pair_8_3', 'f94e2342040b20',
+     '8460a40000000003edaf2d296e841480000000007db5e5a52dc041080001c00000000e00000000000000',
+     '0460a40000000003f6d79694b7420a40000000003f6d79694b7010800001c00000000e00000000000000'),
+    ('stereo_1', 'f94e2362040b224000',
+     '9182f000000000003edaf2d296e021003800000000033d00',
+     '1182f000000000003f6d79694b702001c0000000000cf400'),
+    ('stereo_2', 'f94e2382040b44400280',
+     '8460ac0000000000fb6bcb4a5ba105600000000000c042001c0000000000cf40',
+     '0460ac0000000000fdb5e5a52dd082b000000000023020007000000000019e80'),
+    ('stereo_3', 'f94e2342040b26400280',
+     '8460a40000000003edaf2d296e841480000000000c041080001c00000000e00000000000067a00',
+     '0460a40000000003f6d79694b7420a400000000023010800001c00000000e00000000000033d00'),
+    ('harmonic_2_1', 'f94e2361008b20',
+     '9182f000000000003edaf2d296e024e8400e0000000000',
+     '1182f000000000003f6d79694b709d0800700000000000'),
+    ('harmonic_pair_8_3', 'f94e2342048b20',
+     '8460a40000000003edaf2d296e841480000000007db5e5a52dc044e93a1080001c00000000e0000000000000',
+     '0460a40000000003f6d79694b7420a40000000003f6d79694b704e93a10800001c00000000e0000000000000'),
+    ('harmonic_stereo_4_1', 'f94e2382048b44400280',
+     '8460ac0000000000fb6bcb4a5ba105600000000000c049d08007000000000033d0',
+     '0460ac0000000000fdb5e5a52dd082b00000000002309d08001c000000000067a0'),
+    ('predicted_2_1', 'f94e236100ab20',
+     '9182f000000000003edaf2d296e0193ab40126a1e6c80001000498',
+     '1182f000000000003f6d79694b709d5a005a25f00001000498'),
+    ('predicted_4_1', 'f94e2381002b40',
+     '9182b00000000003edaf2d296e02ad00126a1e6c800004001260',
+     '1182b00000000003f6d79694b7168005a25f000004001260')):
+    asc, *frames = map(bytes.fromhex, parts)
+    put('faad_raw960', 'usac_' + name, bytes([0x80, len(asc)]) + asc + b''.join(
+        len(f).to_bytes(2, 'little') + f for f in frames))
+
+# Stereo cues in every coding, by chance: noise for cues, and for the configuration of them.
+for name, asc, start, kept in (
+        ('cues_1', 'f94e2362040b224000', '9182f000000000003edaf2d296e021003800000000033d00', 21),
+        ('cues_2', 'f94e2382040b44400280', '8460ac0000000000fb6bcb4a5ba105600000000000c042001c0000000000cf40', 29),
+        ('cues_3', 'f94e2342040b26400280', '8460a40000000003edaf2d296e841480000000000c041080001c00000000e00000000000067a00', 36)):
+    for k in range(8):
+        config = bytes.fromhex(asc)[:-2] + tail.randbytes(2) + bytes(2)
+        put('faad_raw960', 'usac_%s_%d' % (name, k), bytes([0x80, len(config)]) + config + b''.join(
+            (kept + 80).to_bytes(2, 'little') + bytes.fromhex(start)[:kept] + tail.randbytes(80) for _ in range(48)))
 
 # libFuzzer and the replay driver both need a non-empty directory.
 for n in names:

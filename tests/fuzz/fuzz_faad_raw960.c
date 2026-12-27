@@ -16,7 +16,9 @@
 /*
  * libFuzzer harness for libfaad's RAW 960-sample (DAB+) decoder API.
  * Input: selector, then little-endian u16 length-prefixed access units.
- * Selector bit 7: instead read a u8 ASC length, ASC bytes, then access units.
+ * Selector bit 7: instead read a u8 ASC length, ASC bytes, then access units. The
+ * USAC seeds use this.
+ * Selector bit 6: three bytes of DRC settings are before the access units.
  */
 #include <stdint.h>
 #include <stdlib.h>
@@ -55,7 +57,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     lib.struct_size = sizeof(lib);
     if (faad_get_library_info(&lib) != FAAD_OK || lib.struct_size < sizeof(lib))
         abort();
-    if (lib.flags & ~(FAAD_LIB_SBR | FAAD_LIB_PS | FAAD_LIB_DAB | FAAD_LIB_DRC | FAAD_LIB_DOWNMIX))
+    if (lib.flags & ~(FAAD_LIB_SBR | FAAD_LIB_PS | FAAD_LIB_DAB | FAAD_LIB_DRC | FAAD_LIB_DOWNMIX | FAAD_LIB_USAC))
         abort();
 
     faad_config cfg;
@@ -84,7 +86,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             return 0;
         cfg.drc_cut = data[pos++] & 0x7f;
         cfg.drc_boost = data[pos++] & 0x7f;
-        { uint8_t code = data[pos++]; cfg.drc_target_level = code ? -0.25f * (float)code : 0.0f; }
+        { uint8_t code = data[pos++] & 0x7f; cfg.drc_target_level = code ? -0.25f * (float)code : 0.0f; }
     }
 
     faad_decoder *dec = NULL;

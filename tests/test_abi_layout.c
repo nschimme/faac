@@ -83,6 +83,7 @@ _Static_assert(offsetof(faac_encoder_info, asc) == 40 &&
                "faac_encoder_info appends after asc");
 BASELINE_IS(FAAC_ENCODER_INFO_BASELINE, ALIGN_UP_INT32(ASC_END) + 8);
 _Static_assert(offsetof(faad_config, downmix_mode) == 12, "faad_config layout");
+_Static_assert(offsetof(faad_config, drc_target_level) == 20, "faad_config DRC layout");
 
 /* Pointer-free structs align like a 32-bit integer (4 bytes, but only 2 on m68k), so
  * a caller's smaller struct is never mis-aligned. */

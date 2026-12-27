@@ -423,6 +423,7 @@ static void update_stream_info(faad_decoder *dec, faad_stream_info *sinfo, uint3
         *sample_rate = sinfo->sample_rate;
         *num_channels = sinfo->channels;
     }
+    if (*obj_type == FAAD_OBJ_XHE_AAC) return;
     *obj_type = (flags & FAAD_FRAME_PS) ? FAAD_OBJ_HE_AAC_V2 :
                 (flags & FAAD_FRAME_SBR) ? FAAD_OBJ_HE_AAC_V1 : FAAD_OBJ_LC;
 }
@@ -433,6 +434,7 @@ static const char *object_type_name(enum faad_object_type obj_type)
     case FAAD_OBJ_HE_AAC_V1: return "HE-AAC v1 (AAC-LC + SBR)";
     case FAAD_OBJ_HE_AAC_V2: return "HE-AAC v2 (AAC-LC + SBR + PS)";
     case FAAD_OBJ_LC:        return "AAC-LC";
+    case FAAD_OBJ_XHE_AAC:   return "xHE-AAC (USAC)";
     default:                 return "Unknown";
     }
 }
@@ -1082,7 +1084,8 @@ int run_decoding_session_ext(const decode_options_t *opts,
         if (write_stdout) quiet = true;
     }
 
-    _Alignas(float) uint8_t outbuf[65536];
+    /* the longest xHE-AAC frame, 4096 samples, of 8 channels as float */
+    _Alignas(float) uint8_t outbuf[4096 * 8 * sizeof(float)];
     uint32_t sample_rate = 44100;
     uint32_t num_channels = 2;
     enum faad_object_type obj_type = FAAD_OBJ_LC;

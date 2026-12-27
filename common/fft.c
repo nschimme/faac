@@ -15,6 +15,8 @@
 
 #include "common_symbols.h"
 
+#include <string.h>
+
 #include "fft.h"
 #include "fft_tables.h"
 
@@ -190,6 +192,41 @@ void fft(float * restrict x, float * restrict y, int logm)
         radix2_stage(x, x + n, x + n / 2, x + n + n / 2,
                      y, y + n, y + n / 2, y + n + n / 2, 4 * B4);
 }
+
+#ifndef FAAD_DISABLE_USAC
+/* The sizes that fft() does not take: 8 points are too few for its first
+ * stage, and the others may end in x. */
+void fft_any(float * restrict x, float * restrict y, int logm)
+{
+    int n = 1 << logm;
+    int n4 = n >> 2;
+    int step = 6 * (TW_LONG / n4);
+    float *src = y, *dst = x;
+    int B4;
+
+    if (n4 >= 4)
+        radix4_first_stage(x, x + n, y, y + n, n4 >> 2, step);
+    else
+        for (int j = 0; j < n4; j++) {
+            float *o = y + 4 * j, *p = o + n;
+            radix4_butterflies(x + j, x + n + j, n4, o, p, o + 1, p + 1,
+                               o + 2, p + 2, o + 3, p + 3, 1, twiddles + j * step);
+        }
+    for (B4 = 1; 4 * B4 <= n4; B4 *= 4)
+    {
+        float *t;
+        radix4_stage(src, src + n, dst, dst + n, n4, B4, step);
+        t = src; src = dst; dst = t;
+    }
+    if (4 * B4 < n) {
+        radix2_stage(src, src + n, src + n / 2, src + n + n / 2,
+                     dst, dst + n, dst + n / 2, dst + n + n / 2, 4 * B4);
+        src = dst;
+    }
+    if (src != y)
+        memcpy(y, src, 2 * (size_t)n * sizeof(*y));
+}
+#endif
 
 #ifndef FAAD_DISABLE_DAB
 static inline void dft3(float r0, float i0, float r1, float i1, float r2, float i2,

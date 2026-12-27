@@ -247,7 +247,7 @@ void ps_read_data(struct faad_decoder *dec, BitReader *bs, uint32_t bits_left)
 /* One slot of a Q-way split of one QMF band. The 13-tap filters f_q share
  * the symmetric real prototype, so f_q[12-j] = conj(f_q[j]) and each tap
  * pair costs one complex multiply: f x_j + conj(f) x_{12-j}. */
-static void ps_split_slot(float out[][2], float (*in)[2], PSCoef (*f)[7][2], int bands)
+static void ps_split_slot(float out[][2], const float (*in)[2], PSCoef (*f)[7][2], int bands)
 {
     for (int q = 0; q < bands; q++) {
         float sr = f[q][6][0] * in[6][0], si = f[q][6][0] * in[6][1];
@@ -264,7 +264,7 @@ static void ps_split_slot(float out[][2], float (*in)[2], PSCoef (*f)[7][2], int
 
 /* Two-way split with the real prototype g1_Q2, whose even taps are zero:
  * the two sub-bands are the center tap plus and minus the odd-tap sum. */
-static void ps_split2_slot(float out[2][2], float (*in)[2], int reverse)
+static void ps_split2_slot(float out[2][2], const float (*in)[2], int reverse)
 {
     float cr = ps_g1_q2[6] * in[6][0], ci = ps_g1_q2[6] * in[6][1];
     float sr = 0.0f, si = 0.0f;
@@ -276,31 +276,38 @@ static void ps_split2_slot(float out[2][2], float (*in)[2], int reverse)
     out[!reverse][0] = cr - sr;  out[!reverse][1] = ci - si;
 }
 
+/* The 20-band layout: QMF band 0 splits eight ways and the sub-bands merge to
+ * six in frequency order; bands 1 and 2 split two ways. */
+void ps_split_low(float out[10][2], const float (*const low[3])[2])
+{
+    float t[8][2];
+    ps_split_slot(t, low[0], ps_split8_g0, 8);
+    out[0][0] = t[6][0];           out[0][1] = t[6][1];
+    out[1][0] = t[7][0];           out[1][1] = t[7][1];
+    out[2][0] = t[0][0];           out[2][1] = t[0][1];
+    out[3][0] = t[1][0];           out[3][1] = t[1][1];
+    out[4][0] = t[2][0] + t[5][0]; out[4][1] = t[2][1] + t[5][1];
+    out[5][0] = t[3][0] + t[4][0]; out[5][1] = t[3][1] + t[4][1];
+    ps_split2_slot(out + 6, low[1], 1);
+    ps_split2_slot(out + 8, low[2], 0);
+}
+
 /* Slot n of the hybrid domain: the low QMF bands split, the rest passed
  * through. in_buf holds the QMF slots with six of look-back, so the filter
  * centered on slot n reads in_buf[n .. n+12]. */
 static void ps_hybrid_analysis_slot(PSState *ps, int n, float out[PS_NR_BANDS][2], float X[64][2])
 {
     if (ps->is34) {
-        ps_split_slot(out,      ps->in_buf[0] + n, ps_split12_g0, 12);
-        ps_split_slot(out + 12, ps->in_buf[1] + n, ps_split8_g1, 8);
-        ps_split_slot(out + 20, ps->in_buf[2] + n, ps_split4_g2, 4);
-        ps_split_slot(out + 24, ps->in_buf[3] + n, ps_split4_g2, 4);
-        ps_split_slot(out + 28, ps->in_buf[4] + n, ps_split4_g2, 4);
+        ps_split_slot(out,      (const float (*)[2])ps->in_buf[0] + n, ps_split12_g0, 12);
+        ps_split_slot(out + 12, (const float (*)[2])ps->in_buf[1] + n, ps_split8_g1, 8);
+        ps_split_slot(out + 20, (const float (*)[2])ps->in_buf[2] + n, ps_split4_g2, 4);
+        ps_split_slot(out + 24, (const float (*)[2])ps->in_buf[3] + n, ps_split4_g2, 4);
+        ps_split_slot(out + 28, (const float (*)[2])ps->in_buf[4] + n, ps_split4_g2, 4);
         for (int k = 5; k < 64; k++) { out[k + 27][0] = X[k][0]; out[k + 27][1] = X[k][1]; }
     } else {
-        /* QMF band 0 splits eight ways and the sub-bands merge to six in
-         * frequency order; bands 1 and 2 split two ways. */
-        float t[8][2];
-        ps_split_slot(t, ps->in_buf[0] + n, ps_split8_g0, 8);
-        out[0][0] = t[6][0];           out[0][1] = t[6][1];
-        out[1][0] = t[7][0];           out[1][1] = t[7][1];
-        out[2][0] = t[0][0];           out[2][1] = t[0][1];
-        out[3][0] = t[1][0];           out[3][1] = t[1][1];
-        out[4][0] = t[2][0] + t[5][0]; out[4][1] = t[2][1] + t[5][1];
-        out[5][0] = t[3][0] + t[4][0]; out[5][1] = t[3][1] + t[4][1];
-        ps_split2_slot(out + 6, ps->in_buf[1] + n, 1);
-        ps_split2_slot(out + 8, ps->in_buf[2] + n, 0);
+        const float (*const low[3])[2] = { (const float (*)[2])ps->in_buf[0] + n,
+            (const float (*)[2])ps->in_buf[1] + n, (const float (*)[2])ps->in_buf[2] + n };
+        ps_split_low(out, low);
         for (int k = 3; k < 64; k++) { out[k + 7][0] = X[k][0]; out[k + 7][1] = X[k][1]; }
     }
 }
@@ -639,7 +646,7 @@ void ps_slot(struct faad_decoder *dec, int n, float X[64][2], float L[64][2], fl
     int num_qmf_slots = FRAME_IS_960(dec) ? 30 : 32;
     if (n == num_qmf_slots - 1) {
         for (int i = 0; i < 5; i++)
-            memmove(ps->in_buf[i], ps->in_buf[i] + num_qmf_slots, 6 * sizeof(ps->in_buf[i][0]));
+            memcpy(ps->in_buf[i], ps->in_buf[i] + num_qmf_slots, 6 * sizeof(ps->in_buf[i][0]));
         ps->is34_old = ps->is34;
     }
 }

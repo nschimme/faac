@@ -19,8 +19,8 @@
 #include <math.h>
 
 #include "const_tables.h"
+#include "faad_internal.h"
 
-#define POW_4_3_LUT_SIZE 128
 
 /* 2^((sf - 100)/4) from entry SF_SCALE_BIAS on. The entries before it are the
  * weakest intensity stereo positions, 2^(-position/4). */

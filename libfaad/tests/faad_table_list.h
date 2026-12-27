@@ -30,6 +30,19 @@
 #include "ps_tables.h"
 #endif
 
+#if !defined(FAAC_CONST_TABLES) && !defined(FAAD_DISABLE_USAC)
+static float kbd_window_768[USAC_KBD_768]; /* libfaad computes these per decoder */
+#endif
+
+#if !defined(FAAD_DISABLE_SBR) && !defined(FAAD_DISABLE_USAC)
+#include "transpose_tables.h"
+#ifndef FAAC_CONST_TABLES
+static float transpose_cosine[TRANSPOSE_COSINES(SBR_TRANSPOSE_BANDS)]; /* per channel in libfaad */
+static float transpose_window[TRANSPOSE_TAPS(SBR_TRANSPOSE_BANDS)];
+float sbr_qmf_tap(int n) { return qmf_win[n]; }
+#endif
+#endif
+
 typedef struct {
     const TableRef *tables;
     const HuffEntry (*huff_lut)[1 << HUFF_LUT_BITS];
@@ -50,6 +63,13 @@ static const TableRef table_list[] = {
     TABLE_FLOAT(qmf_win), TABLE_TRIG(ana_pre_c), TABLE_TRIG(ana_pre_s), TABLE_TRIG(ana_post_c), TABLE_TRIG(ana_post_s),
     TABLE_TRIG(syn_rot_c), TABLE_TRIG(syn_rot_s), TABLE_TRIG(syn_a_c), TABLE_TRIG(syn_a_s), TABLE_TRIG(syn_b_c), TABLE_TRIG(syn_b_s),
 #endif
+#ifndef FAAD_DISABLE_USAC
+    TABLE_FLOAT(kbd_window_768),
+#ifndef FAAD_DISABLE_SBR
+    TABLE_TRIG(ana_third_c), TABLE_TRIG(ana_third_s),
+    TABLE_TRIG(transpose_cosine), TABLE_FLOAT(transpose_window),
+#endif
+#endif
 #ifndef FAAD_DISABLE_PS
     TABLE_TRIG(ps_split8_g0), TABLE_TRIG(ps_split12_g0), TABLE_TRIG(ps_split8_g1), TABLE_TRIG(ps_split4_g2),
     TABLE_TRIG(ps_phi_fract), TABLE_TRIG(ps_q_fract), TABLE_TRIG(ps_HA), TABLE_TRIG(ps_HB),
@@ -64,8 +84,17 @@ static void build_tables(void)
     build_twiddles();
     build_huffman_luts();
     build_imdct_tables();
+#if !defined(FAAC_CONST_TABLES) && !defined(FAAD_DISABLE_USAC)
+    kbd_window(kbd_window_768, 768, 4.0);
+    kbd_window(kbd_window_768 + 768, 96, 6.0);
+#endif
 #ifndef FAAD_DISABLE_SBR
     build_qmf_tables();
+#if !defined(FAAC_CONST_TABLES) && !defined(FAAD_DISABLE_USAC)
+    for (int m = 4; m <= SBR_TRANSPOSE_BANDS; m += 4)
+        build_transpose_tables(transpose_cosine + TRANSPOSE_COSINES(m - 4),
+                               transpose_window + TRANSPOSE_TAPS(m - 4), m);
+#endif
 #endif
 #ifndef FAAD_DISABLE_PS
     build_ps_tables();

@@ -102,6 +102,7 @@ enum faad_library_flag {
     FAAD_LIB_DAB = 1u << 2,         /* Digital Audio Broadcasting: 960/120-sample frames */
     FAAD_LIB_DRC = 1u << 3,         /* Dynamic range control support is compiled in */
     FAAD_LIB_DOWNMIX = 1u << 4,     /* downmix_mode is supported */
+    FAAD_LIB_USAC = 1u << 5,        /* USAC (xHE-AAC) support is compiled in */
     FAAD_LIB_FLAG_MAX = 0x7fffffff
 };
 
@@ -131,6 +132,7 @@ enum faad_object_type {
     FAAD_OBJ_LC        = 2,          /* AAC-LC (Low Complexity)              */
     FAAD_OBJ_HE_AAC_V1 = 5,          /* AAC-LC + SBR                         */
     FAAD_OBJ_HE_AAC_V2 = 29,         /* AAC-LC + SBR + PS                    */
+    FAAD_OBJ_XHE_AAC   = 42,         /* xHE-AAC                              */
     FAAD_OBJ_MAX       = 0x7fffffff
 };
 
@@ -206,9 +208,9 @@ typedef struct faad_stream_info {
     uint32_t                channels;         /* Resolved output channel count */
     enum faad_object_type   object_type;      /* Detected object type */
     uint32_t                decoder_delay;    /* Additional delay excluded from container priming,
-                                               * in samples/channel at sample_rate (0 LC, 962 SBR,
-                                               * 481 downsampled SBR) */
-    uint32_t                frame_samples;    /* 1024, or 2048 with upsampled SBR output */
+                                               * in samples/channel at sample_rate (0 LC and USAC,
+                                               * 962 SBR, 481 downsampled SBR) */
+    uint32_t                frame_samples;    /* 1024, or 2048 with upsampled SBR output; USAC: 768 to 4096 */
     uint32_t                max_output_bytes; /* Lifetime PCM capacity, including implicit SBR/PS */
     uint32_t                channel_mask;     /* WAVE speaker mask; 0 for unknown layout */
     uint32_t                flags;            /* FAAD_STREAM_* */

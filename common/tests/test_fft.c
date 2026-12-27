@@ -24,13 +24,13 @@
 #define M_PI 3.14159265358979323846
 #endif
 
-static int check(const char *name, int n, void (*f)(float *, float *), int logm)
+static int check(const char *name, int n, void (*f)(float *, float *), void (*pow2)(float *, float *, int), int logm)
 {
     float *x = malloc(sizeof(float) * 4 * n), *y = x + 2 * n, *ref = malloc(sizeof(float) * 2 * n);
     double err = 0.0, norm = 0.0;
     for (int i = 0; i < 2 * n; i++) ref[i] = x[i] = (float)(rand() % 2001 - 1000) / 1000.0f;
     if (f) f(x, y);
-    else fft(x, y, logm);
+    else pow2(x, y, logm);
     for (int k = 0; k < n; k++) {
         double re = 0.0, im = 0.0;
         for (int j = 0; j < n; j++) {
@@ -55,12 +55,16 @@ int main(void)
 {
     int failed = 0;
     fft_init();
-    failed |= check("fft", 64, NULL, 6);
-    failed |= check("fft", 512, NULL, 9);
+#ifndef FAAD_DISABLE_USAC
+    for (int logm = 3; logm <= 9; logm++)
+        failed |= check("fft_any", 1 << logm, NULL, fft_any, logm);
+#endif
+    failed |= check("fft", 32, NULL, fft, 5);
+    failed |= check("fft", 64, NULL, fft, 6);
+    failed |= check("fft", 512, NULL, fft, 9);
 #ifndef FAAD_DISABLE_DAB
-    failed |= check("fft", 32, NULL, 5);
-    failed |= check("fft60", 60, fft60, 0);
-    failed |= check("fft480", 480, fft480, 0);
+    failed |= check("fft60", 60, fft60, NULL, 0);
+    failed |= check("fft480", 480, fft480, NULL, 0);
 #endif
     return failed;
 }
