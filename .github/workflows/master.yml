@@ -468,6 +468,15 @@ jobs:
           meson test -C build-audio --suite fuzz --print-errorlogs
           tests/fuzz/run.sh build-audio ${{ github.ref == 'refs/heads/master' && 60 || 10 }} $(cd build-audio/tests/fuzz && ls -d fuzz_faam_* | grep -Ev '\.|annexb')
 
+      - name: Stereo decoder build
+        # Mixing surround down element by element is only compiled below 8 channels.
+        run: |
+          CC=clang meson setup build-stereo -Dmax-channels=2 -Dencoder=false \
+              -Db_sanitize=address,undefined -Db_lundef=false -Db_lto=false --buildtype=plain \
+              '-Dc_args=-fsanitize=fuzzer-no-link -g -O1' -Dfuzzing-engine=-fsanitize=fuzzer
+          meson test -C build-stereo --print-errorlogs test_unit_faad_fold fuzz_faad_adts fuzz_faad_raw960 fuzz_faad_mp4
+          tests/fuzz/run.sh build-stereo ${{ github.ref == 'refs/heads/master' && 60 || 10 }} $(cd build-stereo/tests/fuzz && ls -d fuzz_faad_* | grep -Fv .)
+
       - name: Upload fuzz failures
         if: failure()
         uses: actions/upload-artifact@v7

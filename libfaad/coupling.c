@@ -150,12 +150,11 @@ faad_status coupling_spectrum(struct faad_decoder *dec, CouplingTarget *targets,
     for (unsigned t = 0; t < count; t++) {
         CouplingTarget *target = &targets[t];
         CPEInfo *cpe = &dec->scratch->cpe;
-        memset(cpe, 0, sizeof(*cpe));
         BitReader bs = target->bits;
         unsigned ch = target->ch, nch = target->type == ID_CPE ? 2 : 1;
         dec->pns_seed = target->seed;
-        result = nch == 2 ? decode_cpe(&bs, dec, cpe, ch)
-                          : decode_sce(&bs, dec, &cpe->ics[0], ch);
+        result = nch == 2 ? decode_cpe(&bs, dec, cpe, dec->spec + ch)
+                          : decode_sce(&bs, dec, &cpe->ics[0], dec->spec[ch]);
         if (result != FAAD_OK) break;
         for (unsigned c = 0; c < nch; c++) apply_pns(&cpe->ics[c], dec->spec[ch + c], &dec->pns_seed);
         if (nch == 2) {

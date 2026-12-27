@@ -118,7 +118,7 @@ typedef struct faad_library_info {
     const char             *version;        /* library version string   (library-owned) */
     const char             *copyright;      /* library copyright string (library-owned) */
 
-    uint32_t                max_channels;   /* highest channel count this build decodes */
+    uint32_t                max_channels;   /* highest channel count this build outputs */
     uint32_t                flags;          /* FAAD_LIB_* */
 } faad_library_info;
 

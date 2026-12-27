@@ -74,7 +74,7 @@ you define `FAAD_DISABLE_SBR`, `FAAD_DISABLE_PS`, `FAAD_DISABLE_DAB` or
 | ADTS | always built | select `FAAD_STREAM_ADTS` | one raw data block per ADTS frame |
 | RAW | always built | select `FAAD_STREAM_RAW` | needs a valid ASC at open and one complete access unit per call |
 | MP4/M4A | external demuxer | none | use [libfaam](libfaam.md#reading-mp4-for-the-faad-decoder) for the ASC and RAW access units |
-| Channels | `max-channels` (8), range 1-8 | `max_channels` | streams above the ceiling cannot be decoded; downmix does not raise it. Builds under 3 channels reject coupling channel elements (CCE) as unsupported |
+| Channels | `max-channels` (8), range 1-8 | `max_channels` | streams above the ceiling, up to 8 channels, open only with a `downmix_mode` that fits it. They play the AAC-LC core without SBR, so HE-AAC comes out at half the rate; DRC gains by band or for some channels are ignored, and a damaged frame fades out instead of being repeated. Builds under 3 channels reject coupling channel elements (CCE) as unsupported |
 | PCM output | always built | `faad_config.output_format` | signed 16-bit, packed 24-bit, 24-in-32, or 32-bit float |
 | ADIF, LATM, DRM, legacy profiles | unsupported | | see [Configuration fields](#configuration-fields) |
 
@@ -143,7 +143,7 @@ const char *faad_strerror(faad_status status);
 |---|---|---|
 | `stream_format` | `FAAD_STREAM_ADTS` | `ADTS`, or `RAW` (needs an ASC at open) |
 | `output_format` | `FAAD_OUTPUT_16BIT` | `16BIT`, `24BIT` (packed), `24IN32` or `FLOAT` |
-| `downmix_mode` | `FAAD_DOWNMIX_NONE` | `NONE` keeps the layout. Any other mode is the WAVE speaker mask of the target (`MONO` 0x4, `STEREO` 0x3, `3_0`, `4_0`, `5_0`, `5_1`, `5_0_SIDE`, `5_1_SIDE`) and mixes down to it. A stream with no more channels than the target is not mixed and keeps its own layout and `channel_mask`. A mask with an unknown speaker bit, or more than 8 speakers, is rejected at open |
+| `downmix_mode` | `FAAD_DOWNMIX_NONE` | `NONE` keeps the layout. Any other mode is the WAVE speaker mask of the target (`MONO` 0x4, `STEREO` 0x3, `3_0`, `4_0`, `5_0`, `5_1`, `5_0_SIDE`, `5_1_SIDE`) and mixes down to it. A stream above `max_channels` needs a mode that fits it. A stream with no more channels than the target is not mixed and keeps its own layout and `channel_mask`. A mask with an unknown speaker bit, or more than 8 speakers, is rejected at open |
 | `drc_cut`, `drc_boost` | 0 | DRC strength 0-127; 0 is off. See [Dynamic range control](#dynamic-range-control) |
 | `drc_target_level` | 0.0 | 0.0 is off, else -31.75 to -10.0 dBFS, snapped to 0.25 dB. See [Dynamic range control](#dynamic-range-control) |
 

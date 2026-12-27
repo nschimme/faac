@@ -69,7 +69,6 @@ enum speaker {
     SPK_TOP = SPK_TFL | SPK_TFR
 };
 
-#if MAX_CHANNELS >= 3
 #define EL(cat, cpe) (uint8_t)((cat) << 5 | (cpe) << 4)
 /* Top front, a category after those a PCE has. */
 #define EL_TOP (ASC_PCE_LFE + 1)
@@ -77,31 +76,25 @@ enum speaker {
  * Configuration 7 is 7.1 wide: centre, the two front pairs from the centre
  * outward, then the surrounds. Apple, FDK and the specification read it so; the
  * side/back 7.1 that older encoders also wrote as 7 cannot be told from it. */
-static const uint8_t config_elements[][6] = {
+static const uint8_t config_elements[CFG_COUNT][6] = {
     [CFG_MONO] = { EL(ASC_PCE_FRONT, 0), 0xff },
     [CFG_STEREO] = { EL(ASC_PCE_FRONT, 1), 0xff },
     [CFG_3_0] = { EL(ASC_PCE_FRONT, 0), EL(ASC_PCE_FRONT, 1), 0xff },
     [CFG_4_0] = { EL(ASC_PCE_FRONT, 0), EL(ASC_PCE_FRONT, 1), EL(ASC_PCE_BACK, 0), 0xff },
     [CFG_5_0] = { EL(ASC_PCE_FRONT, 0), EL(ASC_PCE_FRONT, 1), EL(ASC_PCE_BACK, 1), 0xff },
     [CFG_5_1] = { EL(ASC_PCE_FRONT, 0), EL(ASC_PCE_FRONT, 1), EL(ASC_PCE_BACK, 1), EL(ASC_PCE_LFE, 0), 0xff },
-#if MAX_CHANNELS >= 8
     [CFG_7_1] = { EL(ASC_PCE_FRONT, 0), EL(ASC_PCE_FRONT, 1), EL(ASC_PCE_FRONT, 1), EL(ASC_PCE_BACK, 1),
                   EL(ASC_PCE_LFE, 0) },
-#endif
     /* The 2013 amendment: 6.1 with a back centre, the side/back 7.1 that
      * configuration 7 cannot name, and 5.1.2, whose LFE is not last. Only a
      * MP4 or raw ASC carries them, as an ADTS header has three bits for the
      * configuration. */
-#if MAX_CHANNELS >= 7
     [CFG_6_1] = { EL(ASC_PCE_FRONT, 0), EL(ASC_PCE_FRONT, 1), EL(ASC_PCE_BACK, 1), EL(ASC_PCE_BACK, 0),
                   EL(ASC_PCE_LFE, 0) },
-#endif
-#if MAX_CHANNELS >= 8
     [CFG_7_1_SIDE_BACK] = { EL(ASC_PCE_FRONT, 0), EL(ASC_PCE_FRONT, 1), EL(ASC_PCE_SIDE, 1), EL(ASC_PCE_BACK, 1),
                   EL(ASC_PCE_LFE, 0) },
     [CFG_5_1_2] = { EL(ASC_PCE_FRONT, 0), EL(ASC_PCE_FRONT, 1), EL(ASC_PCE_BACK, 1), EL(ASC_PCE_LFE, 0),
                   EL(EL_TOP, 1) },
-#endif
 };
 
 /* Gives each element its speakers (a WAVE mask bit per channel) and orders
@@ -113,16 +106,17 @@ static void layout_build(struct faad_decoder *dec, const uint8_t *el, uint32_t n
     static const uint16_t speakers[5][2] = { { SPK_FC, SPK_FRONT }, { 0, SPK_SIDE }, { SPK_BC, SPK_BACK },
                                               { SPK_LFE, 0 }, { 0, SPK_TOP } };
     struct faad_layout *L = &dec->layout;
-    uint16_t spk[MAX_CHANNELS];
-    uint32_t mask = 0, ch = 0, front_pairs = 0, back_pairs = 0, side = 0, front_total = 0;
+    uint16_t spk[STREAM_CHANNELS];
+    uint32_t mask = 0, ch = 0, front_pairs = 0;
+    uint32_t counts = 0; /* a nibble for each kind of front, side and back element */
     memset(L, 0, sizeof(*L));
     L->lfe = 0xff;
-    for (uint32_t i = 0; i < n; i++) {
-        side += el[i] >> 5 == ASC_PCE_SIDE;
-        back_pairs += el[i] >> 4 == (ASC_PCE_BACK << 1 | 1);
-        front_total += el[i] >> 4 == (ASC_PCE_FRONT << 1 | 1);
-    }
-    bool rear_pairs = back_pairs == 2 && !side;
+    for (uint32_t i = 0; i < n; i++)
+        if (el[i] >> 5 < ASC_PCE_LFE) counts += 1u << (el[i] >> 4) * 4;
+#define COUNT(cat, pair) (counts >> ((cat) << 1 | (pair)) * 4 & 15)
+    uint32_t front_total = COUNT(ASC_PCE_FRONT, 1);
+    bool rear_pairs = COUNT(ASC_PCE_BACK, 1) == 2 && !COUNT(ASC_PCE_SIDE, 0) && !COUNT(ASC_PCE_SIDE, 1);
+#undef COUNT
     for (uint32_t i = 0; i < n; i++) {
         uint32_t cat = el[i] >> 5, pair = el[i] >> 4 & 1, bits = speakers[cat][pair];
         if (cat == ASC_PCE_FRONT && pair) {
@@ -131,7 +125,7 @@ static void layout_build(struct faad_decoder *dec, const uint8_t *el, uint32_t n
             else if (front_total == 2 && !front_pairs++) bits = SPK_FLC | SPK_FRC;
         }
         if (rear_pairs && cat == ASC_PCE_BACK && pair && !(mask & SPK_SIDE)) bits = SPK_SIDE;
-        if (!bits || (mask & bits) || ch + 1 + pair > MAX_CHANNELS) return;
+        if (!bits || (mask & bits) || ch + 1 + pair > STREAM_CHANNELS) return;
         mask |= bits;
         L->el_key[i] = (uint8_t)((cat == ASC_PCE_LFE ? ID_LFE : pair) << 4 | (el[i] & 0xf));
         /* Tags select the elements, so two of one kind cannot share one. */
@@ -159,7 +153,7 @@ void faad_layout_update(struct faad_decoder *dec)
     uint32_t cfg = dec->asc.num_channels;
     if (cfg) {
         if (cfg == L->cfg && L->n) return;
-        if (cfg < sizeof(config_elements) / sizeof(config_elements[0])) {
+        if (cfg < CFG_COUNT) {
             uint32_t n = 0;
             while (n < 5 && config_elements[cfg][n] != 0xff) n++;
             layout_build(dec, config_elements[cfg], n, false);
@@ -178,7 +172,7 @@ void faad_layout_update(struct faad_decoder *dec)
  * of its first frame stand for the common configuration they match. */
 void faad_layout_infer(struct faad_decoder *dec, uint32_t seq)
 {
-    for (uint32_t cfg = MAX_CHANNELS < 8 ? CFG_5_1 : CFG_7_1; cfg >= CFG_3_0; cfg--) {
+    for (uint32_t cfg = CFG_7_1; cfg >= CFG_3_0; cfg--) {
         uint32_t want = 1, n = 0;
         for (; n < 5 && config_elements[cfg][n] != 0xff; n++) {
             uint32_t e = config_elements[cfg][n];
@@ -201,30 +195,16 @@ static uint32_t element_slot(faad_decoder *dec, uint32_t type, uint32_t tag, uin
     if (!L->n_el) return ch_idx;
     for (uint32_t i = 0; i < L->n_el; i++)
         if (L->el_key[i] == (type << 4 | tag)) return L->el_slot[i];
-    if (occupied != (1u << ch_idx) - 1) return MAX_CHANNELS; /* an earlier element is out of order */
+    if (occupied != (1u << ch_idx) - 1) return STREAM_CHANNELS; /* an earlier element is out of order */
     L->n_el = 0;
     return ch_idx;
 }
 #define SLOTS_BY_TAG(dec) ((dec)->layout.n_el != 0)
-#else
-static uint32_t element_slot(faad_decoder *dec, uint32_t type, uint32_t tag, uint32_t ch_idx, uint32_t occupied)
-{
-    (void)dec; (void)type; (void)tag; (void)occupied;
-    return ch_idx;
-}
-#endif
 
 static bool downmix_mode_is_valid(enum faad_downmix_mode mode)
 {
     uint32_t n = faac_popcount32((uint32_t)mode);
     return mode == FAAD_DOWNMIX_NONE || (!((uint32_t)mode >> (POS_SR + 1)) && n <= 8);
-}
-
-/* Channels out of a downmix to mode, from channels in. */
-static uint32_t downmix_out_chs(enum faad_downmix_mode mode, uint32_t channels)
-{
-    uint32_t n = faac_popcount32((uint32_t)mode);
-    return mode != FAAD_DOWNMIX_NONE && channels > n ? n : channels;
 }
 
 /* Speakers the downmix weighs, in output order; a stream of unknown
@@ -241,41 +221,31 @@ static uint32_t downmix_mask(const faad_decoder *dec, uint32_t num_chs)
 }
 
 #define DM_K 0.70710678f
-/* A stereo target needs two rows even when the build keeps one channel. */
+/* Outputs; a mono target is mixed from two rows even when the build keeps one channel. */
 #define DM_CH (MAX_CHANNELS < 2 ? 2 : MAX_CHANNELS)
 /* How a speaker the target lacks is mixed: whole into its side or back twin if
  * the target has that, else at DM_K into each of the others. */
 static const struct { uint16_t twin, others; } dm_rules[] = {
-    [POS_FR] = { 0, 0 }, /* only surround layouts mix by rule */
-#if MAX_CHANNELS >= 3
     [POS_FC] = { 0, SPK_FRONT },
     [POS_BL] = { SPK_SL, SPK_FL }, [POS_BR] = { SPK_SR, SPK_FR },
     [POS_FLC] = { 0, SPK_FL | SPK_FC }, [POS_FRC] = { 0, SPK_FR | SPK_FC },
     [POS_SL] = { SPK_BL, SPK_FL }, [POS_SR] = { SPK_BR, SPK_FR },
-#endif
-#if MAX_CHANNELS >= 8
     [POS_TFL] = { 0, SPK_FL }, [POS_TFR] = { 0, SPK_FR },
-#endif
 };
-#define DM_POSITIONS (sizeof(dm_rules) / sizeof(dm_rules[0]))
 
-/* Time-domain downmix of channels src[], ordered as the speakers of mask, to
- * the speakers of the mode: surround to stereo as Lo = L + 0.707 (C + Ls),
- * Ro = R + 0.707 (C + Rs), a lone rear channel at half that, a top channel as
- * a surround but always into the front, LFE dropped,
- * each output scaled so a full-scale input cannot clip; mono as (Lo + Ro) / 2.
- * The outputs go to dst[] (one frame_samples run each). Returns the output
- * channel count, num_chs itself when there is nothing to mix. */
-static uint32_t downmix_pcm(enum faad_downmix_mode mode, const float *src[], uint32_t num_chs,
-                            uint32_t mask, uint32_t frame_samples, float *dst[])
+/* Weights of a downmix from the speakers of mask to those of the mode: surround
+ * to stereo as Lo = L + 0.707 (C + Ls), Ro = R + 0.707 (C + Rs), a lone rear
+ * channel at half that, a top channel as a surround but always into the front,
+ * LFE dropped, each output scaled so a full-scale input cannot clip; mono as
+ * (Lo + Ro) / 2. Returns the output channel count. */
+static uint32_t downmix_weights(enum faad_downmix_mode mode, uint32_t num_chs, uint32_t mask,
+                                float w[DM_CH][STREAM_CHANNELS])
 {
     bool mono = mode == FAAD_DOWNMIX_MONO;
     uint32_t tm = mono ? SPK_FRONT : (uint32_t)mode, tn = faac_popcount32(tm);
-    if (mode == FAAD_DOWNMIX_NONE || num_chs < 2 || (!mono && num_chs <= tn))
-        return num_chs;
 
-    float w[DM_CH][DM_CH] = {{0}};
-    for (uint32_t p = 0, c = 0; p < DM_POSITIONS && c < num_chs; p++) {
+    memset(w, 0, sizeof(float[DM_CH][STREAM_CHANNELS]));
+    for (uint32_t p = 0, c = 0; p < POS_COUNT && c < num_chs; p++) {
         if (!(mask >> p & 1)) continue;
         uint32_t to = tm & 1u << p;
         float v = 1.0f;
@@ -284,7 +254,7 @@ static uint32_t downmix_pcm(enum faad_downmix_mode mode, const float *src[], uin
             to = tm & dm_rules[p].others;
             v = DM_K;
         }
-        if (MAX_CHANNELS >= 3 && !to && p == POS_BC) {
+        if (!to && p == POS_BC) {
             to = (tm & SPK_BACK) == SPK_BACK ? SPK_BACK : (tm & SPK_SIDE) == SPK_SIDE ? SPK_SIDE : tm & SPK_FRONT;
             v = 0.5f * DM_K;
         }
@@ -292,15 +262,27 @@ static uint32_t downmix_pcm(enum faad_downmix_mode mode, const float *src[], uin
         c++;
     }
 
-    uint32_t on = mono ? 1 : tn;
     for (uint32_t o = 0; o < tn; o++) {
         float sum = 0.0f;
-        for (uint32_t c = 0; c < num_chs; c++) sum += w[o][c];
+        for (uint32_t c = 0; c < STREAM_CHANNELS; c++) sum += w[o][c];
         float g = sum > 1.0f ? 1.0f / sum : 1.0f;
-        for (uint32_t c = 0; c < num_chs; c++) w[o][c] *= g;
+        for (uint32_t c = 0; c < STREAM_CHANNELS; c++) w[o][c] *= g;
     }
     if (mono)
-        for (uint32_t c = 0; c < num_chs; c++) w[0][c] = 0.5f * (w[0][c] + w[1][c]);
+        for (uint32_t c = 0; c < STREAM_CHANNELS; c++) w[0][c] = 0.5f * (w[0][c] + w[1][c]);
+    return mono ? 1 : tn;
+}
+
+/* Time-domain downmix of channels src[], ordered as the speakers of mask. The
+ * outputs go to dst[] (one frame_samples run each). Returns the output channel
+ * count, num_chs itself when there is nothing to mix. */
+static uint32_t downmix_pcm(enum faad_downmix_mode mode, const float *src[], uint32_t num_chs,
+                            uint32_t mask, uint32_t frame_samples, float *dst[])
+{
+    if (MAX_CHANNELS < 2 || mode == FAAD_DOWNMIX_NONE || num_chs <= faac_popcount32((uint32_t)mode))
+        return num_chs;
+    float w[DM_CH][STREAM_CHANNELS];
+    uint32_t on = downmix_weights(mode, num_chs, mask, w);
 
     /* Channel by channel over a block, in output order; dst may alias src,
      * which is only written once the block has been read. */
@@ -493,8 +475,7 @@ static uint32_t channel_mask(const faad_decoder *dec, uint32_t channels)
 static void read_drc(faad_decoder *dec, BitReader input, uint32_t end)
 {
     uint8_t top[16], ctl[16], sign[16];
-    bool excluded[MAX_CHANNELS] = { false };
-    unsigned bands = 1, ref = 0;
+    unsigned bands = 1, ref = 0, excluded = 0;
     bool has_ref;
 #define DRC_READ(n) (bits_get_consumed(&input) <= end && (n) <= end - bits_get_consumed(&input) ? bits_get(&input, (n)) : (bad = true, 0u))
     bool bad = false;
@@ -504,8 +485,8 @@ static void read_drc(faad_decoder *dec, BitReader input, uint32_t end)
         bool more;
         do {
             for (unsigned i = 0; i < 7; i++, channel++) {
-                bool omit = DRC_READ(1) != 0;
-                if (channel < MAX_CHANNELS) excluded[channel] = omit;
+                unsigned omit = DRC_READ(1);
+                if (channel < STREAM_CHANNELS) excluded |= omit << channel;
             }
             more = DRC_READ(1) != 0;
         } while (more && !bad);
@@ -532,22 +513,25 @@ static void read_drc(faad_decoder *dec, BitReader input, uint32_t end)
     memcpy(dec->drc.top, top, bands);
     memcpy(dec->drc.ctl, ctl, bands);
     memcpy(dec->drc.sign, sign, bands);
-    memcpy(dec->drc.excluded, excluded, sizeof(excluded));
+    dec->drc.excluded = (uint8_t)excluded;
     if (has_ref) { dec->drc.ref = (uint8_t)ref; dec->drc.ref_present = true; }
+}
+
+static float drc_band_gain(const faad_decoder *dec, unsigned b)
+{
+    float scale = dec->drc.sign[b] ? -(float)dec->config.drc_cut : (float)dec->config.drc_boost;
+    /* One control step is 1/24 octave, the step the encoders that emit
+     * these gains assume; plain 0.25 dB would drift by 0.3 %. */
+    return exp2f(dec->drc.ctl[b] * scale / (127.0f * 24.0f));
 }
 
 static void apply_drc(faad_decoder *dec)
 {
     float gain[16];
     for (unsigned c = 0; c < MAX_CHANNELS; c++) dec->drc.sbr_gain[c] = 1.0f;
-    for (unsigned b = 0; b < dec->drc.bands; b++) {
-        float scale = dec->drc.sign[b] ? -(float)dec->config.drc_cut : (float)dec->config.drc_boost;
-        /* One control step is 1/24 octave, the step the encoders that emit
-         * these gains assume; plain 0.25 dB would drift by 0.3 %. */
-        gain[b] = exp2f(dec->drc.ctl[b] * scale / (127.0f * 24.0f));
-    }
+    for (unsigned b = 0; b < dec->drc.bands; b++) gain[b] = drc_band_gain(dec, b);
     for (unsigned c = 0; c < dec->num_channels; c++) {
-        if (dec->drc.excluded[c]) continue;
+        if (dec->drc.excluded >> c & 1) continue;
         unsigned windows = dec->win_seq[c] == EIGHT_SHORT_SEQUENCE ? 8 : 1;
         unsigned length = (FRAME_IS_960(dec) ? 960 : 1024) / windows;
         unsigned start = 0;
@@ -602,6 +586,120 @@ static bool drc_output(faad_decoder *dec, const float *src[], uint32_t num_chs,
     return false;
 }
 
+#endif
+
+#if FAAD_FOLDS || !defined(FAAD_DISABLE_SBR)
+static faad_status alloc_optional(faad_decoder *dec, void **ptr, size_t size)
+{
+    if (*ptr) return FAAD_OK;
+    *ptr = AllocMemory(size);
+    if (!*ptr) return FAAD_ERR_NO_MEMORY;
+    memset(*ptr, 0, size);
+    dec->allocated_bytes += size;
+    if (size > dec->largest_allocation) dec->largest_allocation = size;
+    return FAAD_OK;
+}
+#endif
+
+/* Where a folded stream decodes an element. */
+#if MAX_CHANNELS < 2
+#define FOLD_SPEC(dec) ((dec)->fold->spec)
+#else
+#define FOLD_SPEC(dec) ((dec)->spec)
+#endif
+
+#if FAAD_FOLDS
+/* A stream with more channels than the build holds is decoded one element at a
+ * time, and the IMDCT output of each channel is added into the downmix. The
+ * frame's sums wait in pcm and prev_spec until its end, where a bad frame drops
+ * them. */
+static void mix_add(float * restrict sum, const float * restrict x, float g)
+{
+    for (uint32_t k = 0; k < FRAME_LEN_LONG; k++) sum[k] += g * x[k];
+}
+
+static void fold_clear(struct faad_decoder *dec, uint32_t outs)
+{
+    memset(dec->pcm, 0, sizeof(float[FRAME_LEN_LONG]) * outs);
+    memset(dec->prev_spec, 0, sizeof(float[FRAME_LEN_LONG]) * outs);
+}
+
+/* Sets *outs to the channels the frame is folded into, 0 if it need not be. */
+static faad_status fold_begin(struct faad_decoder *dec, float w[DM_CH][STREAM_CHANNELS], uint32_t *outs)
+{
+    uint32_t channels = asc_channels(&dec->asc);
+    bool active = channels > MAX_CHANNELS;
+    *outs = 0;
+    if (!dec->fold) {
+        if (!active) return FAAD_OK;
+        if (alloc_optional(dec, (void **)&dec->fold, sizeof(*dec->fold)) != FAAD_OK) return FAAD_ERR_NO_MEMORY;
+    }
+    if (dec->fold->active != active) {
+        /* The histories hold outputs in one case and channels in the other. */
+        memset(dec->overlap, 0, sizeof(float[MAX_CHANNELS][FRAME_LEN_LONG]));
+        memset(dec->prev_spec, 0, sizeof(float[MAX_CHANNELS][FRAME_LEN_LONG]));
+        dec->spectral_downmix_active = false;
+        dec->fold->active = active;
+    }
+    if (!active) {
+        /* The channel count carried over from a folded frame has no buffers. */
+        if (dec->num_channels > MAX_CHANNELS) dec->num_channels = dec->core_channels = channels;
+        return FAAD_OK;
+    }
+    *outs = downmix_weights(dec->config.downmix_mode, channels, downmix_mask(dec, channels), w);
+    memset(FOLD_SPEC(dec), 0, sizeof(float[2][FRAME_LEN_LONG]));
+    fold_clear(dec, *outs);
+    return FAAD_OK;
+}
+
+/* Adds the nch channels of an element, from channel ch on, into the frame. */
+static void fold_channels(struct faad_decoder *dec, const ICSInfo *ics, uint32_t ch, uint32_t nch,
+                          float w[DM_CH][STREAM_CHANNELS], uint32_t outs)
+{
+    struct faad_fold *f = dec->fold;
+    const uint8_t *map = faad_layout_map(dec, asc_channels(&dec->asc));
+    /* The IMDCT works in the memory that holds ics. */
+    uint8_t seq[2] = { ics[0].window_sequence, ics[1].window_sequence };
+    uint8_t shape[2] = { ics[0].window_shape, ics[1].window_shape };
+    for (uint32_t i = 0; i < nch; i++, ch++) {
+        uint32_t in = ch;
+        if (map) for (in = 0; map[in] != ch; in++) { }
+        memset(f->overlap, 0, sizeof(f->overlap));
+        imdct_window(dec, seq[i], shape[i], f->prev_shape[ch], f->overlap, FOLD_SPEC(dec)[i], f->pcm);
+        f->prev_shape[ch] = shape[i];
+        memset(FOLD_SPEC(dec)[i], 0, sizeof(float[FRAME_LEN_LONG]));
+        for (uint32_t o = 0; o < outs; o++) {
+            if (w[o][in] == 0.0f) continue;
+            mix_add(dec->pcm + o * FRAME_LEN_LONG, f->pcm, w[o][in]);
+            mix_add(dec->prev_spec[o], f->overlap, w[o][in]);
+        }
+    }
+}
+
+/* Completes the overlap-add. A bad frame plays out the overlap, then silence. */
+static void fold_end(struct faad_decoder *dec, uint32_t outs, bool good)
+{
+    float gain = 1.0f;
+    if (!good) fold_clear(dec, outs);
+#ifndef FAAD_DISABLE_DRC
+    /* One gain for all channels scales the sums as it would the spectra. Gains by
+     * band or channel would have had to come before the elements. */
+    if (good && dec->drc.present && dec->drc.bands == 1 && !dec->drc.excluded) {
+        gain = drc_band_gain(dec, 0);
+        dec->drc.applied = gain != 1.0f;
+        dec->drc.boost = gain > 1.0f;
+    }
+#endif
+    for (uint32_t o = 0; o < outs; o++) {
+        float * restrict pcm = dec->pcm + o * FRAME_LEN_LONG;
+        float * restrict overlap = dec->overlap[o];
+        const float * restrict next = dec->prev_spec[o];
+        for (uint32_t k = 0; k < FRAME_LEN_LONG; k++) {
+            pcm[k] = pcm[k] * gain + overlap[k];
+            overlap[k] = next[k] * gain;
+        }
+    }
+}
 #endif
 
 static faad_status resolve_config(const faad_config *cfg, faad_config *resolved)
@@ -692,7 +790,9 @@ static faad_status init_decoder(faad_decoder *dec, const faad_config *resolved,
         if (st != FAAD_OK) return st;
 
         dec->num_channels = asc_channels(&dec->asc);
-        if (dec->num_channels > MAX_CHANNELS) return FAAD_ERR_UNSUPPORTED;
+        if (!faad_stream_fits(dec, dec->num_channels)) return FAAD_ERR_UNSUPPORTED;
+        /* SBR and PS keep state for every channel, so a folded stream plays its core. */
+        if (dec->num_channels > MAX_CHANNELS) dec->asc.is_sbr = dec->asc.is_ps = false;
         dec->core_sample_rate = dec->asc.sample_rate ? dec->asc.sample_rate : 44100;
         if (get_sr_index(dec->core_sample_rate) < 0) return FAAD_ERR_UNSUPPORTED;
         int up = output_shift(dec, dec->asc.is_sbr);
@@ -746,6 +846,9 @@ static void free_split_state(faad_decoder *dec)
 #ifndef FAAD_DISABLE_PS
     FREE_PART(ps);
 #endif
+#if FAAD_FOLDS
+    FREE_PART(fold);
+#endif
 #if defined(FAAD_DISABLE_SBR) || MAX_CHANNELS < 2
     FREE_PART(scratch);
 #endif
@@ -755,17 +858,6 @@ static void free_split_state(faad_decoder *dec)
 }
 
 #ifndef FAAD_DISABLE_SBR
-static faad_status alloc_optional(faad_decoder *dec, void **ptr, size_t size)
-{
-    if (*ptr) return FAAD_OK;
-    *ptr = AllocMemory(size);
-    if (!*ptr) return FAAD_ERR_NO_MEMORY;
-    memset(*ptr, 0, size);
-    dec->allocated_bytes += size;
-    if (size > dec->largest_allocation) dec->largest_allocation = size;
-    return FAAD_OK;
-}
-
 faad_status faad_ensure_sbr(faad_decoder *dec)
 {
     if (alloc_optional(dec, (void **)&dec->sbr, sizeof(SBRChannel[MAX_CHANNELS])) != FAAD_OK
@@ -963,6 +1055,9 @@ FAADAPI faad_status faad_decoder_flush(faad_decoder *decoder)
     decoder->spectral_downmix_active = false;
     decoder->spectral_downmix_channels = 0;
     decoder->spectral_downmix_layout = 0;
+#if FAAD_FOLDS
+    if (decoder->fold) memset(decoder->fold->prev_shape, 0, sizeof(decoder->fold->prev_shape));
+#endif
 #ifndef FAAD_DISABLE_DRC
     memset(&decoder->drc, 0, sizeof(decoder->drc));
 #endif
@@ -1120,7 +1215,7 @@ FAADAPI faad_status faad_decode_frame(faad_decoder *decoder,
         if (adts_frame_len > in_bytes) return FAAD_ERR_NEED_MORE_DATA;
         AudioSpecificConfig asc;
         faad_status st = adts_decode_header(&bs, &asc, &adts_frame_len);
-        if (st != FAAD_OK || config_channels(asc.num_channels) > MAX_CHANNELS) {
+        if (st != FAAD_OK || !faad_stream_fits(decoder, config_channels(asc.num_channels))) {
             /* An invalid header is a false sync, so its length field cannot be
              * trusted to skip over real frames behind it. */
             *bytes_consumed = st == FAAD_ERR_DECODE_FAILED ? 1 : adts_frame_len;
@@ -1174,6 +1269,12 @@ FAADAPI faad_status faad_decode_frame(faad_decoder *decoder,
     uint8_t elem_nch[MAX_CHANNELS] = {0};
 #endif
 
+    uint32_t folded = 0; /* channels the stream is folded into, 0 if it fits the build */
+#if FAAD_FOLDS
+    float fold_w[DM_CH][STREAM_CHANNELS];
+    if (fold_begin(decoder, fold_w, &folded) != FAAD_OK) return FAAD_ERR_NO_MEMORY;
+#endif
+
     bool saw_end = false;
     if (decode_success) {
         /* Fill elements (SBR) follow the last channel element, so the loop
@@ -1186,98 +1287,71 @@ FAADAPI faad_status faad_decode_frame(faad_decoder *decoder,
             if (syntax_id == ID_END) {
                 saw_end = true;
                 break;
-            } else if (syntax_id == ID_SCE || syntax_id == ID_LFE) {
+            } else if (syntax_id == ID_SCE || syntax_id == ID_CPE || syntax_id == ID_LFE) {
+                uint32_t nch = syntax_id == ID_CPE ? 2 : 1;
                 seq = seq << 2 | syntax_id;
                 uint32_t elem_ch = element_slot(decoder, syntax_id, bits_show(&bs, 4), ch_idx, occupied);
+                uint32_t slots = ((1u << nch) - 1) << elem_ch;
                 /* An in-band PCE can switch between tag and element order inside a
                  * frame, so check for a taken slot in both modes: distinct slots are
-                 * what keeps ch_idx and coupling_targets within MAX_CHANNELS. */
-                if (elem_ch >= MAX_CHANNELS || (occupied & (1u << elem_ch))) {
+                 * what keeps ch_idx and coupling_targets within the limit. */
+                if (elem_ch + nch > (folded ? asc_channels(&decoder->asc) : MAX_CHANNELS) || (occupied & slots)) {
                     decode_success = false; break;
                 }
-                occupied |= 1u << elem_ch;
+                occupied |= slots;
+                float (*spec)[FRAME_LEN_LONG] = folded ? FOLD_SPEC(decoder) : decoder->spec + elem_ch;
 #ifndef FAAD_DISABLE_SBR
-                elem_nch[elem_ch] = 1;
+                if (!folded) elem_nch[elem_ch] = (uint8_t)nch;
 #endif
                 last_elem_ch = elem_ch;
 #if MAX_CHANNELS >= 3
-                coupling_targets[coupling_target_count++] = (CouplingTarget){
+                if (!folded) coupling_targets[coupling_target_count++] = (CouplingTarget){
                     bs, decoder->pns_seed, (uint8_t)syntax_id, (uint8_t)bits_show(&bs, 4), (uint8_t)elem_ch };
 #endif
                 last_elem_type = syntax_id;
-#ifdef FAAD_STATS
-                unsigned b0 = bits_get_consumed(&bs);
-#endif
-                ICSInfo *ics = &decoder->scratch->cpe.ics[0]; /* cleared by decode_sce */
-                if (decode_sce(&bs, decoder, ics, elem_ch) != FAAD_OK) {
-                    decode_success = false; /* the rest of the payload is out of step */
-                    break;
-                }
-#ifdef FAAD_STATS
-                core_dump_ics(elem_ch, ics, decoder->spec[elem_ch], NULL,
-                              bits_get_consumed(&bs) - b0);
-#endif
-                decoder->win_seq[elem_ch] = ics->window_sequence;
-                decoder->win_shape[elem_ch] = ics->window_shape;
-                apply_pns(ics, decoder->spec[elem_ch], &decoder->pns_seed);
-                apply_tns(ics, decoder->spec[elem_ch]);
-                ch_idx += 1;
-            } else if (syntax_id == ID_CPE) {
-#if MAX_CHANNELS < 2
-                decode_success = false; /* a pair cannot fit in the channel ceiling */
-                break;
-#else
-                seq = seq << 2 | ID_CPE;
-                uint32_t elem_ch = element_slot(decoder, syntax_id, bits_show(&bs, 4), ch_idx, occupied);
-                if (elem_ch + 1 >= MAX_CHANNELS || (occupied & (3u << elem_ch))) {
-                    decode_success = false; break;
-                }
-                occupied |= 3u << elem_ch;
-#ifndef FAAD_DISABLE_SBR
-                elem_nch[elem_ch] = 2;
-#endif
-                last_elem_ch = elem_ch;
-#if MAX_CHANNELS >= 3
-                coupling_targets[coupling_target_count++] = (CouplingTarget){
-                    bs, decoder->pns_seed, ID_CPE, (uint8_t)bits_show(&bs, 4), (uint8_t)elem_ch };
-#endif
-                last_elem_type = ID_CPE;
                 CPEInfo *cpe = &decoder->scratch->cpe;
-                memset(cpe, 0, sizeof(*cpe));
 #ifdef FAAD_STATS
                 unsigned b0 = bits_get_consumed(&bs);
 #endif
-                if (decode_cpe(&bs, decoder, cpe, elem_ch) != FAAD_OK) {
-                    decode_success = false;
+                if ((nch == 2 ? decode_cpe(&bs, decoder, cpe, spec)
+                              : decode_sce(&bs, decoder, &cpe->ics[0], spec[0])) != FAAD_OK) {
+                    decode_success = false; /* the rest of the payload is out of step */
                     break;
                 }
 #ifdef FAAD_STATS
                 {
                     unsigned nb = bits_get_consumed(&bs) - b0;
-                    /* The all-one mask sends no per-band flags. */
-                    if (cpe->ms_mask_present == MS_MASK_ALL)
-                        memset(cpe->ms_used, 1, sizeof(cpe->ms_used));
-                    const uint8_t (*ms)[MAX_SFB] = cpe->ms_mask_present != MS_MASK_NONE ? (const uint8_t (*)[MAX_SFB])cpe->ms_used : NULL;
-                    core_dump_ics(elem_ch, &cpe->ics[0], decoder->spec[elem_ch], ms, nb);
-                    core_dump_ics(elem_ch + 1, &cpe->ics[1], decoder->spec[elem_ch + 1], ms, cpe->ms_mask_present);
+                    const uint8_t (*ms)[MAX_SFB] = NULL;
+                    if (nch == 2 && cpe->ms_mask_present != MS_MASK_NONE) {
+                        /* The all-one mask sends no per-band flags. */
+                        if (cpe->ms_mask_present == MS_MASK_ALL)
+                            memset(cpe->ms_used, 1, sizeof(cpe->ms_used));
+                        ms = (const uint8_t (*)[MAX_SFB])cpe->ms_used;
+                    }
+                    core_dump_ics(elem_ch, &cpe->ics[0], spec[0], ms, nb);
+                    if (nch == 2) core_dump_ics(elem_ch + 1, &cpe->ics[1], spec[1], ms, cpe->ms_mask_present);
                 }
 #endif
-                for (uint32_t i = 0; i < 2; i++) {
-                    decoder->win_seq[elem_ch + i] = cpe->ics[i].window_sequence;
-                    decoder->win_shape[elem_ch + i] = cpe->ics[i].window_shape;
+                for (uint32_t i = 0; i < nch; i++) apply_pns(&cpe->ics[i], spec[i], &decoder->pns_seed);
+                if (nch == 2) {
+                    apply_ms_stereo(cpe, spec[0], spec[1]);
+                    apply_is_stereo(cpe, spec[0], spec[1]);
                 }
-
-                apply_pns(&cpe->ics[0], decoder->spec[elem_ch], &decoder->pns_seed);
-                apply_pns(&cpe->ics[1], decoder->spec[elem_ch + 1], &decoder->pns_seed);
-                apply_ms_stereo(cpe, decoder->spec[elem_ch], decoder->spec[elem_ch + 1]);
-                apply_is_stereo(cpe, decoder->spec[elem_ch], decoder->spec[elem_ch + 1]);
-                apply_tns(&cpe->ics[0], decoder->spec[elem_ch]);
-                apply_tns(&cpe->ics[1], decoder->spec[elem_ch + 1]);
-
-                ch_idx += 2;
+                for (uint32_t i = 0; i < nch; i++) apply_tns(&cpe->ics[i], spec[i]);
+                if (folded) {
+#if FAAD_FOLDS
+                    fold_channels(decoder, cpe->ics, elem_ch, nch, fold_w, folded);
 #endif
+                } else {
+                    for (uint32_t i = 0; i < nch && elem_ch + i < MAX_CHANNELS; i++) {
+                        decoder->win_seq[elem_ch + i] = cpe->ics[i].window_sequence;
+                        decoder->win_shape[elem_ch + i] = cpe->ics[i].window_shape;
+                    }
+                }
+                ch_idx += nch;
             } else if (syntax_id == ID_CCE) {
 #if MAX_CHANNELS >= 3
+                if (folded) return FAAD_ERR_UNSUPPORTED;
                 faad_status st = decode_cce(&bs, decoder);
                 if (st == FAAD_ERR_NO_MEMORY) return st;
                 if (st != FAAD_OK) { decode_success = false; break; }
@@ -1289,13 +1363,17 @@ FAADAPI faad_status faad_decode_frame(faad_decoder *decoder,
                 decode_dse(&bs);
             } else if (syntax_id == ID_PCE) {
                 if (decode_pce(&bs, decoder) != FAAD_OK) { decode_success = false; break; }
+#if FAAD_FOLDS
+                /* The first PCE may be what tells that the stream has to be folded. */
+                if (!ch_idx && fold_begin(decoder, fold_w, &folded) != FAAD_OK) return FAAD_ERR_NO_MEMORY;
+#endif
             } else if (syntax_id == ID_FIL) {
                 uint32_t count = bits_get(&bs, 4);
                 if (count == 15) count += bits_get(&bs, 8) - 1;
                 if (count > 0) {
                     uint32_t fill_end = bits_get_consumed(&bs) + count * 8;
                     uint32_t ext_type = bits_get(&bs, 4);
-                    if (ext_type == SBR_EXTENSION_DATA || ext_type == SBR_EXTENSION_DATA_CRC) {
+                    if (!folded && (ext_type == SBR_EXTENSION_DATA || ext_type == SBR_EXTENSION_DATA_CRC)) {
                         uint32_t ch0 = last_elem_ch;
 #ifdef FAAD_STATS
                         unsigned sbr_mark = bits_get_consumed(&bs);
@@ -1381,9 +1459,8 @@ FAADAPI faad_status faad_decode_frame(faad_decoder *decoder,
     if (!decode_success)
         for (CouplingChannel *cc = decoder->coupling; cc; cc = cc->next) cc->present = false;
 #endif
-#if MAX_CHANNELS >= 3
     if (SLOTS_BY_TAG(decoder) && occupied != (1u << decoder->layout.n) - 1) decode_success = false;
-#endif
+    if (folded && ch_idx != asc_channels(&decoder->asc)) decode_success = false;
     if (decode_success && !faad_layout_frozen(decoder) && !decoder->asc.num_channels && !decoder->asc.pce.channels)
         faad_layout_infer(decoder, seq);
     /* A fixed RAW layout also fixes the lifetime output capacity. */
@@ -1423,7 +1500,7 @@ FAADAPI faad_status faad_decode_frame(faad_decoder *decoder,
         if (decoder->consecutive_errors <= 5) {
             fade = powf(0.8f, (float)decoder->consecutive_errors);
         }
-        for (uint32_t c = 0; c < decoder->num_channels; c++) {
+        for (uint32_t c = 0; !folded && c < decoder->num_channels; c++) {
             for (int i = 0; i < FRAME_LEN_LONG; i++) {
                 decoder->spec[c][i] = decoder->prev_spec[c][i] * fade;
             }
@@ -1443,7 +1520,7 @@ FAADAPI faad_status faad_decode_frame(faad_decoder *decoder,
 #ifndef FAAD_DISABLE_PS
     if (decoder->ps_present || decoder->asc.is_ps) decoder->ps_seen = true;
 #endif
-    bool sbr_frame = decoder->asc.is_sbr || decoder->sbr_present || decoder->sbr_seen;
+    bool sbr_frame = !folded && (decoder->asc.is_sbr || decoder->sbr_present || decoder->sbr_seen);
 #ifdef FAAD_DISABLE_SBR
     sbr_frame = false;
 #endif
@@ -1452,13 +1529,13 @@ FAADAPI faad_status faad_decode_frame(faad_decoder *decoder,
     decoder->frame_samples = core_samples << up;
 #ifndef FAAD_DISABLE_DRC
     decoder->drc.applied = decoder->drc.boost = false;
-    if (decode_success && decoder->drc.present && (decoder->config.drc_cut || decoder->config.drc_boost))
+    if (!folded && decode_success && decoder->drc.present && (decoder->config.drc_cut || decoder->config.drc_boost))
         apply_drc(decoder);
 #endif
     float *pcm_final = decoder->pcm;
     uint32_t num_chs = decoder->num_channels;
-    bool spectral_downmixed = false;
-    if (decoder->spectral_downmix_active
+    bool downmixed = false;
+    if (MAX_CHANNELS >= 3 && decoder->spectral_downmix_active
         && (sbr_frame || have_coupling || decoder->num_channels <= 2
             || decoder->spectral_downmix_channels != decoder->num_channels
             || decoder->spectral_downmix_layout != decoder->asc.num_channels
@@ -1466,17 +1543,24 @@ FAADAPI faad_status faad_decode_frame(faad_decoder *decoder,
         restore_channel_overlaps(decoder, prior_channels, prior_errors);
         decoder->spectral_downmix_active = false;
     }
-    if (MAX_CHANNELS >= 3 && !sbr_frame && !have_coupling)
-        spectral_downmixed = try_spectral_downmix(decoder, decoder->num_channels, &num_chs, pcm_final,
+    if (MAX_CHANNELS >= 3 && !sbr_frame && !have_coupling && !folded)
+        downmixed = try_spectral_downmix(decoder, decoder->num_channels, &num_chs, pcm_final,
                                                      decode_success && ch_idx > 0);
-    if (!spectral_downmixed) {
+#if FAAD_FOLDS
+    if (folded) {
+        fold_end(decoder, folded, decode_success);
+        num_chs = folded;
+        downmixed = true;
+    }
+#endif
+    if (!downmixed) {
         uint32_t lfe_channel = faad_downmix_lfe_channel(decoder, decoder->num_channels);
         for (uint32_t c = 0; c < decoder->num_channels; c++) {
             if (c != lfe_channel)
                 imdct_and_window(decoder, c, decoder->win_seq[c], decoder->win_shape[c], decoder->spec[c], pcm_final + c * FRAME_LEN_LONG);
         }
     }
-    if (!spectral_downmixed && decode_success && ch_idx > 0) {
+    if (!downmixed && decode_success && ch_idx > 0) {
         if (ch_idx == MAX_CHANNELS) {
             /* IMDCT has consumed this spectrum; rotate before SBR reuses spec[0]. */
             float (*tmp)[FRAME_LEN_LONG] = decoder->prev_spec;
@@ -1488,7 +1572,7 @@ FAADAPI faad_status faad_decode_frame(faad_decoder *decoder,
         }
     }
 #if MAX_CHANNELS >= 3
-    if (decoder->coupling) coupling_pcm(decoder);
+    if (decoder->coupling && !folded) coupling_pcm(decoder);
 #endif
     if (sbr_frame) {
         /* Move backwards after IMDCT scratch is dead, making room for each
@@ -1514,7 +1598,7 @@ FAADAPI faad_status faad_decode_frame(faad_decoder *decoder,
     /* Output in the WAV / SMPTE order (FL FR FC LFE BL BR SL SR), taken
      * from the element order the channel configuration implies. */
     const float *src[MAX_CHANNELS < 2 ? 2 : MAX_CHANNELS];
-    if (!spectral_downmixed) {
+    if (!downmixed) {
         num_chs = decoder->num_channels;
         const uint8_t *map = faad_layout_map(decoder, num_chs);
         for (uint32_t c = 0; c < num_chs; c++)
@@ -1527,7 +1611,7 @@ FAADAPI faad_status faad_decode_frame(faad_decoder *decoder,
         if (mixed != num_chs)
             for (num_chs = mixed; mixed--; ) src[mixed] = dst[mixed];
     }
-    if (num_chs <= 2)
+    if (downmixed || num_chs <= 2)
         for (uint32_t c = 0; c < num_chs; c++) src[c] = pcm_final + c * pcm_stride;
 
     uint32_t required_bytes = frame_samples * num_chs * output_sample_bytes(decoder->config.output_format);

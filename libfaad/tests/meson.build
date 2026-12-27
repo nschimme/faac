@@ -39,6 +39,11 @@ test_faad_asc = executable('test_faad_asc', 'test_faad_asc.c',
     include_directories: ['..', '../..', '../../include', common_inc], link_with: [libfaad])
 test('test_unit_faad_asc', test_faad_asc)
 
+test_faad_fold = executable('test_faad_fold', 'test_faad_fold.c',
+    c_args: faad_c_args + test_static_args,
+    include_directories: ['..', '../..', '../../include', common_inc], link_with: [libfaad], dependencies: [libm])
+test('test_unit_faad_fold', test_faad_fold)
+
 test_faad_tns_order = executable('test_faad_tns_order', 'test_faad_tns_order.c',
     c_args: faad_c_args + test_static_args,
     include_directories: ['..', '../..', '../../include', common_inc], link_with: [libfaad])

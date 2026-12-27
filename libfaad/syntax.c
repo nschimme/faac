@@ -90,7 +90,7 @@ faad_status decode_pce(BitReader *bs, struct faad_decoder *dec)
     if (!asc_parse_pce(&br, &pce))
         return FAAD_ERR_DECODE_FAILED;
     bits_skip(bs, br.pos - start);
-    if (pce.channels > MAX_CHANNELS)
+    if (!faad_stream_fits(dec, pce.channels))
         return FAAD_ERR_UNSUPPORTED;
     if (!dec->asc.num_channels) {
         dec->asc.pce = pce;
@@ -223,13 +223,9 @@ faad_status decode_ics(BitReader *bs, struct faad_decoder *dec, ICSInfo *ics, fl
     return st;
 }
 
-faad_status decode_cpe(BitReader *bs, struct faad_decoder *dec, CPEInfo *cpe, uint32_t ch)
+faad_status decode_cpe(BitReader *bs, struct faad_decoder *dec, CPEInfo *cpe, float (*spec)[FRAME_LEN_LONG])
 {
-#if MAX_CHANNELS < 2
-    (void)bs; (void)dec; (void)cpe; (void)ch;
-    return FAAD_ERR_DECODE_FAILED;
-#else
-    if (ch + 1 >= MAX_CHANNELS) return FAAD_ERR_DECODE_FAILED;
+    memset(cpe, 0, sizeof(*cpe));
     bits_skip(bs, 4);
     cpe->common_window = bits_get(bs, 1);
 
@@ -247,16 +243,14 @@ faad_status decode_cpe(BitReader *bs, struct faad_decoder *dec, CPEInfo *cpe, ui
         }
     }
 
-    faad_status st = decode_ics(bs, dec, &cpe->ics[0], dec->spec[ch], cpe->common_window);
+    faad_status st = decode_ics(bs, dec, &cpe->ics[0], spec[0], cpe->common_window);
     if (st != FAAD_OK) return st;
-    return decode_ics(bs, dec, &cpe->ics[1], dec->spec[ch + 1], cpe->common_window);
-#endif
+    return decode_ics(bs, dec, &cpe->ics[1], spec[1], cpe->common_window);
 }
 
-faad_status decode_sce(BitReader *bs, struct faad_decoder *dec, ICSInfo *ics, uint32_t ch)
+faad_status decode_sce(BitReader *bs, struct faad_decoder *dec, ICSInfo *ics, float *spec)
 {
-    if (ch >= MAX_CHANNELS) return FAAD_ERR_DECODE_FAILED;
     memset(ics, 0, sizeof(*ics));
     bits_skip(bs, 4);
-    return decode_ics(bs, dec, ics, dec->spec[ch], false);
+    return decode_ics(bs, dec, ics, spec, false);
 }

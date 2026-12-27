@@ -1030,12 +1030,15 @@ int run_decoding_session_ext(const decode_options_t *opts,
         AscInfo asc_info = { 0 };
         if (st == FAAD_ERR_UNSUPPORTED && is_mp4)
             asc_codec_parse(track.asc_buf, track.asc_len, &asc_info);
+        /* From 7 on, the configuration is not the channel count. */
+        if (asc_info.channel_config >= 7)
+            asc_info.num_channels = asc_info.channel_config == 11 ? 7 : 8;
         if (asc_info.frame_length_flag && faad_get_library_info(&lib) == FAAD_OK &&
             !(lib.flags & FAAD_LIB_DAB))
             log_msgf(log_cb, user_data, 0, "Failed to open FAAD decoder: the stream uses 960-sample frames (Digital Audio Broadcasting), which this build lacks (needs -Ddecoder-dab=true)\n");
         else if (asc_info.num_channels && faad_get_library_info(&lib) == FAAD_OK &&
             asc_info.num_channels > lib.max_channels)
-            log_msgf(log_cb, user_data, 0, "Failed to open FAAD decoder: the stream has %u channels, but this build decodes at most %u (rebuild with -Dmax-channels=%u)\n",
+            log_msgf(log_cb, user_data, 0, "Failed to open FAAD decoder: the stream has %u channels, but this build outputs at most %u (use --downmix, or rebuild with -Dmax-channels=%u)\n",
                      (unsigned)asc_info.num_channels, lib.max_channels, (unsigned)asc_info.num_channels);
         else
             log_msgf(log_cb, user_data, 0, "Failed to open FAAD decoder: %s\n", faad_strerror(st));

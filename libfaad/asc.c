@@ -67,8 +67,7 @@ static faad_status parse_asc(const uint8_t *buf, uint32_t len, AudioSpecificConf
          * are mapped from its tags during packet decoding. */
         if (!asc_parse_pce(&br, &asc->pce)) return FAAD_ERR_INVALID_ARGUMENT;
         if (asc->pce.profile != 1 || asc->pce.sr_index >= 12) return FAAD_ERR_UNSUPPORTED;
-        /* Per-channel state is sized for MAX_CHANNELS. */
-        if (asc->pce.channels > MAX_CHANNELS) return FAAD_ERR_UNSUPPORTED;
+        if (asc->pce.channels > STREAM_CHANNELS) return FAAD_ERR_UNSUPPORTED;
     }
     if (extension) asc_br_get(&br, 1);
     if (br.pos > br.len_bits) return FAAD_ERR_INVALID_ARGUMENT;

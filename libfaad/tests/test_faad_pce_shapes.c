@@ -22,20 +22,7 @@
 #include <string.h>
 #include "faad3.h"
 #include "../../tests/ftest.h"
-
-typedef struct {
-    uint8_t data[128];
-    uint32_t bits;
-} bitwriter;
-
-static void put(bitwriter *w, uint32_t value, uint32_t n)
-{
-    while (n--) {
-        if (w->bits % 8 == 0) w->data[w->bits / 8] = 0;
-        w->data[w->bits / 8] |= (uint8_t)(((value >> n) & 1u) << (7 - w->bits % 8));
-        w->bits++;
-    }
-}
+#include "bitwriter.h"
 
 /* One element of a PCE list: is_cpe and its tag. */
 typedef struct { uint8_t pair, tag; } element;
@@ -253,25 +240,10 @@ static void check_frame(const char *name, void (*body)(bitwriter *), int conceal
     static uint8_t pcm[2048 * 8 * sizeof(int16_t)];  /* room for SBR output */
     bitwriter w;
     memset(&w, 0, sizeof(w));
-    put(&w, 0xfff, 12);               /* ADTS sync word */
-    put(&w, 1, 4);                    /* MPEG-4, layer 0, no CRC */
-    put(&w, 1, 2);                    /* profile: LC */
-    put(&w, 3, 4);                    /* 48 kHz */
-    put(&w, 0, 1);
-    put(&w, 0, 3);                    /* channel_configuration 0: PCE in the frame */
-    put(&w, 0, 4);
-    put(&w, 0, 13);                   /* aac_frame_length, set below */
-    put(&w, 0x7ff, 11);
-    put(&w, 0, 2);
+    put_adts_begin(&w, 0);            /* PCE in the frame */
     body(&w);
     put(&w, 7, 3);                    /* ID_END */
-    while (w.bits % 8) put(&w, 0, 1);
-    uint32_t len = w.bits / 8;
-    FT_REQUIRE(len + 8 <= sizeof(w.data));
-    len += 8;                         /* zero padding for the bit reader */
-    w.data[3] |= (uint8_t)(len >> 11);
-    w.data[4] = (uint8_t)(len >> 3);
-    w.data[5] |= (uint8_t)((len & 7) << 5);
+    uint32_t len = put_adts_end(&w);
 
     faad_config cfg;
     faad_decoder *dec = NULL;
