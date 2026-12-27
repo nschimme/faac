@@ -40,13 +40,14 @@ static uint32_t bounded_size(uint32_t caller_size, size_t library_size)
 
 /* channel_configuration (ISO/IEC 14496-3 Table 1.19); 0 takes its layout from a PCE. */
 enum channel_config { CFG_PCE, CFG_MONO, CFG_STEREO, CFG_3_0, CFG_4_0, CFG_5_0, CFG_5_1, CFG_7_1,
-                      CFG_6_1 = 11, CFG_7_1_SIDE_BACK = 12, CFG_COUNT };
+                      CFG_6_1 = 11, CFG_7_1_SIDE_BACK = 12, CFG_5_1_2 = 14, CFG_COUNT };
 
 /* Channels a channel_configuration carries (7 is 7.1 wide); 0, a PCE, is
  * learnt from the first decoded frame, so start from stereo. */
 static uint32_t config_channels(uint32_t channel_config)
 {
-    return channel_config == CFG_7_1 || channel_config == CFG_7_1_SIDE_BACK ? 8
+    return channel_config == CFG_7_1 || channel_config == CFG_7_1_SIDE_BACK
+            || channel_config == CFG_5_1_2 ? 8
         : channel_config == CFG_6_1 ? 7
         : (channel_config >= CFG_MONO && channel_config <= CFG_5_1)
         ? channel_config : (MAX_CHANNELS < 2 ? 1 : 2);
@@ -59,16 +60,20 @@ static uint32_t asc_channels(const AudioSpecificConfig *asc)
 
 /* WAVE_FORMAT_EXTENSIBLE speakers, by bit position; a layout outputs in this order. */
 enum speaker_pos { POS_FL, POS_FR, POS_FC, POS_LFE, POS_BL, POS_BR, POS_FLC, POS_FRC, POS_BC, POS_SL, POS_SR,
-                   POS_COUNT };
+                   POS_TFL = 12, POS_TFR = 14, POS_COUNT };
 enum speaker {
     SPK_FL = 1 << POS_FL, SPK_FR = 1 << POS_FR, SPK_FC = 1 << POS_FC, SPK_LFE = 1 << POS_LFE,
     SPK_BL = 1 << POS_BL, SPK_BR = 1 << POS_BR, SPK_FLC = 1 << POS_FLC, SPK_FRC = 1 << POS_FRC,
     SPK_BC = 1 << POS_BC, SPK_SL = 1 << POS_SL, SPK_SR = 1 << POS_SR,
-    SPK_FRONT = SPK_FL | SPK_FR, SPK_BACK = SPK_BL | SPK_BR, SPK_SIDE = SPK_SL | SPK_SR
+    SPK_TFL = 1 << POS_TFL, SPK_TFR = 1 << POS_TFR,
+    SPK_FRONT = SPK_FL | SPK_FR, SPK_BACK = SPK_BL | SPK_BR, SPK_SIDE = SPK_SL | SPK_SR,
+    SPK_TOP = SPK_TFL | SPK_TFR
 };
 
 #if MAX_CHANNELS >= 3
 #define EL(cat, cpe) (uint8_t)((cat) << 5 | (cpe) << 4)
+/* Top front, a category after those a PCE has. */
+#define EL_TOP (ASC_PCE_LFE + 1)
 /* Table 1.19: each channel_configuration as the element list a PCE would give.
  * Configuration 7 is 7.1 wide: centre, the two front pairs from the centre
  * outward, then the surrounds. Apple, FDK and the specification read it so; the
@@ -82,13 +87,16 @@ static const uint8_t config_elements[CFG_COUNT][6] = {
     [CFG_5_1] = { EL(ASC_PCE_FRONT, 0), EL(ASC_PCE_FRONT, 1), EL(ASC_PCE_BACK, 1), EL(ASC_PCE_LFE, 0), 0xff },
     [CFG_7_1] = { EL(ASC_PCE_FRONT, 0), EL(ASC_PCE_FRONT, 1), EL(ASC_PCE_FRONT, 1), EL(ASC_PCE_BACK, 1),
                   EL(ASC_PCE_LFE, 0) },
-    /* The 2013 amendment: 6.1 with a back centre, and the side/back 7.1 that
-     * configuration 7 cannot name. Only a MP4 or raw ASC carries them, as an ADTS
-     * header has three bits for the configuration. */
+    /* The 2013 amendment: 6.1 with a back centre, the side/back 7.1 that
+     * configuration 7 cannot name, and 5.1.2, whose LFE is not last. Only a
+     * MP4 or raw ASC carries them, as an ADTS header has three bits for the
+     * configuration. */
     [CFG_6_1] = { EL(ASC_PCE_FRONT, 0), EL(ASC_PCE_FRONT, 1), EL(ASC_PCE_BACK, 1), EL(ASC_PCE_BACK, 0),
                   EL(ASC_PCE_LFE, 0) },
     [CFG_7_1_SIDE_BACK] = { EL(ASC_PCE_FRONT, 0), EL(ASC_PCE_FRONT, 1), EL(ASC_PCE_SIDE, 1), EL(ASC_PCE_BACK, 1),
                   EL(ASC_PCE_LFE, 0) },
+    [CFG_5_1_2] = { EL(ASC_PCE_FRONT, 0), EL(ASC_PCE_FRONT, 1), EL(ASC_PCE_BACK, 1), EL(ASC_PCE_LFE, 0),
+                  EL(EL_TOP, 1) },
 };
 
 /* A configuration 0 stream whose PCE has not arrived yet comes from a writer
@@ -102,7 +110,8 @@ static const uint8_t pce_side_back_7_1[5] = {
  * pairs without a side pair read as side then back, as 7.1 does. */
 static void layout_build(struct faad_decoder *dec, const uint8_t *el, uint32_t n, bool by_tag)
 {
-    static const uint16_t speakers[4][2] = { { SPK_FC, SPK_FRONT }, { 0, SPK_SIDE }, { SPK_BC, SPK_BACK }, { SPK_LFE, 0 } };
+    static const uint16_t speakers[5][2] = { { SPK_FC, SPK_FRONT }, { 0, SPK_SIDE }, { SPK_BC, SPK_BACK },
+                                              { SPK_LFE, 0 }, { 0, SPK_TOP } };
     struct faad_layout *L = &dec->layout;
     uint16_t spk[MAX_CHANNELS];
     uint32_t mask = 0, ch = 0, front_pairs = 0, back_pairs = 0, side = 0, front_total = 0;
@@ -207,7 +216,7 @@ static uint32_t element_slot(faad_decoder *dec, uint32_t type, uint32_t tag, uin
 static bool downmix_mode_is_valid(enum faad_downmix_mode mode)
 {
     uint32_t n = faac_popcount32((uint32_t)mode);
-    return mode == FAAD_DOWNMIX_NONE || (!((uint32_t)mode >> POS_COUNT) && n <= 8);
+    return mode == FAAD_DOWNMIX_NONE || (!((uint32_t)mode >> (POS_SR + 1)) && n <= 8);
 }
 
 /* Channels out of a downmix to mode, from channels in. */
@@ -242,7 +251,8 @@ static void dm_add(float w[][DM_CH], uint32_t tm, uint32_t in_c, uint32_t spk, f
 
 /* Time-domain downmix of channels src[], ordered as the speakers of mask, to
  * the speakers of the mode: surround to stereo as Lo = L + 0.707 (C + Ls),
- * Ro = R + 0.707 (C + Rs), a lone rear channel at half that, LFE dropped,
+ * Ro = R + 0.707 (C + Rs), a lone rear channel at half that, a top channel as
+ * a surround but always into the front, LFE dropped,
  * each output scaled so a full-scale input cannot clip; mono as (Lo + Ro) / 2.
  * The outputs go to dst[] (one frame_samples run each). Returns the output
  * channel count, num_chs itself when there is nothing to mix. */
@@ -285,6 +295,9 @@ static uint32_t downmix_pcm(enum faad_downmix_mode mode, const float *src[], uin
             else dm_add(w, tm, c, right ? SPK_FR : SPK_FL, DM_K);
             break;
         }
+        case POS_TFL: case POS_TFR:
+            dm_add(w, tm, c, p == POS_TFL ? SPK_FL : SPK_FR, DM_K);
+            break;
         default:
             break;
         }

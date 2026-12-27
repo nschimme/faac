@@ -195,11 +195,13 @@ DrcAnalyzer *DrcAnalyzerInit(uint32_t sample_rate, uint32_t num_channels,
     ComputePreFilterCoeffs((double)sample_rate, &da->b0_1, &da->b1_1, &da->b2_1, &da->a1_1, &da->a2_1);
     ComputeRLBCoeffs((double)sample_rate, &da->b0_2, &da->b1_2, &da->b2_2, &da->a1_2, &da->a2_2);
 
-    /* Assign BS.1770-4 channel weights */
+    /* Assign BS.1770-4 channel weights. An LFE before the last channel is 5.1.2,
+     * whose top front pair, unlike rears in the same place, gets no boost. */
+    bool tops = num_channels == 8 && is_lfe_channel && is_lfe_channel[5];
     for (uint32_t ch = 0; ch < num_channels; ch++) {
         if (is_lfe_channel && is_lfe_channel[ch]) {
             da->ch_state[ch].weight = 0.0f; /* LFE is excluded from ITU-R BS.1770 loudness measurement */
-        } else if (num_channels >= 5 && ch >= 3 && (ch <= 4 || (num_channels >= 7 && ch <= 6))) {
+        } else if (num_channels >= 5 && ch >= 3 && (ch <= 4 || (num_channels >= 7 && ch <= 6 && !tops))) {
             /* The FIFO is in AAC order (C L R Ls Rs [Lb Rb] [LFE]), so the
              * surrounds sit at 3-4 and, with seven or more channels, 5-6.
              * They get the BS.1770 ~1.5 dB (+1.41 linear) boost. */

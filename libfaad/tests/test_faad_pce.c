@@ -46,6 +46,8 @@ static const layout_case cases[] = {
     { "6.1 back", FAAC_LAYOUT_WAV_6_1_BACK, 7, 0x13f, 9, { 600, 1000, 1500, 70, 2200, 3000, 3600 } },
     { "6.1", FAAC_LAYOUT_WAV_6_1, 7, 0x13f, 9, { 600, 1000, 1500, 70, 2200, 3000, 3600 } },
     { "7.0", FAAC_LAYOUT_WAV_7_0, 7, 0x637, 9, { 600, 1000, 1500, 2200, 3000, 3600, 4100 } },
+    /* Channel configuration 14, which only an ASC can carry. */
+    { "5.1.2", FAAC_LAYOUT_WAV_5_1_2, 8, 0x503f, 0, { 600, 1000, 1500, 70, 2200, 3000, 4100, 5200 } },
 };
 static const layout_case *cur;
 #define nch (cur->channels)
@@ -132,16 +134,17 @@ static uint32_t input_channel(uint32_t out)
     return out == 6 ? 4 : out + 1;
 }
 
-/* Decodes access units [first, aus) and checks that each tone sits on its
- * speaker's output channel at about its input level and on no other channel. */
-static void decode_and_check(const stream *s, enum faad_stream_format format, uint32_t first, const char *name)
+/* Decodes access units [first, aus); returns PCM the caller frees. */
+static int16_t *decode(const stream *s, enum faad_stream_format format, uint32_t first,
+                       enum faad_downmix_mode downmix, faad_stream_info *si, size_t *frames)
 {
     faad_config cfg;
     faad_decoder *dec = NULL;
-    faad_stream_info si = { .struct_size = sizeof(si) };
+    si->struct_size = sizeof(*si);
     FT_REQUIRE(faad_config_init(&cfg, sizeof(cfg)) == FAAD_OK);
     cfg.stream_format = format;
     cfg.output_format = FAAD_OUTPUT_16BIT;
+    cfg.downmix_mode = downmix;
     FT_REQUIRE(faad_decoder_open(&cfg, format == FAAD_STREAM_RAW ? s->asc : NULL,
                                  format == FAAD_STREAM_RAW ? s->asc_size : 0, &dec) == FAAD_OK);
     size_t out_cap = (size_t)FRAMES * 4 * nch * sizeof(int16_t), out_len = 0;
@@ -154,12 +157,22 @@ static void decode_and_check(const stream *s, enum faad_stream_format format, ui
         FT_CHECK_INT(used, s->au_len[a]);
         out_len += written;
     }
-    FT_REQUIRE(faad_decoder_get_info(dec, &si) == FAAD_OK);
+    FT_REQUIRE(faad_decoder_get_info(dec, si) == FAAD_OK);
+    FT_REQUIRE(faad_decoder_close(&dec) == FAAD_OK);
+    *frames = out_len / sizeof(int16_t) / si->channels;
+    FT_REQUIRE(*frames > (size_t)RATE);
+    return (int16_t *)out;
+}
+
+/* Checks that each tone sits on its speaker's output channel at about its input
+ * level and on no other channel. */
+static void decode_and_check(const stream *s, enum faad_stream_format format, uint32_t first, const char *name)
+{
+    faad_stream_info si;
+    size_t frames;
+    int16_t *pcm = decode(s, format, first, FAAD_DOWNMIX_NONE, &si, &frames);
     FT_CHECK_INT(si.channels, nch);
     FT_CHECK_INT(si.channel_mask, cur->mask);
-    size_t frames = out_len / sizeof(int16_t) / nch;
-    FT_REQUIRE(frames > (size_t)RATE);
-    const int16_t *pcm = (const int16_t *)out;
     size_t from = RATE / 2, to = RATE;
     for (uint32_t c = 0; c < nch; c++) {
         double hz = tone_hz[input_channel(c)];
@@ -175,8 +188,24 @@ static void decode_and_check(const stream *s, enum faad_stream_format format, ui
             FT_CHECK(leak <= own * 0.05);
         }
     }
-    FT_REQUIRE(faad_decoder_close(&dec) == FAAD_OK);
-    free(out);
+    free(pcm);
+}
+
+/* A 5.1 downmix folds each top channel into the front one below it, at 0.707
+ * before the gain that keeps the sum from clipping. */
+static void check_top_downmix(const stream *s)
+{
+    faad_stream_info si;
+    size_t frames;
+    int16_t *pcm = decode(s, FAAD_STREAM_RAW, 0, FAAD_DOWNMIX_5_1, &si, &frames);
+    FT_CHECK_INT(si.channels, 6);
+    FT_CHECK_INT(si.channel_mask, 0x3f);
+    for (uint32_t c = 0; c < 6; c++)
+        for (uint32_t top = 0; top < 2; top++) {
+            double got = tone_amplitude(pcm, 6, c, RATE / 2, RATE, tone_hz[6 + top]) / AMP;
+            FT_CHECK(fabs(got - (c == top ? 0.414 : 0.0)) < 0.05);
+        }
+    free(pcm);
 }
 
 /* The PCE of an ADTS frame follows the 7-byte header: element id 5 (PCE), tag 0. */
@@ -199,6 +228,14 @@ int main(void)
         fprintf(stderr, "%s\n", cur->name);
 
         stream adts = { 0 }, raw = { 0 }, mpeg2 = { 0 };
+        if (cur->layout == FAAC_LAYOUT_WAV_5_1_2) {
+            encode(&raw, FAAC_STREAM_RAW);
+            FT_CHECK_INT(raw.asc[1] >> 3 & 0xf, 14);
+            decode_and_check(&raw, FAAD_STREAM_RAW, 0, "RAW with the ASC");
+            check_top_downmix(&raw);
+            free(raw.data);
+            continue;
+        }
         encode(&adts, FAAC_STREAM_ADTS);
         FT_REQUIRE(adts.aus > PCE_REPEAT + 8);
         FT_CHECK(has_pce(&adts, 0));

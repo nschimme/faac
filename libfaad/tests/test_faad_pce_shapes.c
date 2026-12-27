@@ -295,6 +295,7 @@ int main(void)
         check_shape(&shapes[i]);
     check_channel_config(11, 7, 0x13f); /* 6.1 */
     check_channel_config(12, 8, 0x63f); /* 7.1 side/back */
+    check_channel_config(14, 8, 0x503f); /* 5.1.2 */
     check_frame("valid 7.1", frame_valid, 0);
     check_frame("too many channels", frame_too_many_channels, 1);
     check_frame("pair on a taken slot", frame_pair_on_taken_slot, 1);

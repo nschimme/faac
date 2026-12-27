@@ -576,6 +576,7 @@ The output order and mask depend on the signalled layout:
 | `channelConfiguration` 7 | FL FR FC LFE BL BR FLC FRC | `0xFF` | 7.1 wide; side/back 7.1 written as 7 cannot be distinguished and is placed as wide |
 | `channelConfiguration` 11 | FL FR FC LFE BL BR BC | `0x13F` | 6.1; MP4/RAW ASC only |
 | `channelConfiguration` 12 | FL FR FC LFE BL BR SL SR | `0x63F` | 7.1 side/back; MP4/RAW ASC only |
+| `channelConfiguration` 14 | FL FR FC LFE BL BR TFL TFR | `0x503F` | 5.1.2, back pair; MP4/RAW ASC only. A downmix folds the top pair into the front pair |
 | PCE 7.0 | FL FR FC BL BR SL SR | `0x637` | two back pairs |
 | PCE with an unplaceable layout | element order | `0` | duplicate tags or speakers, more than two front pairs, side SCE, or no matching configuration |
 

@@ -152,7 +152,7 @@ static const help_t help_io[] = {
      "Raw PCM input is read big-endian by default; -X reads it little-endian. Alias: --pcmswapbytes."},
     {"--channels <layout|list>",
      "Speakers of the input (default: WAVE channel mask, else channel count)",
-     "A layout in WAVE order: mono, stereo, 3.0, 4.0, quad, 5.0, 5.1, hexagonal, 6.0, 6.1-back, 6.1, 7.0, 7.1. Or speakers in file order: FL, FR, FC, LFE, BL, BR, BC, SL, SR (e.g. FC,FL,FR,BL,BR,LFE)."},
+     "A layout in WAVE order: mono, stereo, 3.0, 4.0, quad, 5.0, 5.1, hexagonal, 6.0, 6.1-back, 6.1, 7.0, 7.1, 5.1.2. Or speakers in file order: FL, FR, FC, LFE, BL, BR, BC, SL, SR, TFL, TFR (e.g. FC,FL,FR,BL,BR,LFE)."},
     {"--ignorelength",
      "Ignore the WAV data length in the header and read to EOF (for an incorrect length; not required for RF64)",
      NULL},

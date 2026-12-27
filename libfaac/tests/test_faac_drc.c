@@ -54,16 +54,8 @@ static uint32_t read_bits(const uint8_t *buf, size_t *pos, unsigned n)
     return v;
 }
 
-static bool parse_adts_drc(const uint8_t *buf, size_t len, float *out_gain, float *out_ref)
+static bool parse_drc(const uint8_t *buf, size_t pos, float *out_gain, float *out_ref)
 {
-    if (len < 12)
-        return false;
-
-    /* Verify ADTS sync */
-    if (buf[0] != 0xff || (buf[1] & 0xf0) != 0xf0)
-        return false;
-
-    size_t pos = 7 * 8;
     if (read_bits(buf, &pos, 3) != 6) /* ID_FIL */
         return false;
     uint32_t cnt = read_bits(buf, &pos, 4);
@@ -95,6 +87,14 @@ static bool parse_adts_drc(const uint8_t *buf, size_t len, float *out_gain, floa
         *out_ref = -0.25f * (float)ref_code;
 
     return true;
+}
+
+static bool parse_adts_drc(const uint8_t *buf, size_t len, float *out_gain, float *out_ref)
+{
+    /* Verify ADTS sync */
+    if (len < 12 || buf[0] != 0xff || (buf[1] & 0xf0) != 0xf0)
+        return false;
+    return parse_drc(buf, 7 * 8, out_gain, out_ref);
 }
 
 static void test_drc_off_baseline_hash(void)
@@ -316,8 +316,8 @@ static void test_drc_auto_encoder_integration(void)
  * Encode seconds of a 997 Hz float tone per phase and return the DRC gain of the
  * last frame. loud_ch selects the one channel that carries signal (-1 = all).
  */
-static float last_gain_after(uint32_t channels, int loud_ch, const float *amps,
-                             const uint32_t *secs, int phases)
+static float last_layout_gain(enum faac_channel_layout layout, uint32_t channels, int loud_ch,
+                              const float *amps, const uint32_t *secs, int phases)
 {
     faac_params params;
     faac_params_init(&params, sizeof(params));
@@ -326,9 +326,11 @@ static float last_gain_after(uint32_t channels, int loud_ch, const float *amps,
     params.bit_rate = 32000 * channels;
     params.drc_profile = FAAC_DRC_FILM;
     params.drc_ref_level = -23.0f;
-    params.stream_format = FAAC_STREAM_ADTS;
+    /* ADTS cannot carry 5.1.2. */
+    bool raw = layout == FAAC_LAYOUT_WAV_5_1_2;
+    params.stream_format = raw ? FAAC_STREAM_RAW : FAAC_STREAM_ADTS;
     params.input_format = FAAC_INPUT_FLOAT;
-    params.channel_layout = FAAC_LAYOUT_AAC;
+    params.channel_layout = layout;
 
     faac_encoder *enc = NULL;
     faac_status st = faac_encoder_open(&params, &enc);
@@ -351,12 +353,18 @@ static float last_gain_after(uint32_t channels, int loud_ch, const float *amps,
             st = faac_encoder_encode(enc, pcm, 1024 * channels, outbuf, sizeof(outbuf), &bytes);
             assert(st == FAAC_OK);
             float g;
-            if (bytes > 7 && parse_adts_drc(outbuf, bytes, &g, NULL))
+            if (bytes > 7 && (raw ? parse_drc(outbuf, 0, &g, NULL) : parse_adts_drc(outbuf, bytes, &g, NULL)))
                 last = g;
         }
     }
     faac_encoder_close(&enc);
     return last;
+}
+
+static float last_gain_after(uint32_t channels, int loud_ch, const float *amps,
+                             const uint32_t *secs, int phases)
+{
+    return last_layout_gain(FAAC_LAYOUT_AAC, channels, loud_ch, amps, secs, phases);
 }
 
 /*
@@ -393,6 +401,24 @@ static void test_drc_surround_weights_symmetric(void)
     /* The LFE has no part in the loudness, so it is not turned down. */
     assert(last_gain_after(6, 5, amps, secs, 1) > l + 3.0f);
     assert(ls < l - 0.5f); /* surround weight (+1.5 dB) means a deeper cut than a front channel */
+}
+
+/* The top front pair of 5.1.2 weighs like the front, the surrounds more. */
+static void test_drc_weights_512(void)
+{
+    faac_library_info lib = { .struct_size = sizeof(lib) };
+    faac_get_library_info(&lib);
+    if (lib.max_channels < 8)
+        return;
+
+    const float amps[] = { 0.5f };
+    const uint32_t secs[] = { 12 };
+    float gain[8]; /* FL FR FC LFE SL SR TFL TFR */
+    for (int c = 0; c < 8; c++)
+        gain[c] = last_layout_gain(FAAC_LAYOUT_WAV_5_1_2, 8, c, amps, secs, 1);
+    assert(fabsf(gain[6] - gain[0]) < 0.01f && fabsf(gain[7] - gain[0]) < 0.01f);
+    assert(gain[4] < gain[0] - 0.5f && gain[5] < gain[0] - 0.5f);
+    assert(gain[3] > gain[0] + 3.0f);
 }
 
 /* 7.1 is C L R Ls Rs Lb Rb LFE: the back pair is a surround and weighs like Ls/Rs. */
@@ -700,6 +726,7 @@ static const struct {
     { "release_reaches_target", test_drc_release_reaches_target },
     { "surround_weights_symmetric", test_drc_surround_weights_symmetric },
     { "surround_weights_71", test_drc_surround_weights_71 },
+    { "weights_512", test_drc_weights_512 },
     { "gain_aligned_with_audio", test_drc_gain_aligned_with_audio },
     { "profile_curves", test_drc_profile_curves },
     { "pce_before_fil", test_drc_pce_before_fil },

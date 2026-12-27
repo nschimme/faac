@@ -33,7 +33,8 @@ _Static_assert(TNS_MAX_ORDER <= (1 << LEN_TNS_ORDERL) - 1,
  *
  * PCE layouts reuse that order: quad opens with a pair instead of an SCE, and
  * the 6.1 layouts are their 6.0 elements followed by an LFE. Which pairs are
- * back or side is only the PCE's to say.
+ * back or side is only the PCE's to say. 5.1.2 is the one layout whose LFE is
+ * not last: channel configuration 14 puts the top pair after it.
  */
 int InitElements(AACElement * __restrict elements, int *numElements, int numChannels, bool useLfe, int layout)
 {
@@ -50,7 +51,6 @@ int InitElements(AACElement * __restrict elements, int *numElements, int numChan
     int currentCh = 0;
     int channelsRemaining = numChannels;
 #if MAX_CHANNELS >= 6
-    /* The LFE is the last element of every layout that has one. */
     channelsRemaining -= useLfe;
 #endif
 
@@ -99,6 +99,16 @@ int InitElements(AACElement * __restrict elements, int *numElements, int numChan
         elements[currentElem].channels[0] = currentCh++;
         elements[currentElem].channels[1] = -1;
         currentElem++;
+    }
+#endif
+#if MAX_CHANNELS >= 8
+    if (layout == LAYOUT_5_1_2) {
+        AACElement lfe = elements[4];
+        elements[4] = elements[3];
+        elements[4].channels[0] = 6;
+        elements[4].channels[1] = 7;
+        elements[3] = lfe;
+        elements[3].channels[0] = 5;
     }
 #endif
 

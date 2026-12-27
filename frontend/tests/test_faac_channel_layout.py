@@ -29,8 +29,9 @@ PCM_GUID = bytes.fromhex('0100000000001000800000aa00389b71')
 
 # (channels, mask) pairs FAAC reads without comment, and ones it warns about.
 QUIET = [(3, 0x7), (4, 0x107), (5, 0x37), (5, 0x607), (6, 0x3F), (6, 0x60F), (8, 0x63F), (6, 0),
-         (4, 0x33), (4, 0x603), (6, 0x137), (6, 0x707), (7, 0x13F), (7, 0x70F), (7, 0x637)]
-LOUD = [(6, 0x1F7), (3, 0xB)]
+         (4, 0x33), (4, 0x603), (6, 0x137), (6, 0x707), (7, 0x13F), (7, 0x70F), (7, 0x637),
+         (8, 0x560F), (8, 0x503F)]
+LOUD = [(6, 0x1F7), (3, 0xB), (8, 0x3F), (8, 0x2D00F)]
 
 
 def write_wav(path, channels, mask, rate=48000, frames=4800, take=None):
@@ -76,23 +77,30 @@ def main():
             if (channels, mask) in LOUD and channels >= 6:
                 assert 'LFE' in err, err
                 # --channels replaces the mask, so nothing is left to warn about.
-                rc, err = encode(faac, src, src + '.c.m4a', '--channels', '5.1')
+                rc, err = encode(faac, src, src + '.c.m4a', '--channels', '5.1' if channels == 6 else '5.1.2')
                 assert rc == 0 and WARNING not in err, err
 
         # Whatever faad writes for a layout, faac must read back without a warning.
         for channels, mask in ((3, 0x7), (4, 0x107), (5, 0x37), (6, 0x3F), (8, 0x63F),
-                               (4, 0x33), (6, 0x137), (6, 0x707), (7, 0x13F), (7, 0x70F), (7, 0x637)):
+                               (4, 0x33), (6, 0x137), (6, 0x707), (7, 0x13F), (7, 0x70F), (7, 0x637),
+                               (8, 0x560F), (8, 0x503F)):
             if channels > max_channels:
                 continue
             src = os.path.join(d, 'rt-%d-%x.wav' % (channels, mask))
             write_wav(src, channels, mask)
-            rc, err = encode(faac, src, src + '.aac', '-a')
+            # ADTS cannot signal 5.1.2.
+            top = mask in (0x560F, 0x503F)
+            if top:
+                rc, err = encode(faac, src, src + '.aac', '-a')
+                assert rc != 0 and '5.1.2' in err, err
+            coded = src + ('.mp4' if top else '.aac')
+            rc, err = encode(faac, src, coded, *([] if top else ['-a']))
             assert rc == 0, err
             out = src + '.dec.wav'
-            r = subprocess.run([faad, '-o', out, src + '.aac'], capture_output=True)
+            r = subprocess.run([faad, '-o', out, coded], capture_output=True)
             assert r.returncode == 0, r.stderr.decode(errors='replace')
-            # 6.1 is coded with its side pair as back.
-            want = 0x13F if mask == 0x70F else mask
+            # 6.1 and 5.1.2 are coded with their side pair as back.
+            want = {0x70F: 0x13F, 0x560F: 0x503F}.get(mask, mask)
             assert mask_of(out) == want, (channels, hex(mask_of(out)))
             rc, err = encode(faac, out, out + '.m4a')
             assert rc == 0 and WARNING not in err, err
@@ -101,20 +109,23 @@ def main():
         # WAVE order with a mask.
         for mask, names in ((0x3F, 'FC,FL,FR,BL,BR,LFE'), (0x33, 'BL,BR,FL,FR'),
                             (0x707, 'FC,FL,FR,SL,SR,BC'), (0x70F, 'FC,FL,FR,SL,SR,BC,LFE'),
-                            (0x637, 'FC,FL,FR,SL,SR,BL,BR')):
+                            (0x637, 'FC,FL,FR,SL,SR,BL,BR'),
+                            (0x560F, 'FC,FL,FR,SL,SR,TFL,TFR,LFE')):
             speakers = names.split(',')
             if len(speakers) > max_channels:
                 continue
-            order = sorted(speakers, key=['FL', 'FR', 'FC', 'LFE', 'BL', 'BR', 'BC', 'SL', 'SR'].index)
+            order = sorted(speakers, key=['FL', 'FR', 'FC', 'LFE', 'BL', 'BR', 'BC', 'SL', 'SR',
+                                                  'TFL', 'TFR'].index)
             src = os.path.join(d, 'wave-%x.wav' % mask)
             write_wav(src, len(speakers), mask)
             moved = os.path.join(d, 'moved-%x.wav' % mask)
             write_wav(moved, len(speakers), 0, take=[order.index(s) for s in speakers])
             streams = []
             for path, extra in ((src, []), (moved, ['--channels', names])):
-                rc, err = encode(faac, path, path + '.aac', '-a', *extra)
+                # Raw frames carry any layout, 5.1.2 included.
+                rc, err = encode(faac, path, path + '.raw', '-r', *extra)
                 assert rc == 0, (names, err)
-                streams.append(open(path + '.aac', 'rb').read())
+                streams.append(open(path + '.raw', 'rb').read())
             assert streams[0] == streams[1], names
 
         if max_channels >= 2:

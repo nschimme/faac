@@ -419,13 +419,14 @@ int faacEncApplyConfig(faacEncStruct* hEncoder)
     /* Both the ASC and the in-band repeats copy this image, so it must exist
      * whether or not the caller asks for the ASC. Configuration 7 would declare
      * eight channels as 7.1 wide, so they and the named layouts state their
-     * speakers in a PCE instead. */
-    if (hEncoder->numChannels == 8 || hEncoder->config.layout >= LAYOUT_QUAD) {
+     * speakers in a PCE instead, except 5.1.2: a PCE has no top speakers. */
+    bool top = hEncoder->config.layout == LAYOUT_5_1_2;
+    if (!top && (hEncoder->numChannels == 8 || hEncoder->config.layout >= LAYOUT_QUAD)) {
         hEncoder->pceBodyBits = (uint8_t)BuildPCE(hEncoder->pce, hEncoder->sampleRateIdx,
                                                   (int)hEncoder->config.layout);
     }
     hEncoder->channelConfig = hEncoder->pceBodyBits
-        ? 0 : (uint8_t)CoreChannels(hEncoder->config.aacObjectType, hEncoder->numChannels);
+        ? 0 : top ? 14 : (uint8_t)CoreChannels(hEncoder->config.aacObjectType, hEncoder->numChannels);
 #endif
 
     return 1;

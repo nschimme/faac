@@ -161,7 +161,9 @@ enum faac_input_format {
 /* Order of the interleaved input channels. Eight channels, and the quad,
  * hexagonal, 6.0, 6.1 and 7.0 layouts below, carry a program config element
  * (PCE) that lists their pairs, so a decoder can place each speaker. For eight
- * channels, AAC channel configuration 7 would declare 7.1 wide. */
+ * channels, AAC channel configuration 7 would declare 7.1 wide. 5.1.2 uses
+ * channel configuration 14, which ADTS cannot carry: open() takes it with
+ * FAAC_STREAM_RAW only. */
 enum faac_channel_layout {
     /* AAC element order: FC, front L/R, then BC (4 ch), back L/R (5/6 ch),
      * or side L/R then back L/R (8 ch), with LFE last (6/8 ch). */
@@ -177,6 +179,7 @@ enum faac_channel_layout {
     FAAC_LAYOUT_WAV_6_1_BACK = 5,    /* 7 ch: FL FR FC LFE BL BR BC              */
     FAAC_LAYOUT_WAV_6_1 = 6,         /* 7 ch: FL FR FC LFE BC SL SR (coded back) */
     FAAC_LAYOUT_WAV_7_0 = 7,         /* 7 ch: FL FR FC BL BR SL SR               */
+    FAAC_LAYOUT_WAV_5_1_2 = 8,       /* 8 ch: FL FR FC LFE BL BR TFL TFR (side pair too) */
     FAAC_LAYOUT_MAX = 0x7fffffff
 };
 
@@ -189,6 +192,7 @@ enum faac_channel_layout {
 #define FAAC_LAYOUT_WAV_6_1_BACK FAAC_LAYOUT_WAV_6_1_BACK
 #define FAAC_LAYOUT_WAV_6_1 FAAC_LAYOUT_WAV_6_1
 #define FAAC_LAYOUT_WAV_7_0 FAAC_LAYOUT_WAV_7_0
+#define FAAC_LAYOUT_WAV_5_1_2 FAAC_LAYOUT_WAV_5_1_2
 
 enum faac_flag {
     FAAC_FLAG_TNS = 1u << 0,         /* temporal noise shaping                   */

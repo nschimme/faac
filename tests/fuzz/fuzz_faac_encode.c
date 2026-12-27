@@ -53,12 +53,13 @@ static uint32_t take(cursor *c, unsigned bytes)
     return v;
 }
 
-/* Channel and element counts of the PCE layouts, by channel_layout. */
-static const struct { uint8_t channels, elements; } pce_layouts[] = {
+/* Channel and PCE element counts of the named layouts, by channel_layout. */
+static const struct { uint8_t channels, elements; } named_layouts[] = {
     [FAAC_LAYOUT_WAV_QUAD] = { 4, 2 }, [FAAC_LAYOUT_WAV_HEXAGONAL] = { 6, 4 },
     [FAAC_LAYOUT_WAV_6_0] = { 6, 4 }, [FAAC_LAYOUT_WAV_6_1_BACK] = { 7, 5 },
     [FAAC_LAYOUT_WAV_6_1] = { 7, 5 },
     [FAAC_LAYOUT_WAV_7_0] = { 7, 4 },
+    [FAAC_LAYOUT_WAV_5_1_2] = { 8, 0 },  /* channel configuration 14 */
 };
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
@@ -151,14 +152,16 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             p.drc_ref_level = -31.75f + (float)lv * 1.1f;   /* tops out just over 0 */
     }
 
-    /* Bits 7, 28 and 31 select AAC, WAV or a PCE layout.
-     * A PCE layout takes its own channel count unless bit 1 is set, which
+    /* Bits 7, 28 and 31 select AAC, WAV or a PCE layout, and 14 in bits 24-27
+     * 5.1.2. A named layout takes its own channel count unless bit 1 is set, which
      * keeps the mismatch rejection reachable. */
     p.channel_layout = (enum faac_channel_layout)((flags >> 7 & 1) | (flags >> 28 & 1) << 1 |
                                                   (flags >> 31) << 2);
-    if (p.channel_layout >= FAAC_LAYOUT_WAV_QUAD && p.channel_layout <= FAAC_LAYOUT_WAV_7_0 &&
+    if ((flags >> 24 & 0xf) == 14)
+        p.channel_layout = FAAC_LAYOUT_WAV_5_1_2;
+    if (p.channel_layout >= FAAC_LAYOUT_WAV_QUAD && p.channel_layout <= FAAC_LAYOUT_WAV_5_1_2 &&
         !((flags >> 1) & 1))
-        p.channels = pce_layouts[p.channel_layout].channels;
+        p.channels = named_layouts[p.channel_layout].channels;
 
     if (faac_encoder_open(&p, &enc) != FAAC_OK)
         return 0;
@@ -192,8 +195,11 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             if (ai.num_channels != p.channels)
                 abort();
             bool named = p.channel_layout >= FAAC_LAYOUT_WAV_QUAD;
-            if (named || p.channels == 8) {
-                unsigned elements = named ? pce_layouts[p.channel_layout].elements : 5;
+            if (p.channel_layout == FAAC_LAYOUT_WAV_5_1_2) {
+                if (ai.channel_config != 14)
+                    abort();
+            } else if (named || p.channels == 8) {
+                unsigned elements = named ? named_layouts[p.channel_layout].elements : 5;
                 if (ai.channel_config != 0 || ai.pce.n_el != elements ||
                     ai.pce.channels != p.channels || info.asc_size > sizeof(info.asc))
                     abort();

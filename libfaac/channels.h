@@ -132,10 +132,12 @@ static inline int GetChannelConfig(int numChannels)
     return (numChannels >= 1 && numChannels <= 6) ? numChannels : (numChannels == 8 ? 7 : 0);
 }
 
-/* Layouts with no channel configuration of their own, signalled by a PCE. They
- * share their values with faac_channel_layout, whose first two entries pick by
- * channel count; eight channels are the one PCE layout chosen that way. */
-enum { LAYOUT_QUAD = 2, LAYOUT_HEXAGONAL, LAYOUT_6_0, LAYOUT_6_1_BACK, LAYOUT_6_1, LAYOUT_7_0 };
+/* Layouts the channel count does not pick, signalled by a PCE except 5.1.2,
+ * which has channel configuration 14. They share their values with
+ * faac_channel_layout, whose first two entries pick by channel count; eight
+ * channels are the one PCE layout chosen that way. */
+enum { LAYOUT_QUAD = 2, LAYOUT_HEXAGONAL, LAYOUT_6_0, LAYOUT_6_1_BACK, LAYOUT_6_1, LAYOUT_7_0,
+       LAYOUT_5_1_2 };
 
 #if MAX_CHANNELS >= 4
 enum {

@@ -408,20 +408,22 @@ bool wav_mask_matches_layout(uint16_t channels, uint32_t mask)
    them in, and so the order the channels are handed to libfaac. */
 static const struct { char name[4]; uint32_t mask; } speakers[] = {
     { "FL", 0x1 }, { "FR", 0x2 }, { "FC", 0x4 }, { "LFE", 0x8 }, { "BL", 0x10 },
-    { "BR", 0x20 }, { "BC", 0x100 }, { "SL", 0x200 }, { "SR", 0x400 }
+    { "BR", 0x20 }, { "BC", 0x100 }, { "SL", 0x200 }, { "SR", 0x400 },
+    { "TFL", 0x1000 }, { "TFR", 0x4000 }
 };
 
 static const struct { char name[10]; uint32_t mask; } layouts[] = {
     { "mono", 0x4 }, { "stereo", 0x3 }, { "3.0", 0x7 }, { "4.0", 0x107 },
     { "quad", 0x33 }, { "5.0", 0x37 }, { "5.1", 0x3F }, { "hexagonal", 0x137 },
     { "6.0", 0x707 }, { "6.1-back", 0x13F }, { "6.1", 0x70F }, { "7.0", 0x637 },
-    { "7.1", 0x63F }
+    { "7.1", 0x63F }, { "5.1.2", 0x560F }
 };
 
-/* The side spellings of quad, 5.0 and 5.1 name the same layouts. */
+/* The side spellings of quad, 5.0 and 5.1, and the back one of 5.1.2, name the
+   same layouts. */
 static bool known_mask(uint32_t mask)
 {
-    if (mask == 0x603 || mask == 0x607 || mask == 0x60F)
+    if (mask == 0x603 || mask == 0x607 || mask == 0x60F || mask == 0x503F)
         return true;
     for (size_t i = 0; i < sizeof(layouts) / sizeof(layouts[0]); i++)
         if (layouts[i].mask == mask)

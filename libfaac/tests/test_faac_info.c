@@ -167,7 +167,7 @@ int main(void)
         assert(faac_encoder_open(&p, &enc) == FAAC_ERR_INVALID_ARGUMENT && !enc);
         p.channel_layout = (enum faac_channel_layout)-1;
         assert(faac_encoder_open(&p, &enc) == FAAC_ERR_INVALID_ARGUMENT && !enc);
-        p.channel_layout = (enum faac_channel_layout)8;
+        p.channel_layout = (enum faac_channel_layout)9;
         assert(faac_encoder_open(&p, &enc) == FAAC_ERR_INVALID_ARGUMENT && !enc);
     }
 
@@ -205,6 +205,25 @@ int main(void)
             pi.struct_size = sizeof pi;
             assert(faac_encoder_get_info(enc, &pi) == FAAC_OK && pi.asc_size > 2);
             assert(((pi.asc[1] >> 3) & 0xF) == 0);
+            assert(faac_encoder_close(&enc) == FAAC_OK);
+        }
+
+        /* 5.1.2 has channel configuration 14 instead, which ADTS cannot carry. */
+        faac_params p;
+        assert(faac_params_init(&p, sizeof p) == FAAC_OK);
+        p.sample_rate = 48000;
+        p.channels = 8;
+        p.channel_layout = FAAC_LAYOUT_WAV_5_1_2;
+        p.stream_format = FAAC_STREAM_ADTS;
+        assert(faac_encoder_open(&p, &enc) == FAAC_ERR_INVALID_ARGUMENT && !enc);
+        p.stream_format = FAAC_STREAM_RAW;
+        if (lib.max_channels < 8) {
+            assert(faac_encoder_open(&p, &enc) == FAAC_ERR_UNSUPPORTED && !enc);
+        } else {
+            assert(faac_encoder_open(&p, &enc) == FAAC_OK);
+            faac_encoder_info ti = { .struct_size = sizeof ti };
+            assert(faac_encoder_get_info(enc, &ti) == FAAC_OK);
+            assert(((ti.asc[1] >> 3) & 0xF) == 14);
             assert(faac_encoder_close(&enc) == FAAC_OK);
         }
     }

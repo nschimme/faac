@@ -59,7 +59,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         return 0;
 
     uint8_t mode = data[0];
-    /* Bits 3-5 pick a PCE layout; zero keeps 5.1 or 7.1 by bit 0. */
+    /* Bits 3-5 pick a named layout; zero keeps 5.1 or 7.1 by bit 0. */
     static const struct {
         enum faac_channel_layout layout;
         uint32_t channels, elements, mask;
@@ -70,13 +70,16 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         { FAAC_LAYOUT_WAV_6_1_BACK, 7, 5, 0x13f },
         { FAAC_LAYOUT_WAV_6_1, 7, 5, 0x13f },
         { FAAC_LAYOUT_WAV_7_0, 7, 4, 0x637 },
+        { FAAC_LAYOUT_WAV_5_1_2, 8, 0, 0x503f },
     };
-    unsigned pick = (mode >> 3 & 7) % 7;
+    unsigned pick = mode >> 3 & 7;
     uint32_t channels = pick ? layouts[pick - 1].channels : (mode & 1) ? 8 : 6;
     uint32_t mask = pick ? layouts[pick - 1].mask : (mode & 1) ? 0x63f : 0x3f;
     uint32_t elements = pick ? layouts[pick - 1].elements : (mode & 1) ? 5 : 0;
     uint32_t rate = (mode & 2) ? 44100 : 48000;
-    int raw = (mode & 4) != 0;
+    /* Channel configuration 14 is 5.1.2, which ADTS cannot carry. */
+    bool top = pick && layouts[pick - 1].layout == FAAC_LAYOUT_WAV_5_1_2;
+    int raw = (mode & 4) != 0 || top;
     uint32_t frames = 1 + (data[1] % MAX_FRAMES);
     const uint8_t *pcm_seed = data + 2;
     size_t seed_len = size - 2;
@@ -106,14 +109,14 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         info.max_output_bytes > MAX_OUT)
         abort();
 
-    /* 5.1 uses channelConfiguration 6; every other case must use a PCE. */
+    /* 5.1 uses channelConfiguration 6 and 5.1.2 uses 14; every other case must use a PCE. */
     if (elements) {
         AscInfo ai;
         asc_codec_parse(info.asc, info.asc_size, &ai);
         if (ai.channel_config != 0 || ai.pce.n_el != elements ||
             ai.pce.channels != channels || ai.num_channels != channels)
             abort();
-    } else if (info.asc_size && ((info.asc[1] >> 3) & 0x0f) != 6) {
+    } else if (info.asc_size && ((info.asc[1] >> 3) & 0x0f) != (top ? 14 : 6)) {
         abort();
     }
 

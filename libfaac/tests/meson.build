@@ -76,7 +76,7 @@ if encoder_drc
     # Encode tens of seconds of audio; ~80x slower under qemu-user.
     foreach c : ['off_baseline_hash', 'auto_encoder_integration',
                  'release_reaches_target', 'surround_weights_symmetric',
-                 'surround_weights_71', 'gain_aligned_with_audio',
+                 'surround_weights_71', 'weights_512', 'gain_aligned_with_audio',
                  'pce_before_fil', 'zero_reference', 'invalid_profile']
         test('test_unit_faac_drc_' + c, test_faac_drc, args: [c])
     endforeach

@@ -150,11 +150,11 @@ FAACAPI faac_status faac_params_init(faac_params *params, uint32_t caller_size)
 #define FAAC_MIN_SAMPLE_RATE 7350u
 #define FAAC_MAX_SAMPLE_RATE 96000u
 
-/* The channel count each PCE layout fixes, from LAYOUT_QUAD up. */
+/* The channel count each named layout fixes, from LAYOUT_QUAD up. */
 #if MAX_CHANNELS >= 4
-static uint32_t PceLayoutChannels(int layout)
+static uint32_t NamedLayoutChannels(int layout)
 {
-    return layout == LAYOUT_QUAD ? 4 : 6 + (layout >= LAYOUT_6_1_BACK);
+    return layout == LAYOUT_QUAD ? 4 : 6 + (layout >= LAYOUT_6_1_BACK) + (layout == LAYOUT_5_1_2);
 }
 #endif
 
@@ -215,13 +215,17 @@ static faac_status validate_params(const faac_params *p, uint64_t *bit_rate_per_
      * it. */
     if (p->sample_rate < FAAC_MIN_SAMPLE_RATE || p->sample_rate > FAAC_MAX_SAMPLE_RATE)
         return FAAC_ERR_INVALID_ARGUMENT;
-    /* A PCE layout fixes its own channel count, which may be one the count
+    /* A named layout fixes its own channel count, which may be one the count
      * alone does not allow. */
-    if ((unsigned)p->channel_layout > FAAC_LAYOUT_WAV_7_0)
+    if ((unsigned)p->channel_layout > FAAC_LAYOUT_WAV_5_1_2)
+        return FAAC_ERR_INVALID_ARGUMENT;
+    /* An ADTS header has three bits for the configuration, and a PCE cannot
+     * name the top speakers. */
+    if (p->channel_layout == FAAC_LAYOUT_WAV_5_1_2 && p->stream_format != FAAC_STREAM_RAW)
         return FAAC_ERR_INVALID_ARGUMENT;
     if (p->channel_layout >= FAAC_LAYOUT_WAV_QUAD) {
 #if MAX_CHANNELS >= 4
-        if (p->channels != PceLayoutChannels((int)p->channel_layout))
+        if (p->channels != NamedLayoutChannels((int)p->channel_layout))
             return FAAC_ERR_INVALID_ARGUMENT;
 #else
         return FAAC_ERR_UNSUPPORTED;
@@ -334,8 +338,9 @@ FAACAPI faac_status faac_encoder_open(const faac_params *caller, faac_encoder **
      * faacEncOpen installed. */
 #if MAX_CHANNELS >= 3
     if (config->channel_layout != FAAC_LAYOUT_AAC && config->channels >= 3) {
-        /* The PCE layouts come first, by layout, and keep the order of their
-         * element plan: centre first and LFE last. The rest are by count. */
+        /* The named layouts come first and keep the order of their element
+         * plan: centre first and, but for 5.1.2, LFE last. The rest are by
+         * count. */
         static const uint8_t wav_to_aac[][8] = {
 #if MAX_CHANNELS >= 4
             {0, 1, 2, 3},                /* quad */
@@ -348,6 +353,9 @@ FAACAPI faac_status faac_encoder_open(const faac_params *caller, faac_encoder **
             {2, 0, 1, 4, 5, 6, 3},       /* 6.1 back */
             {2, 0, 1, 5, 6, 4, 3},       /* 6.1 */
             {2, 0, 1, 5, 6, 3, 4},       /* 7.0: sides before backs */
+#endif
+#if MAX_CHANNELS >= 8
+            {2, 0, 1, 4, 5, 3, 6, 7},    /* 5.1.2: tops after the LFE */
 #endif
             {2, 0, 1},                   /* 3 channels */
 #if MAX_CHANNELS >= 4
@@ -366,12 +374,12 @@ FAACAPI faac_status faac_encoder_open(const faac_params *caller, faac_encoder **
             {2, 0, 1, 6, 7, 4, 5, 3},    /* 8 */
 #endif
         };
-        /* The by-count rows follow the PCE layouts this build has. */
+        /* The by-count rows follow the named layouts this build has. */
         const uint8_t *row = wav_to_aac[
 #if MAX_CHANNELS >= 4
             cfg->layout >= LAYOUT_QUAD ? cfg->layout - LAYOUT_QUAD :
 #endif
-            (MAX_CHANNELS >= 7 ? 6 : MAX_CHANNELS >= 6 ? 3 : MAX_CHANNELS >= 4 ? 1 : 0) + config->channels - 3];
+            (MAX_CHANNELS >= 8 ? 7 : MAX_CHANNELS >= 7 ? 6 : MAX_CHANNELS >= 6 ? 3 : MAX_CHANNELS >= 4 ? 1 : 0) + config->channels - 3];
         uint32_t i;
         for (i = 0; i < config->channels; i++)
             cfg->channel_map[i] = row[i];

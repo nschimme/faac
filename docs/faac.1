@@ -274,7 +274,7 @@ channel count when there is no mask.
 \fBSpeaker list\fP, in file order:
 .B --channels FC,FL,FR,BL,BR,LFE
 .br
-Speakers: FL, FR, FC, LFE, BL, BR, BC, SL and SR.
+Speakers: FL, FR, FC, LFE, BL, BR, BC, SL, SR, TFL and TFR (top front).
 .PP
 Layouts, with their speakers in WAVE order:
 .PP
@@ -297,6 +297,7 @@ hexagonal	6	FL FR FC BL BR BC	0x137
 6.1	7	FL FR FC LFE BC SL SR	0x70F
 7.0	7	FL FR FC BL BR SL SR	0x637
 7.1*	8	FL FR FC LFE BL BR SL SR	0x63F
+5.1.2	8	FL FR FC LFE SL SR TFL TFR	0x560F, 0x503F
 .TE
 .PP
 * Default for its channel count when there is no mask.
@@ -305,12 +306,14 @@ How the input is read:
 .IP \(bu 2
 \fB--channels\fP replaces the mask.
 .IP \(bu 2
-Quad, 5.0 and 5.1 accept SL and SR in place of BL and BR.
+Quad, 5.0 and 5.1 accept SL and SR in place of BL and BR, and 5.1.2 the reverse.
 .IP \(bu 2
 A mask that is not in the table is ignored with a warning, and the channels are
 read by count. They may then be coded as the wrong speakers.
 .IP \(bu 2
 6.1 is coded as 6.1-back: it decodes with back surrounds, in 6.1-back order.
+.IP \(bu 2
+5.1.2 needs an MP4 file, as ADTS cannot signal it. Its surrounds decode as back.
 .IP \(bu 2
 Seven channels need a mask or \fB--channels\fP.
 .IP \(bu 2

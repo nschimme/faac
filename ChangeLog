@@ -1,6 +1,8 @@
 Unreleased
 
 	[ Nils Schimmelmann ]
+	* faac and libfaac encode 5.1.2, with two top front speakers, to MP4.
+	  libfaad decodes it, where it refused such files
 	* --drc no longer counts the LFE as loudness in 5.1 and 7.1. Loud bass
 	  there turned the other channels down, by up to about 9 dB
 	* HE-AAC blurs attacks less above the crossover. libfaac starts an SBR
