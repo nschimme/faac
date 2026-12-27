@@ -1802,8 +1802,8 @@ FAADAPI faad_status faad_decode_frame(faad_decoder *decoder,
          * channel's doubled output without overwriting another core frame. */
         if (!folded) {
             for (uint32_t c = decoder->num_channels; c-- > 1; )
-                memmove(pcm_final + c * 2048, pcm_final + c * FRAME_LEN_LONG,
-                        sizeof(float[FRAME_LEN_LONG]));
+                memcpy(pcm_final + c * 2048, pcm_final + c * FRAME_LEN_LONG,
+                       sizeof(float[FRAME_LEN_LONG]));
             sbr_apply(decoder, decoder->num_channels, pcm_final);
         }
         /* With the upper bands empty, this is what a synthesis bank of half
