@@ -42,6 +42,7 @@ if is_variable('libfaac_static')
         endif
         test('test_unit_faac_usac',
             executable('test_faac_usac', 'test_faac_usac.c', 'usac/bitreader.c',
+                '../../common/usac_lpd_freq.c',
                 include_directories: ['..', '../..', '../../include', '../../common'],
                 c_args: common_args['c_args'] + ['-DFAAC_STATIC'],
                 link_with: usac_test_libs,

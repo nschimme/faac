@@ -111,7 +111,8 @@ if max_channels >= 2:
     # which start SBR higher.
     put('faac_faad_usac', 'seed_one_sound', b'\x1a\x18' + notes(8192, 0.4, True))
     put('faac_faad_usac', 'seed_clear_tones', b'\x19\x20' + notes(8192, 0.9, False))
-put('faac_faad_usac', 'seed_mono', b'\x02\x04' + bursts(12000, 1, 1.0))
+put('faac_faad_usac', 'seed_speech_16k', b'\x02\x04' + bursts(12000, 1, 1.0))
+put('faac_faad_usac', 'seed_speech_24k', b'\x03\x08' + bursts(12000, 1, 1.0))
 
 # OSS-Fuzz 590542602: a tfhd base of 2^63 with a negative trun data offset.
 put('faam_demux', 'ossfuzz_590542602',
@@ -183,7 +184,7 @@ if faac:
         if encoder_usac:
             for name, rate, channels, kbps in (
                     ('core', 48000, 2, 128), ('sbr', 48000, 2, 40), ('ps', 48000, 2, 16),
-                    ('mono', 16000, 1, 16)):
+                    ('speech_16k', 16000, 1, 16), ('speech_24k', 24000, 1, 32)):
                 if channels <= max_channels:
                     put('faad_mp4', 'seed_usac_' + name, encode(
                         tmp, 'usac.m4a', bursts(rate // 4, channels, 0.6), '--overwrite', '-R', str(rate),

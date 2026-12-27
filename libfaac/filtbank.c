@@ -238,6 +238,29 @@ static void WindowAndMdct(faacEncStruct* hEncoder, CoderInfo *coderInfo, int blo
     }
 }
 
+#if FAAC_ENCODER_USAC
+/* A rising slope around the middle of a frame's half; what falls is its mirror. */
+static float SpeechSlope(int i, int len)
+{
+    int at = i - (BLOCK_LEN_LONG - len) / 2;
+    return at < 0 ? 0.0f : at >= len ? 1.0f : sinf((float)M_PI / (float)(2 * len) * ((float)at + 0.5f));
+}
+
+/* A long frame next to speech: 0 for the slope of the long window. */
+static void SpeechNeighbor(faacEncStruct *hEncoder, int ch, int left, int right, int lshape, int rshape)
+{
+    float *out = hEncoder->freqBuff[ch];
+
+    memcpy(out, hEncoder->audioFIFO[ch][FIFO_PAST], BLOCK_LEN_LONG * sizeof(float));
+    memcpy(out + BLOCK_LEN_LONG, hEncoder->audioFIFO[ch][FIFO_CURR], BLOCK_LEN_LONG * sizeof(float));
+    for (int i = 0; i < BLOCK_LEN_LONG; i++) {
+        out[i] *= left ? SpeechSlope(i, left) : window_long[lshape][i];
+        out[2 * BLOCK_LEN_LONG - 1 - i] *= right ? SpeechSlope(i, right) : window_long[rshape][i];
+    }
+    MDCT(out, 2 * BLOCK_LEN_LONG, hEncoder->gpsyInfo.sharedWorkBuffLong);
+}
+#endif
+
 /* The LC core's long windows are Kaiser-Bessel-derived. A sine window's
  * sidelobes spread a loud, stationary low-frequency tone across the whole
  * spectrum as a smooth skirt. A clean source's own floor is far below it, so
@@ -266,6 +289,20 @@ void FilterBankElement(faacEncStruct* hEncoder, CoderInfo *coderInfo, const AACE
                 (bt == ONLY_LONG_WINDOW || bt == SHORT_LONG_WINDOW) ? KBD_WINDOW : SINE_WINDOW;
     int c;
 
+#if FAAC_ENCODER_USAC
+    /* only mono has a speech mode */
+    const UsacSpeech *speech = hEncoder->usac ? hEncoder->usac->speech : NULL;
+    if (speech && bt != ONLY_SHORT_WINDOW && (speech->before || speech->next)) {
+        int ch = el->channels[0];
+        SpeechNeighbor(hEncoder, ch, speech->before ? USAC_SPEECH_SLOPE : bt == SHORT_LONG_WINDOW ? BLOCK_LEN_SHORT : 0,
+                       speech->next ? USAC_SPEECH_SLOPE : bt == LONG_SHORT_WINDOW ? BLOCK_LEN_SHORT : 0, prev, shape);
+        /* As the format names a window with short slopes there. */
+        if (speech->next)
+            coderInfo[ch].block_type = LONG_SHORT_WINDOW;
+        coderInfo[ch].window_shape = speech->next ? SINE_WINDOW : shape;
+        return;
+    }
+#endif
     for (c = 0; c < nch; c++) {
         int ch = el->channels[c];
 

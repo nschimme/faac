@@ -44,6 +44,8 @@
 #define USAC_FEW_GROUPS_BITRATE 12000
 #define USAC_SBR_MAX_QUANTQUAL  75
 #define USAC_SBR_MIN_SAMPLE_RATE 32000
+/* Above this rate speech frames have no use for the bits. */
+#define USAC_SPEECH_MAX_BITRATE 32000
 
 /* Between these rates a pair whose quality rate control has to press below
  * the first level gets a lower crossover, until it is back above the second.
@@ -107,6 +109,21 @@ int UsacInit(faacEncStruct *h)
     if (!h->usac)
         return -1;
     memset(h->usac, 0, size);
+    if (h->numChannels == 1 && !sbr && cfg->bitRate && cfg->bitRate <= USAC_SPEECH_MAX_BITRATE && h->sampleRate >= USAC_SPEECH_MIN_RATE
+        && h->sampleRate <= USAC_SPEECH_MAX_RATE) {
+        bool mixed = h->sampleRate > USAC_SPEECH_PULSE_RATE;
+        UsacSpeech *speech = h->usac->speech = (UsacSpeech *)AllocMemory(sizeof(UsacSpeech));
+        if (!speech)
+            return -1;
+        memset(speech, 0, sizeof(*speech));
+        speech->attempt = (UsacSpeechAttempt *)AllocMemory((mixed ? 4 : 1) * sizeof(UsacSpeechAttempt));
+        if (!speech->attempt)
+            return -1;
+        speech->swing = 6.0f;
+        UsacSpeechInit(speech);
+        speech->mixed = mixed;
+        speech->shift = (int)((34 * h->sampleRate + 6400) / 12800) - 34;
+    }
 
     /* Where rate control settles on average with SBR; the AAC curve starts
      * several times higher and spends the opening overshoot for good. */
@@ -581,8 +598,10 @@ static void put_channel(UsacEncoder *u, BitStream *bs, const CoderInfo *ci, int 
     PutBit(bs, word, held);
     if (ci->tnsInfo.tnsDataPresent)
         put_tns(bs, &ci->tnsInfo);
+    /* After speech, decoders may disagree on what the coder's contexts are. */
+    bool fresh = independent || (u->speech && u->speech->before);
     if (!independent)
-        PutBit(bs, 0, 1);
+        PutBit(bs, fresh, 1);
 
     if (ci->block_type == ONLY_SHORT_WINDOW) {
         windows = MAX_SHORT_WINDOWS;
@@ -590,9 +609,14 @@ static void put_channel(UsacEncoder *u, BitStream *bs, const CoderInfo *ci, int 
     }
     *row = u->row[ch][u->frame & 1];
     for (int w = 0; w < windows; w++)
-        UsacCodeSpectrum(bs, row, q + w * lines, ci->sfb_offset[top], lines, independent && !w);
+        UsacCodeSpectrum(bs, row, q + w * lines, ci->sfb_offset[top], lines, fresh && !w);
 
-    PutBit(bs, 0, 1);
+    if (u->speech && u->speech->before && !u->speech->plain) {
+        PutBit(bs, 1, 1);
+        UsacCopyBits(bs, u->speech->alias, u->speech->aliasBits);
+    } else {
+        PutBit(bs, 0, 1);
+    }
 }
 
 /* Bits of the frame's last channel after its last arithmetic codeword. */
@@ -769,8 +793,15 @@ static int write_frame(faacEncStruct *h, CoderInfo *coder, int channels, BitStre
     else if (fills_first(h))
         PutBit(bs, 0, 1);
 
-    h->rc.stuffedBits = 0;
-    h->rc.sbrBits = put_audio(h, coder, bs);
+    bool speech = u->speech && u->speech->now;
+    h->rc.sbrBits = h->rc.stuffedBits = 0;
+    if (speech) {
+        PutBit(bs, 1, 1);
+        UsacCopyBits(bs, u->speech->data[u->speech->slot], u->speech->bits);
+        u->row[0][~u->frame & 1] = u->row[0][u->frame & 1];
+    } else {
+        h->rc.sbrBits = put_audio(h, coder, bs);
+    }
 
     u->unratedBits = 0;
 #if FAAC_PARAMETRIC
@@ -783,7 +814,7 @@ static int write_frame(faacEncStruct *h, CoderInfo *coder, int channels, BitStre
         int need = h->rc.resMinBits - (int)bs->currentBit;
         int rated = ((int)bs->currentBit + 1 + 7) & ~7;
         int stuff = rated < h->rc.resMinBits;
-        int tail = rated - (int)bs->currentBit + 1 + trailing_signs(u, &coder[last], last);
+        int tail = speech ? LOOKAHEAD_BITS : rated - (int)bs->currentBit + 1 + trailing_signs(u, &coder[last], last);
 
         if (tail < LOOKAHEAD_BITS)
             need = max(need, LOOKAHEAD_BITS);
@@ -808,6 +839,10 @@ int UsacEncodePass(faacEncStruct *h, CoderInfo *coder, int channels, BitStream *
     UsacEncoder *u = h->usac;
     PassWork *work = (PassWork *)h->gpsyInfo.sharedWorkBuffLong;
 
+    if (u->speech && u->speech->now) {
+        u->idle = false;
+        return write_frame(h, coder, channels, bs);
+    }
     uint8_t *maxSfb = u->maxSfb;
     for (int ch = 0; ch < channels; ch++)
         maxSfb[ch] = (uint8_t)plan_bands(h, &coder[ch], h->freqBuff[ch], &work->noise[ch]);

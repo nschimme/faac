@@ -45,6 +45,7 @@ typedef struct {
 
 #if FAAC_ENCODER_USAC
 #include "usac_ac.h"
+#include "usac_lpd.h"
 
 /* Energy step that calls for short windows in a core below SBR. */
 #define USAC_SBR_ATTACK_RATIO 2.0f
@@ -119,6 +120,8 @@ typedef struct UsacEncoder {
     float flatness;                 /* log2 of geometric over arithmetic mean, smoothed */
     float low, high;                /* energy where that was taken and above, smoothed */
     uint8_t looks;                  /* frames in these, up to their span */
+
+    UsacSpeech *speech;             /* NULL where the mode is not used */
 
     UsacAcRow row[][2];             /* per core channel, part of its history */
 } UsacEncoder;

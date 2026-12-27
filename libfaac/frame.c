@@ -653,6 +653,11 @@ int faacEncClose(faacEncHandle hpEncoder)
 
     DrcClose(hEncoder);
 #if FAAC_ENCODER_USAC
+    if (hEncoder->usac) {
+        if (hEncoder->usac->speech)
+            FreeMemory(hEncoder->usac->speech->attempt);
+        FreeMemory(hEncoder->usac->speech);
+    }
     FreeMemory(hEncoder->usac);
 #endif
 
@@ -913,6 +918,14 @@ static int encodeFrame(faacEncStruct *hEncoder, int flushing, unsigned char *out
             coderInfo[channel].block_type = ONLY_SHORT_WINDOW;
     }
 
+#if FAAC_ENCODER_USAC
+    bool speech = false;
+    if (hEncoder->usac && hEncoder->usac->speech) {
+        UsacSpeechPlan(hEncoder, coderInfo);
+        speech = hEncoder->usac->speech->now;
+    }
+#endif
+
     for (channel = 0; channel < numChannels; channel++) {
         if (coderInfo[channel].block_type == ONLY_SHORT_WINDOW) {
             coderInfo[channel].sfbn = hEncoder->aacquantCfg.max_cbs;
@@ -925,6 +938,21 @@ static int encodeFrame(faacEncStruct *hEncoder, int flushing, unsigned char *out
             coderInfo[channel].groups.len[0] = 1;
         }
     }
+
+#if FAAC_ENCODER_USAC
+    if (speech) {
+        RateControlFrameCap(&hEncoder->rc);
+        frameBytes = EncodePass(hEncoder, coderInfo, numChannels, outputBuffer, bufferSize);
+        if (frameBytes < 0)
+            return -1;
+        /* The account learns of the bits, but the next transform frame's
+         * quality has nothing to do with them. */
+        RateControlUpdate(&hEncoder->rc, frameBytes * 8 - (hEncoder->rc.resMean ? 0 : hEncoder->usac->unratedBits),
+                          hEncoder->aacquantCfg.quality, maxqual);
+        UsacCommit(hEncoder);
+        return frameBytes;
+    }
+#endif
 
     /* Funnelled through one call site so BlocGroup stays a single inlined copy. */
     for (int e = 0; e < hEncoder->numElements; e++)
@@ -1086,6 +1114,11 @@ static int encodeFrame(faacEncStruct *hEncoder, int flushing, unsigned char *out
        same retry loop, so a frame that fits costs nothing. */
     {
         int resAvail = RateControlFrameCap(&hEncoder->rc);
+#if FAAC_ENCODER_USAC
+        /* A speech frame that follows is written already. */
+        if (resAvail && hEncoder->usac && hEncoder->usac->speech && hEncoder->usac->speech->next)
+            resAvail -= max(hEncoder->usac->speech->nextBits + USAC_SPEECH_FRAME_BITS - hEncoder->rc.frameBudget, 0);
+#endif
         if (resAvail && (unsigned long long)resAvail < peakBits)
         {
             peakBits = resAvail;

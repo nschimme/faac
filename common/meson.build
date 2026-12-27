@@ -26,12 +26,12 @@ codec_dep = declare_dependency(
 # On top of either one above, for a library that is built with USAC.
 codec_usac_dep = declare_dependency(
     include_directories: common_inc,
-    sources: files('usac_ac_tables.c'),
+    sources: files('usac_ac_tables.c', 'usac_lpd_tables.c'),
 )
 
-# The speech mode, which only the decoder has.
+# The exact filter codebook; the encoder keeps a smaller copy of its own.
 codec_usac_freq_dep = declare_dependency(
-    sources: files('usac_lpd_freq.c', 'usac_lpd_tables.c'),
+    sources: files('usac_lpd_freq.c'),
 )
 
 subdir('tests')

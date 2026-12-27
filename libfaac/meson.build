@@ -60,7 +60,8 @@ if encoder_sbr
 endif
 
 if encoder_usac
-    libfaac_src += files('usac.c', 'usac.h', 'usac_ac.h', 'usac_ac_enc.c', 'usac_mps.c')
+    libfaac_src += files('usac.c', 'usac.h', 'usac_ac.h', 'usac_ac_enc.c', 'usac_lpd.c', 'usac_lpd.h',
+                         'usac_lpd_dsp.c', 'usac_lpd_dsp.h', 'usac_lpd_steps.c', 'usac_mps.c')
     encoder_codec_dep += codec_usac_dep
     if get_option('max-channels') >= 2
         libfaac_src += files('usac_stereo.c')

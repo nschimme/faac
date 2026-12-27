@@ -62,7 +62,7 @@ def main():
     for name, rate_index, channels, rate, shared in (
         ("usac-stereo-core", 8, 2, 128000, 0.6), ("usac-stereo-sbr", 8, 2, 40000, 0.6),
         ("usac-stereo-ps", 8, 2, 16000, 0.3),
-        ("usac-mono-16k", 3, 1, 16000, 1.0),
+        ("usac-speech-16k", 3, 1, 16000, 1.0), ("usac-speech-24k", 5, 1, 32000, 1.0),
     ):
         target = corpus / name
         if target.exists():

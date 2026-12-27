@@ -24,6 +24,8 @@
 #include "sbr_huff_tables.h"
 #include "sbr_internal.h"
 #include "usac_ac_tables.h"
+#include "usac_lpd.h"
+#include "usac_lpd_tables.h"
 #include "util.h"
 #include "test_faac_pcm.h"
 #include "usac/bitreader.h"
@@ -227,6 +229,12 @@ static void check_tns(BitReader *br, const TnsInfo *tns)
 
 static int plain_frames;
 
+static void check_bits(BitReader *br, const uint8_t *want, int count)
+{
+    for (int i = 0; i < count; i++)
+        FT_CHECK_INT(get(br, 1), want[i / 8] >> (7 - i % 8) & 1);
+}
+
 static void check_channel(Parser *p, BitReader *br, const faacEncStruct *h, int ch, bool common, bool independent)
 {
     const UsacEncoder *u = h->usac;
@@ -245,15 +253,19 @@ static void check_channel(Parser *p, BitReader *br, const faacEncStruct *h, int 
         }
     if (ci->tnsInfo.tnsDataPresent)
         check_tns(br, &ci->tnsInfo);
+    bool after = u->speech && u->speech->before, fresh = independent || after;
     if (!independent)
-        FT_CHECK_INT(get(br, 1), 0);
+        FT_CHECK_INT(get(br, 1), after);
     int windows = ci->block_type == ONLY_SHORT_WINDOW ? 8 : 1, n = FRAME_LEN / windows;
     for (int w = 0; w < windows; w++)
-        p->codeEnd = read_spectrum(br, &p->row[ch], ci->sfb_offset[top], n, independent && !w, x + w * n);
+        p->codeEnd = read_spectrum(br, &p->row[ch], ci->sfb_offset[top], n, fresh && !w, x + w * n);
     /* the encoder leaves lines above the last band undefined */
     for (int w = 0; w < windows; w++)
         FT_CHECK_MEM(x + w * n, ci->s + w * n, (size_t)ci->sfb_offset[top] * sizeof(*x));
-    FT_CHECK_INT(get(br, 1), 0);
+    bool corrected = after && !u->speech->plain;
+    FT_CHECK_INT(get(br, 1), corrected);
+    if (corrected)
+        check_bits(br, u->speech->alias, u->speech->aliasBits);
 }
 
 static void check_pair_info(Parser *p, BitReader *br, const faacEncStruct *h, const AACElement *el, bool independent)
@@ -475,22 +487,29 @@ static void check_frame(Parser *p, const faacEncStruct *h, const uint8_t *data, 
     }
     if (p->sbr && p->cbr)
         check_fill(&br);
-    const AACElement *el = &h->elements[0];
-    int count = el->type == ID_CPE ? 2 : 1;
+    bool speech = u->speech && u->speech->now;
+    if (speech) {
+        FT_CHECK_INT(get(&br, 1), 1);
+        check_bits(&br, u->speech->data[u->speech->slot], u->speech->bits);
+    }
+    else {
+        const AACElement *el = &h->elements[0];
+        int count = el->type == ID_CPE ? 2 : 1;
 
-    FT_CHECK_INT(get(&br, count), 0);
-    if (count == 2)
-        check_pair_info(p, &br, h, el, independent);
-    else
-        FT_CHECK_INT(get(&br, 1), h->coderInfo[0].tnsInfo.tnsDataPresent);
-    for (int ch = 0; ch < count; ch++)
-        check_channel(p, &br, h, ch, count == 2 && el->common_window, independent);
+        FT_CHECK_INT(get(&br, count), 0);
+        if (count == 2)
+            check_pair_info(p, &br, h, el, independent);
+        else
+            FT_CHECK_INT(get(&br, 1), h->coderInfo[0].tnsInfo.tnsDataPresent);
+        for (int ch = 0; ch < count; ch++)
+            check_channel(p, &br, h, ch, count == 2 && el->common_window, independent);
 #if FAAC_ENCODER_SBR
-    if (p->sbr)
-        check_sbr(p, &br, h, 0, count, independent);
+        if (p->sbr)
+            check_sbr(p, &br, h, 0, count, independent);
 #endif
+    }
     /* Some decoders read on, and refuse a frame that ends too soon. */
-    if (!p->sbr)
+    if (!p->sbr && !speech)
         FT_CHECK(len * 8 - p->codeEnd >= 24);
     if (!p->sbr)
         check_fill(&br);
@@ -716,6 +735,83 @@ static void test_attack_grid(void)
 }
 #endif
 
+/* Speech frames use pulses where a burst starts, wherever that is in them. */
+static void test_speech_attack(void)
+{
+    enum { FRAMES = 160, PERIOD = 9 * FRAME_LEN + 192, LOUD = 5 * FRAME_LEN, QUARTER = FRAME_LEN / 4, SUB = 64 };
+    static uint8_t out[FRAME_BYTES];
+    static int16_t pcm[FRAME_LEN];
+    faac_params par;
+    faac_encoder *enc = NULL;
+    uint32_t rng = 5, got = 0;
+    int starts = 0;
+
+    FT_REQUIRE(faac_params_init(&par, sizeof(par)) == FAAC_OK);
+    par.sample_rate = 24000;
+    par.channels = 1;
+    par.object_type = FAAC_OBJ_XHE_AAC;
+    par.bit_rate = 28000;
+    par.stream_format = FAAC_STREAM_RAW;
+    par.input_format = FAAC_INPUT_16BIT;
+    FT_REQUIRE(faac_encoder_open(&par, &enc) == FAAC_OK);
+    const UsacEncoder *u = ((faacEncStruct *)enc)->usac;
+    for (int frame = 0; frame < FRAMES; frame++) {
+        for (int k = 0; k < FRAME_LEN; k++) {
+            int level = (frame * FRAME_LEN + k) % PERIOD < LOUD ? 8000 : 10;
+            pcm[k] = (int16_t)((int)(ft_rand(&rng) % (uint32_t)(2 * level + 1)) - level);
+        }
+        FT_REQUIRE(faac_encoder_encode(enc, pcm, FRAME_LEN, out, sizeof(out), &got) == FAAC_OK);
+        if (!got || !u->speech->now)
+            continue;
+        /* the frame starts at from; the burst in it at: */
+        int from = (int)(u->frame - 1) * FRAME_LEN - FRAME_LEN / 2, at = PERIOD - 1 - (from + PERIOD - 1) % PERIOD;
+        if (at < SUB || at >= FRAME_LEN)
+            continue;
+        int kinds = u->speech->data[u->speech->slot][0] & 31;
+        FT_CHECK(kinds < 16 && !(kinds >> (at / QUARTER) & 1));
+        starts++;
+    }
+    FT_CHECK(starts > 5);
+    FT_REQUIRE(faac_encoder_close(&enc) == FAAC_OK);
+}
+
+/* Speech that sets in right where a frame starts does not start speech frames. */
+static void test_speech_onset(void)
+{
+    enum { FRAMES = 120, PERIOD = 6 * FRAME_LEN, LOUD = 4 * FRAME_LEN, AT = 20 };
+    static uint8_t out[FRAME_BYTES];
+    static int16_t pcm[FRAME_LEN];
+    faac_params par;
+    faac_encoder *enc = NULL;
+    uint32_t got = 0;
+    int onsets = 0;
+
+    FT_REQUIRE(faac_params_init(&par, sizeof(par)) == FAAC_OK);
+    par.sample_rate = 16000;
+    par.channels = 1;
+    par.object_type = FAAC_OBJ_XHE_AAC;
+    par.bit_rate = 16000;
+    par.stream_format = FAAC_STREAM_RAW;
+    par.input_format = FAAC_INPUT_16BIT;
+    FT_REQUIRE(faac_encoder_open(&par, &enc) == FAAC_OK);
+    const UsacEncoder *u = ((faacEncStruct *)enc)->usac;
+    for (int frame = 0; frame < FRAMES; frame++) {
+        for (int k = 0; k < FRAME_LEN; k++) {
+            int since = (frame * FRAME_LEN + k + FRAME_LEN / 2 - AT) % PERIOD;
+            float level = since < LOUD ? 12000.0f * expf(-(float)since / 1200.0f) : 0.0f;
+            pcm[k] = (int16_t)lrintf(level * sinf(0.2f * (float)since));
+        }
+        FT_REQUIRE(faac_encoder_encode(enc, pcm, FRAME_LEN, out, sizeof(out), &got) == FAAC_OK);
+        int from = (int)(u->frame - 1) * FRAME_LEN - FRAME_LEN / 2;
+        if (got && frame > FRAMES / 2 && u->speech->now && (from + FRAME_LEN / 2) % PERIOD == 0) {
+            FT_CHECK(u->speech->before);
+            onsets++;
+        }
+    }
+    FT_CHECK(onsets > 5);
+    FT_REQUIRE(faac_encoder_close(&enc) == FAAC_OK);
+}
+
 static const Mode modes[] = {
     {48000, 2, 12, FAAC_RC_ABR, 0, FAAC_DRC_OFF},  {48000, 2, 16, FAAC_RC_ABR, 0, FAAC_DRC_OFF},
     {48000, 2, 24, FAAC_RC_ABR, 0, FAAC_DRC_OFF},  {44100, 2, 32, FAAC_RC_ABR, 0, FAAC_DRC_OFF},
@@ -741,6 +837,16 @@ static void test_signal(const int16_t *pcm, uint32_t frames)
         encode_checked(&modes[i], own ? own : pcm, frames, false);
         free(own);
     }
+}
+
+/* The encoder's compact filter codebook against the one decoders use. */
+static void check_filter_codebook(void)
+{
+    for (int k = 0; k < 256; k++)
+        for (int i = 0, at = 0; i < 16; i++) {
+            at += usac_lpd_steps[i][k];
+            FT_CHECK(fabsf(USAC_LPD_STEP * (float)at - USAC_LPD_FREQ_UNIT * (float)usac_lpd_freq[k][i]) <= 0.5f * USAC_LPD_STEP + 1e-3f);
+        }
 }
 
 #if MAX_CHANNELS >= 2
@@ -969,7 +1075,10 @@ int main(void)
     enum { FRAMES = 48000 };
     int16_t *pcm = pcm_make(48000, 2, 2 * FRAMES), *edge = calloc(2 * FRAMES, sizeof(*edge));
     FT_REQUIRE(edge);
+    check_filter_codebook();
     test_dither();
+    test_speech_attack();
+    test_speech_onset();
 #if FAAC_ENCODER_SBR
     test_attack_grid();
 #endif

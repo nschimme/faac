@@ -13,8 +13,8 @@
  * Lesser General Public License for more details.
  */
 
-/* USAC through both libraries: mono comes back as what was coded, and a CBR
- * stream keeps to the decoder's buffer. */
+/* USAC through both libraries: speech frames come back as what was coded, and a
+ * CBR stream keeps to the decoder's buffer. */
 #include <math.h>
 #include <stdbool.h>
 #include <stdlib.h>
@@ -32,6 +32,7 @@ enum { SECONDS = 6, MAX_UNITS = 800, UNIT_BYTES = 6144, OUT_SAMPLES = 2 * 4096 }
 typedef struct {
     int units, frame_samples, delay;
     uint32_t bytes[MAX_UNITS];
+    bool speech[MAX_UNITS];
     float *pcm;             /* first channel */
     size_t samples;
 } Result;
@@ -70,6 +71,10 @@ static float *make_speech(int rate, int channels)
     return pcm;
 }
 
+static uint32_t peak_rate;  /* of the encoder; 0: no limit */
+static int damage_from;     /* the units from here that arrive cut in half; 0: none */
+enum { DAMAGED = 3 };
+
 /* Returns false if the decoder is built without a tool the stream needs. */
 static bool run(const float *pcm, int rate, int channels, enum faac_rate_control control, uint32_t bits, Result *r)
 {
@@ -91,6 +96,7 @@ static bool run(const float *pcm, int rate, int channels, enum faac_rate_control
     par.object_type = FAAC_OBJ_XHE_AAC;
     par.rate_control = control;
     par.bit_rate = bits;
+    par.peak_bit_rate = peak_rate;
     par.stream_format = FAAC_STREAM_RAW;
     par.input_format = FAAC_INPUT_FLOAT;
     FT_REQUIRE(faac_encoder_open(&par, &enc) == FAAC_OK);
@@ -123,9 +129,15 @@ static bool run(const float *pcm, int rate, int channels, enum faac_rate_control
         if (!got)
             continue;
         FT_REQUIRE(r->units < MAX_UNITS);
+        /* independent, pre-roll, speech; the first unit has a pre-roll in between */
+        r->speech[r->units] = r->units && channels == 1 && unit[0] >> 5 & 1;
         r->bytes[r->units++] = got;
-        FT_REQUIRE(faad_decode_frame(dec, unit, got, &used, out, sizeof(out), &written, &flags) == FAAD_OK);
-        FT_CHECK(!(flags & (FAAD_FRAME_CONCEALED | FAAD_FRAME_DEGRADED)));
+        bool damaged = damage_from && r->units > damage_from && r->units <= damage_from + DAMAGED;
+        FT_REQUIRE(faad_decode_frame(dec, unit, damaged ? got / 2 : got, &used, out, sizeof(out), &written, &flags) == FAAD_OK);
+        if (damaged)
+            FT_CHECK(flags & FAAD_FRAME_CONCEALED);
+        else if (!damage_from)
+            FT_CHECK(!(flags & (FAAD_FRAME_CONCEALED | FAAD_FRAME_DEGRADED)));
         for (uint32_t i = 0; i < written / sizeof(*out); i += (uint32_t)channels)
             if (r->samples < total + 16384)
                 r->pcm[r->samples++] = out[i];
@@ -151,6 +163,114 @@ static void check_buffer(const Result *r, int rate, int channels, uint32_t bits)
     if (high - low > room)
         fprintf(stderr, "%d Hz, %d channels, %u bit/s: strayed %.3f bits, room for %.3f\n", rate, channels, bits, high - low, room);
     FT_CHECK(high - low <= room);
+}
+
+/* Hiss that jumps up by 46 dB: what comes before must not get much louder. */
+static void check_attacks(int rate, uint32_t bits)
+{
+    size_t n = (size_t)rate * SECONDS, period = (size_t)rate / 3 + 37, ms = (size_t)rate / 1000, at = 0;
+    float *pcm = calloc(n, sizeof(*pcm));
+    double y = 0.0, best = 0.0, before = 1e-9, source = 1e-9;
+    uint32_t rng = 7;
+    Result r;
+
+    FT_REQUIRE(pcm);
+    for (size_t i = 0; i < n; i++) {
+        double x = ((double)(ft_rand(&rng) % 2001) - 1000.0) / 20000.0;
+        y = 0.9 * y + x;
+        pcm[i] = (float)(y * (i % period < period / 2 ? 0.005 : 1.0));
+    }
+    FT_REQUIRE(run(pcm, rate, 1, FAAC_RC_CBR, bits, &r));
+    for (size_t delay = 0; delay <= 4096; delay += 64) {
+        double c = 0.0;
+        for (size_t i = 0; i < n && i + delay < r.samples; i++)
+            c += r.pcm[i + delay] * pcm[i];
+        if (c > best) {
+            best = c;
+            at = delay;
+        }
+    }
+    for (size_t jump = period / 2; jump + at < r.samples && jump < n; jump += period)
+        for (size_t i = jump - 6 * ms; i < jump - ms; i++) {
+            before += r.pcm[i + at] * r.pcm[i + at];
+            source += pcm[i] * pcm[i];
+        }
+    fprintf(stderr, "%.1f dB too loud before attacks\n", 10.0 * log10(before / source));
+    FT_CHECK(before < 20.0 * source);
+    free(r.pcm);
+    free(pcm);
+}
+
+/* Units lost amid speech: the output keeps its length, does not get loud, and is
+ * back two units after the next independent one. Only made-up noise may differ. */
+static void check_loss(int rate, uint32_t bits)
+{
+    enum { RECOVERY = 32 + 2 };
+    float *pcm = make_speech(rate, 1), top = 0.0f, high = 0.0f;
+    double off = 0.0, sum = 1e-9;
+    Result whole, r;
+
+    FT_REQUIRE(run(pcm, rate, 1, FAAC_RC_CBR, bits, &whole));
+    for (damage_from = whole.units / 4; damage_from < whole.units && !whole.speech[damage_from - 1]; damage_from++)
+        ;
+    FT_REQUIRE(damage_from + DAMAGED + RECOVERY < whole.units);
+    FT_REQUIRE(run(pcm, rate, 1, FAAC_RC_CBR, bits, &r));
+    FT_CHECK(r.samples == whole.samples);
+    for (size_t i = 0; i < r.samples && i < whole.samples; i++) {
+        FT_REQUIRE(isfinite(r.pcm[i]));
+        top = fmaxf(top, fabsf(whole.pcm[i]));
+        high = fmaxf(high, fabsf(r.pcm[i]));
+        if (i < (size_t)(damage_from + DAMAGED + RECOVERY) * (size_t)r.frame_samples)
+            continue;
+        sum += whole.pcm[i] * whole.pcm[i];
+        off += (r.pcm[i] - whole.pcm[i]) * (r.pcm[i] - whole.pcm[i]);
+    }
+    fprintf(stderr, "units %d on lost at %d Hz: peak %.3f, %.3f without; %.1f dB off after\n", damage_from, rate, high, top, 10.0 * log10(off / sum + 1e-12));
+    FT_CHECK(high < 2.0f * top);
+    FT_CHECK(off < 0.01 * sum);
+    damage_from = 0;
+    free(r.pcm);
+    free(whole.pcm);
+    free(pcm);
+}
+
+/* No unit may take more than the peak rate allows. */
+static void check_peak(int rate, uint32_t bits, uint32_t peak)
+{
+    float *pcm = make_speech(rate, 1);
+    int speech = 0;
+    Result r;
+
+    peak_rate = peak;
+    FT_REQUIRE(run(pcm, rate, 1, FAAC_RC_ABR, bits, &r));
+    peak_rate = 0;
+    for (int i = 0; i < r.units; i++) {
+        speech += r.speech[i];
+        if (8.0 * r.bytes[i] * rate > (double)peak * r.frame_samples + 8.0 * rate)
+            fprintf(stderr, "unit %d of %d Hz: %u bytes\n", i, rate, r.bytes[i]);
+        FT_CHECK(8.0 * r.bytes[i] * rate <= (double)peak * r.frame_samples + 8.0 * rate);
+    }
+    FT_CHECK(speech > 0);
+    free(r.pcm);
+    free(pcm);
+}
+
+/* A steady tone on one side and clicks on the other, which want different blocks. */
+static void check_unlike_channels(int rate, uint32_t bits)
+{
+    size_t n = (size_t)rate * SECONDS;
+    float *pcm = malloc(2 * n * sizeof(*pcm));
+    Result r;
+
+    FT_REQUIRE(pcm);
+    for (size_t i = 0; i < n; i++) {
+        pcm[2 * i] = (float)(0.3 * sin(2.0 * M_PI * 440.0 * (double)i / rate));
+        pcm[2 * i + 1] = i % 5003 < 20 ? 0.8f : 0.0f;
+    }
+    if (run(pcm, rate, 2, FAAC_RC_CBR, bits, &r))
+        check_buffer(&r, rate, 2, bits);
+    free(r.pcm);
+    free(pcm);
 }
 
 /* Struck tones, one where SBR usually is: the encoder must notice and code it. */
@@ -197,13 +317,20 @@ int main(void)
     faac_library_info lib = { .struct_size = sizeof(lib) };
     FT_REQUIRE(faac_get_library_info(&lib) == FAAC_OK);
 
+    check_attacks(24000, 24000);
+    check_loss(16000, 16000);
+    check_loss(24000, 24000);
+    check_peak(16000, 16000, 20000);
+    check_peak(24000, 24000, 32000);
     if (lib.max_channels >= 2) {
+        check_unlike_channels(48000, 32000);
+        check_unlike_channels(44100, 96000);
         check_bells(44100);
         check_bells(48000);
     }
 
     for (size_t m = 0; m < sizeof(modes) / sizeof(modes[0]); m++) {
-        int rate = modes[m].rate, channels = modes[m].channels;
+        int rate = modes[m].rate, channels = modes[m].channels, speech = 0;
         Result r;
         if (channels > (int)lib.max_channels)
             continue;
@@ -213,6 +340,11 @@ int main(void)
             continue;
         }
         check_buffer(&r, rate, channels, modes[m].bits);
+        for (int i = 0; i < r.units; i++)
+            speech += r.speech[i];
+        /* two thirds of the signal are words, and more than half of those must be found */
+        if (rate <= 24000)
+            FT_CHECK(speech > r.units / 3 && speech < r.units * 4 / 5);
         if (rate <= 24000) {
             double best = 0.0;
             size_t n = (size_t)rate * SECONDS;
@@ -225,13 +357,13 @@ int main(void)
                 }
                 best = fmax(best, s / (e + 1e-9));
             }
-            fprintf(stderr, "%u bit/s: SNR %.1f dB\n", modes[m].bits, 10.0 * log10(best));
+            fprintf(stderr, "%u bit/s: %d of %d units speech, SNR %.1f dB\n", modes[m].bits, speech, r.units, 10.0 * log10(best));
             FT_CHECK(best > 4.0);
         }
         free(r.pcm);
         free(pcm);
     }
-    /* Extremes of a changing level. */
+    /* Extremes that hold for speech by their changing level. */
     for (int kind = 0; kind < 10; kind++) {
         int rate = kind < 5 ? 16000 : 24000;
         size_t n = (size_t)rate * SECONDS;

@@ -87,8 +87,9 @@ add_dependencies(faac::faac faac_meson)
 ### Without Meson
 
 Compile every `libfaac/*.c` except `quantize_sse.c` and `ps*.c`, plus `common/fft.c`,
-`common/sbr_tables.c`, `common/sfb_tables.c` and `common/usac_ac_tables.c`, with
-`common/` and `include/` on the include path. Define `PACKAGE`, `PACKAGE_VERSION` and `COMMON_PREFIX=faac_`, and `FAAC_BUILDING` for a
+`common/sbr_tables.c`, `common/sfb_tables.c`, `common/usac_ac_tables.c` and
+`common/usac_lpd_tables.c`, with `common/` and `include/` on the include path. Define
+`PACKAGE`, `PACKAGE_VERSION` and `COMMON_PREFIX=faac_`, and `FAAC_BUILDING` for a
 Windows DLL.
 
 An undefined option macro takes the `meson_options.txt` default, so the build above
@@ -109,7 +110,7 @@ To turn a feature off, define its macro as 0 and leave its sources out:
 
 - SBR: `sbr*.c`, `resample.c` and `common/sbr_tables.c`
 - DRC: `drc.c` and `drc_analyzer.c`
-- USAC: `usac*.c` and `common/usac_ac_tables.c`
+- USAC: `usac*.c` and `common/usac_*.c`
 
 To turn PS on, define `FAAC_ENCODER_PS=1` and add `ps.c` and `ps_huff_tables.c`.
 Check the result with `faac_get_library_info()`.
@@ -162,6 +163,8 @@ Open with `object_type = FAAC_OBJ_XHE_AAC`; AUTO never picks it.
 - **ASC:** read it with `faac_encoder_asc()`. Many do not fit `info.asc`.
 - **SBR and Parametric Stereo:** used at low bitrates with `encoder-sbr` and input of
   at least 32000 Hz. `encoder-ps` is not needed.
+- **Speech mode:** chosen per frame for mono input of 16000 to 24000 Hz at up to
+  32 kbit/s.
 - **One sound in both channels:** at up to 32 kbit/s it is coded as one signal at two
   levels, which drops a delay between them. `stereo_mode` `MS` avoids that.
 - **DRC:** nothing is written, and `faac_encoder_get_info()` reports `FAAC_DRC_OFF`.
@@ -518,9 +521,11 @@ not guarantees:
 - Encoding takes 2 to 3 KiB of stack on an ESP32-S3, for AAC-LC, HE-AAC and xHE-AAC
   alike, so the default main task of ESP-IDF (3.5 KiB) can encode. Add what your own code needs:
   an overflow can surface later as heap corruption, as in `faac_encoder_close()`.
+- The speech mode of xHE-AAC takes up to 26 KiB. Give mono xHE-AAC a task of 32 KiB.
 - `-Dconst-tables=true` stores those tables as constant data instead. That frees
   about 20 KB of static RAM for about 20 KB more flash, and the first open no longer
-  computes them. Encoding can be slower where flash is. On ESP-IDF, a linker fragment
+  computes them. The speech mode of xHE-AAC takes 6 KB less heap.
+  Encoding can be slower where flash is. On ESP-IDF, a linker fragment
   as in [Tables in flash](libfaad.md#tables-in-flash) with `fft:twiddles`,
   `filtbank:mdct_cos`, `filtbank:mdct_sin` and `filtbank:window_long` keeps the most
   used ones in RAM (16 KB).
