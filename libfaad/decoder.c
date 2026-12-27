@@ -46,11 +46,10 @@ enum channel_config { CFG_PCE, CFG_MONO, CFG_STEREO, CFG_3_0, CFG_4_0, CFG_5_0, 
  * learnt from the first decoded frame, so start from stereo. */
 static uint32_t config_channels(uint32_t channel_config)
 {
-    return channel_config == CFG_7_1 || channel_config == CFG_7_1_SIDE_BACK
-            || channel_config == CFG_5_1_2 ? 8
-        : channel_config == CFG_6_1 ? 7
-        : (channel_config >= CFG_MONO && channel_config <= CFG_5_1)
-        ? channel_config : (MAX_CHANNELS < 2 ? 1 : 2);
+    static const uint8_t channels[CFG_COUNT] = {
+        [CFG_PCE] = MAX_CHANNELS < 2 ? 1 : 2, [CFG_MONO] = 1, [CFG_STEREO] = 2, [CFG_3_0] = 3, [CFG_4_0] = 4,
+        [CFG_5_0] = 5, [CFG_5_1] = 6, [CFG_7_1] = 8, [CFG_6_1] = 7, [CFG_7_1_SIDE_BACK] = 8, [CFG_5_1_2] = 8 };
+    return channels[channel_config];
 }
 
 static uint32_t asc_channels(const AudioSpecificConfig *asc)
@@ -78,25 +77,31 @@ enum speaker {
  * Configuration 7 is 7.1 wide: centre, the two front pairs from the centre
  * outward, then the surrounds. Apple, FDK and the specification read it so; the
  * side/back 7.1 that older encoders also wrote as 7 cannot be told from it. */
-static const uint8_t config_elements[CFG_COUNT][6] = {
+static const uint8_t config_elements[][6] = {
     [CFG_MONO] = { EL(ASC_PCE_FRONT, 0), 0xff },
     [CFG_STEREO] = { EL(ASC_PCE_FRONT, 1), 0xff },
     [CFG_3_0] = { EL(ASC_PCE_FRONT, 0), EL(ASC_PCE_FRONT, 1), 0xff },
     [CFG_4_0] = { EL(ASC_PCE_FRONT, 0), EL(ASC_PCE_FRONT, 1), EL(ASC_PCE_BACK, 0), 0xff },
     [CFG_5_0] = { EL(ASC_PCE_FRONT, 0), EL(ASC_PCE_FRONT, 1), EL(ASC_PCE_BACK, 1), 0xff },
     [CFG_5_1] = { EL(ASC_PCE_FRONT, 0), EL(ASC_PCE_FRONT, 1), EL(ASC_PCE_BACK, 1), EL(ASC_PCE_LFE, 0), 0xff },
+#if MAX_CHANNELS >= 8
     [CFG_7_1] = { EL(ASC_PCE_FRONT, 0), EL(ASC_PCE_FRONT, 1), EL(ASC_PCE_FRONT, 1), EL(ASC_PCE_BACK, 1),
                   EL(ASC_PCE_LFE, 0) },
+#endif
     /* The 2013 amendment: 6.1 with a back centre, the side/back 7.1 that
      * configuration 7 cannot name, and 5.1.2, whose LFE is not last. Only a
      * MP4 or raw ASC carries them, as an ADTS header has three bits for the
      * configuration. */
+#if MAX_CHANNELS >= 7
     [CFG_6_1] = { EL(ASC_PCE_FRONT, 0), EL(ASC_PCE_FRONT, 1), EL(ASC_PCE_BACK, 1), EL(ASC_PCE_BACK, 0),
                   EL(ASC_PCE_LFE, 0) },
+#endif
+#if MAX_CHANNELS >= 8
     [CFG_7_1_SIDE_BACK] = { EL(ASC_PCE_FRONT, 0), EL(ASC_PCE_FRONT, 1), EL(ASC_PCE_SIDE, 1), EL(ASC_PCE_BACK, 1),
                   EL(ASC_PCE_LFE, 0) },
     [CFG_5_1_2] = { EL(ASC_PCE_FRONT, 0), EL(ASC_PCE_FRONT, 1), EL(ASC_PCE_BACK, 1), EL(ASC_PCE_LFE, 0),
                   EL(EL_TOP, 1) },
+#endif
 };
 
 /* Gives each element its speakers (a WAVE mask bit per channel) and orders
@@ -154,7 +159,7 @@ void faad_layout_update(struct faad_decoder *dec)
     uint32_t cfg = dec->asc.num_channels;
     if (cfg) {
         if (cfg == L->cfg && L->n) return;
-        if (cfg < CFG_COUNT) {
+        if (cfg < sizeof(config_elements) / sizeof(config_elements[0])) {
             uint32_t n = 0;
             while (n < 5 && config_elements[cfg][n] != 0xff) n++;
             layout_build(dec, config_elements[cfg], n, false);
@@ -173,7 +178,7 @@ void faad_layout_update(struct faad_decoder *dec)
  * of its first frame stand for the common configuration they match. */
 void faad_layout_infer(struct faad_decoder *dec, uint32_t seq)
 {
-    for (uint32_t cfg = CFG_7_1; cfg >= CFG_3_0; cfg--) {
+    for (uint32_t cfg = MAX_CHANNELS < 8 ? CFG_5_1 : CFG_7_1; cfg >= CFG_3_0; cfg--) {
         uint32_t want = 1, n = 0;
         for (; n < 5 && config_elements[cfg][n] != 0xff; n++) {
             uint32_t e = config_elements[cfg][n];
@@ -238,12 +243,21 @@ static uint32_t downmix_mask(const faad_decoder *dec, uint32_t num_chs)
 #define DM_K 0.70710678f
 /* A stereo target needs two rows even when the build keeps one channel. */
 #define DM_CH (MAX_CHANNELS < 2 ? 2 : MAX_CHANNELS)
-/* Weighs input channel in_c into the output that carries speaker spk, if the
- * target layout has one. */
-static void dm_add(float w[][DM_CH], uint32_t tm, uint32_t in_c, uint32_t spk, float v)
-{
-    if (tm & spk) w[faac_popcount32(tm & (spk - 1))][in_c] += v;
-}
+/* How a speaker the target lacks is mixed: whole into its side or back twin if
+ * the target has that, else at DM_K into each of the others. */
+static const struct { uint16_t twin, others; } dm_rules[] = {
+    [POS_FR] = { 0, 0 }, /* only surround layouts mix by rule */
+#if MAX_CHANNELS >= 3
+    [POS_FC] = { 0, SPK_FRONT },
+    [POS_BL] = { SPK_SL, SPK_FL }, [POS_BR] = { SPK_SR, SPK_FR },
+    [POS_FLC] = { 0, SPK_FL | SPK_FC }, [POS_FRC] = { 0, SPK_FR | SPK_FC },
+    [POS_SL] = { SPK_BL, SPK_FL }, [POS_SR] = { SPK_BR, SPK_FR },
+#endif
+#if MAX_CHANNELS >= 8
+    [POS_TFL] = { 0, SPK_FL }, [POS_TFR] = { 0, SPK_FR },
+#endif
+};
+#define DM_POSITIONS (sizeof(dm_rules) / sizeof(dm_rules[0]))
 
 /* Time-domain downmix of channels src[], ordered as the speakers of mask, to
  * the speakers of the mode: surround to stereo as Lo = L + 0.707 (C + Ls),
@@ -261,39 +275,21 @@ static uint32_t downmix_pcm(enum faad_downmix_mode mode, const float *src[], uin
         return num_chs;
 
     float w[DM_CH][DM_CH] = {{0}};
-    for (uint32_t p = 0, in = 0; p < POS_COUNT && in < num_chs; p++) {
+    for (uint32_t p = 0, c = 0; p < DM_POSITIONS && c < num_chs; p++) {
         if (!(mask >> p & 1)) continue;
-        uint32_t c = in++, spk = 1u << p;
-        if (tm & spk) {
-            dm_add(w, tm, c, spk, 1.0f);
-            continue;
+        uint32_t to = tm & 1u << p;
+        float v = 1.0f;
+        if (!to) to = tm & dm_rules[p].twin;
+        if (!to) {
+            to = tm & dm_rules[p].others;
+            v = DM_K;
         }
-        switch (p) {
-        case POS_FLC: case POS_FRC:
-            dm_add(w, tm, c, p == POS_FLC ? SPK_FL : SPK_FR, DM_K);
-            dm_add(w, tm, c, SPK_FC, DM_K);
-            break;
-        case POS_FC:
-            dm_add(w, tm, c, SPK_FL, DM_K);
-            dm_add(w, tm, c, SPK_FR, DM_K);
-            break;
-        case POS_BC: {
-            uint32_t pair = (tm & SPK_BACK) == SPK_BACK ? SPK_BACK
-                          : (tm & SPK_SIDE) == SPK_SIDE ? SPK_SIDE : SPK_FRONT;
-            dm_add(w, tm, c, pair & -pair, 0.5f * DM_K);
-            dm_add(w, tm, c, pair & (pair - 1), 0.5f * DM_K);
-            break;
+        if (MAX_CHANNELS >= 3 && !to && p == POS_BC) {
+            to = (tm & SPK_BACK) == SPK_BACK ? SPK_BACK : (tm & SPK_SIDE) == SPK_SIDE ? SPK_SIDE : tm & SPK_FRONT;
+            v = 0.5f * DM_K;
         }
-        case POS_BL: case POS_BR: case POS_SL: case POS_SR: case POS_TFL: case POS_TFR: {
-            uint32_t alt = p == POS_BL ? SPK_SL : p == POS_BR ? SPK_SR
-                         : p == POS_SL ? SPK_BL : p == POS_SR ? SPK_BR : 0;
-            if (tm & alt) dm_add(w, tm, c, alt, 1.0f);
-            else dm_add(w, tm, c, p == POS_BR || p == POS_SR || p == POS_TFR ? SPK_FR : SPK_FL, DM_K);
-            break;
-        }
-        default:
-            break;
-        }
+        for (; to; to &= to - 1) w[faac_popcount32(tm & ((to & (0u - to)) - 1))][c] = v;
+        c++;
     }
 
     uint32_t on = mono ? 1 : tn;
@@ -327,7 +323,7 @@ static bool spectral_downmix_windows_match(struct faad_decoder *dec, uint32_t nu
     const uint8_t *map = faad_layout_map(dec, num_chs);
     uint32_t mask = downmix_mask(dec, num_chs), first = map ? map[0] : 0, lfe = UINT32_MAX;
     if (mask & SPK_LFE) {
-        uint32_t out = (mask & SPK_FL ? 1 : 0) + (mask & SPK_FR ? 1 : 0) + (mask & SPK_FC ? 1 : 0);
+        uint32_t out = faac_popcount32(mask & (SPK_LFE - 1));
         lfe = map ? map[out] : out;
     }
     for (uint32_t ch = 0; ch < num_chs; ch++) {
@@ -1470,7 +1466,7 @@ FAADAPI faad_status faad_decode_frame(faad_decoder *decoder,
         restore_channel_overlaps(decoder, prior_channels, prior_errors);
         decoder->spectral_downmix_active = false;
     }
-    if (!sbr_frame && !have_coupling)
+    if (MAX_CHANNELS >= 3 && !sbr_frame && !have_coupling)
         spectral_downmixed = try_spectral_downmix(decoder, decoder->num_channels, &num_chs, pcm_final,
                                                      decode_success && ch_idx > 0);
     if (!spectral_downmixed) {
