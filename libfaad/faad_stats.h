@@ -13,7 +13,20 @@
 
 #ifdef FAAD_STATS
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
+
+/* What a USAC access unit holds. Counters only, all of one type, so that a unit
+ * can be added to the totals member by member, or dropped if it proves bad. */
+typedef struct {
+    uint64_t single, pair, lfe, ext, fill, preroll, drc;    /* elements */
+    uint64_t fd, lpd;                                       /* channel frames by core mode */
+    uint64_t acelp, tcx[3];                                 /* quarters; blocks of 1, 2 and 4 */
+    uint64_t brief, tns, noise;                             /* transform channel frames */
+    uint64_t plain, ms, real, complex_pred;                 /* bands of common-window pairs */
+    uint64_t cues, sbr, headers, envelopes, harmonic, predictive, tes;
+    uint64_t bits, core_bits, sbr_bits, cue_bits, ext_bits;
+} faadUsacCounts;
 
 typedef struct faadDecStats {
     unsigned int totalFrames;
@@ -36,6 +49,9 @@ typedef struct faadDecStats {
      * ics headers. */
     unsigned int frameSectBits, frameSfBits, frameSpecBits, frameAuxBits;
     unsigned int frameSbrBits, framePsBits, frameFillBits;
+
+    faadUsacCounts usac, unit; /* totals, and the access unit being read */
+    float drcMin, drcMax;      /* applied uniDRC gains, linear; 0 before the first */
 
     /* Decision dump, opened lazily from FAAD_DUMP. */
     FILE *dumpFile;

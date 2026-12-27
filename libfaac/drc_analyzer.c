@@ -21,6 +21,9 @@
 #include "drc_analyzer.h"
 #include "k_weighting.h"
 #include "util.h"
+#ifdef FAAC_STATS
+#include "stats.h"
+#endif
 
 /* Ballistics follow the common line-mode profiles: fast and slow attack, a
  * fast release after a large drop and a profile-specific slow release. The
@@ -154,6 +157,24 @@ DrcAnalyzer *DrcAnalyzerInit(uint32_t sample_rate, uint32_t num_channels,
     return da;
 }
 
+#if defined(FAAC_STATS) && FAAC_ENCODER_USAC
+/* For BS.1770's gates, which work on 400 ms; here the blocks do not overlap. */
+static void count_loudness(double power, uint32_t samples)
+{
+    g_faacStats.blockPower += power;
+    g_faacStats.blockSamples += samples;
+    if (g_faacStats.blockSamples < g_faacStats.blockSize)
+        return;
+    double level = -0.691 + 10.0 * log10(g_faacStats.blockPower / g_faacStats.blockSamples);
+    if (level > STATS_LOUDNESS_FLOOR) {
+        int bin = (int)(10.0 * (level - STATS_LOUDNESS_FLOOR));
+        g_faacStats.loudness[bin < STATS_LOUDNESS_BINS ? bin : STATS_LOUDNESS_BINS - 1]++;
+    }
+    g_faacStats.blockPower = 0.0;
+    g_faacStats.blockSamples = 0;
+}
+#endif
+
 static void AnalyzeFrame(DrcAnalyzer *da, float * const *input_pcm,
                          uint32_t samples_per_ch, int8_t *out_gain_code)
 {
@@ -202,6 +223,9 @@ static void AnalyzeFrame(DrcAnalyzer *da, float * const *input_pcm,
      * samples. */
     float frame_mean_sq = frame_sum_sq / (float)samples_per_ch;
     float L_frame = (frame_mean_sq > 1e-12f) ? (-0.691f + 10.0f * log10f(frame_mean_sq)) : -100.0f;
+#if defined(FAAC_STATS) && FAAC_ENCODER_USAC
+    count_loudness(frame_sum_sq, samples_per_ch);
+#endif
     if (first) {
         da->fast_level_db = L_frame;
     } else {

@@ -25,6 +25,9 @@
 #include "sbr_internal.h"
 #include "usac.h"
 #include "util.h"
+#ifdef FAAC_STATS
+#include "stats.h"
+#endif
 
 #if FAAC_ENCODER_USAC
 
@@ -205,6 +208,11 @@ int UsacWriteCues(UsacEncoder *u, const UsacCues *cues, BitStream *bs)
     memcpy(to[CLD], cues->cld, sizeof(to[CLD]));
     memcpy(to[ICC], cues->coherence, sizeof(to[ICC]));
     memcpy(to[IPD], cues->phase, sizeof(to[IPD]));
+#ifdef FAAC_STATS
+    g_faacStats.unit.cues = 1;
+    g_faacStats.unit.phases = phases != 0;
+    g_faacStats.unit.cue_bits = bs->currentBit - start;
+#endif
     return (int)(bs->currentBit - start);
 }
 

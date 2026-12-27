@@ -88,6 +88,9 @@ typedef struct {
     float loudL, loudR;             /* energies, smoothed */
     bool right;                     /* the one signal is the right channel */
     bool merging;                   /* one signal for both channels, unless the frame is wide */
+#ifdef FAAC_STATS
+    bool sideOut[MAX_SCFAC_BANDS / 2]; /* per group and pair of bands */
+#endif
     float alike;                    /* share of the sound level cues explain, smoothed */
     /* Per group and pair of bands, as MAX_SCFAC_BANDS / 2 covers both layouts. */
     int8_t alpha[MAX_SHORT_WINDOWS * (NSFB_SHORT + 1) / 2];
@@ -157,6 +160,9 @@ static inline void UsacStereo(struct faacEncStruct *hEncoder, CoderInfo *coder) 
 int UsacEncodePass(struct faacEncStruct *hEncoder, CoderInfo *coder, int channels, BitStream *bs);
 /* The last write is the one that is sent. */
 void UsacCommit(struct faacEncStruct *hEncoder);
+#ifdef FAAC_STATS
+void UsacStatsPrint(const struct faacEncStruct *hEncoder);
+#endif
 
 #if FAAC_PARAMETRIC
 /* QMF band borders of the 28-band cue grid from band 8 up. */

@@ -615,6 +615,13 @@ int faacEncClose(faacEncHandle hpEncoder)
         }
 
 
+#if FAAC_ENCODER_USAC
+        if (hEncoder->usac)
+        {
+            UsacStatsPrint(hEncoder);
+        }
+        else
+#endif
         if (g_faacStats.sbrFrames > 0)
         {
             double sbr_invf = g_faacStats.sbrInvfCount > 0 ? (double)g_faacStats.sbrInvfSum / g_faacStats.sbrInvfCount : 0.0;

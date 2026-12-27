@@ -88,6 +88,9 @@ typedef struct UsacDrc {
     DrcSequence seq[DRC_MAX_SEQUENCES];
     uint8_t queue_of[DRC_MAX_SEQUENCES]; /* DRC_UNUSED or an index into queue */
     DrcQueue queue[DRC_MAX_SEQUENCES];
+#ifdef FAAD_STATS
+    uint8_t n_sets, n_chosen, chosen[DRC_MAX_ACTIVE]; /* instruction sets usable and in use */
+#endif
     DrcGroup group[]; /* the nodes are behind them */
 } UsacDrc;
 #define DRC_UNUSED 0xff

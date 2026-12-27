@@ -15,6 +15,9 @@
 
 #include <limits.h>
 #include <math.h>
+#ifdef FAAC_STATS
+#include <stdio.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 
@@ -683,6 +686,17 @@ static void put_channel(UsacEncoder *u, BitStream *bs, const CoderInfo *ci, int 
     const int *q = (const int *)ci->s;
     int top = u->maxSfb[ch], windows = 1, lines = FRAME_LEN;
 
+#ifdef FAAC_STATS
+    g_faacStats.unit.fd++;
+    g_faacStats.unit.tns += ci->tnsInfo.tnsDataPresent != 0;
+    if (u->noiseLevel[ch]) {
+        g_faacStats.unit.noise++;
+        g_faacStats.unit.noise_bands += (unsigned)(ci->groups.n * top);
+        for (int g = 0; g < ci->groups.n; g++)
+            for (int b = 0; b < top; b++)
+                g_faacStats.unit.filled += ci->book[g * ci->sfbn + b] == BAND_FILLED;
+    }
+#endif
 
     PutBit(bs, (uint32_t)ci->global_gain, LEN_GLOB_GAIN);
     PutBit(bs, u->noiseLevel[ch], 3);
@@ -823,6 +837,16 @@ static void put_pair_info(UsacEncoder *u, BitStream *bs, const CoderInfo *coder,
 
         int pairs = (bands + 1) / 2;
         bool plain = plain_mid_side(pair, left, pairs);
+#ifdef FAAC_STATS
+        for (int g = 0, stride = (left->sfbn + 1) / 2; g < left->groups.n; g++)
+            for (int b = 0; b < bands; b++) {
+                int k = g * stride + b / 2;
+                bool joint = pair->msMode == USAC_MS_PREDICT && pair->alpha[k] != USAC_ALPHA_UNUSED;
+                g_faacStats.unit.pair_bands++;
+                g_faacStats.unit.predicted += joint && !plain;
+                g_faacStats.unit.side_out += joint && pair->sideOut[k];
+            }
+#endif
         PutBit(bs, plain ? USAC_MS_ALL : (uint32_t)pair->msMode, 2);
         if (pair->msMode == USAC_MS_PREDICT && !plain)
             put_prediction(u, pair, bs, left, pairs);
@@ -901,6 +925,9 @@ static int write_frame(faacEncStruct *h, CoderInfo *coder, int channels, BitStre
     UsacHistory *to = &u->pair.history[~u->frame & 1];
     memset(to->alpha, 0, sizeof(to->alpha));
     to->wasShort = false;
+#ifdef FAAC_STATS
+    memset(&g_faacStats.unit, 0, sizeof(g_faacStats.unit));
+#endif
     PutBit(bs, UsacIndependent(u), 1);
     put_preroll(u, bs);
 #if FAAC_ENCODER_UNIDRC
@@ -1056,8 +1083,125 @@ static void move_crossover(faacEncStruct *h)
 }
 #endif
 
+#ifdef FAAC_STATS
+/* Reads the quarters' kinds off the head of a written speech frame. */
+static void count_speech(const uint8_t *data)
+{
+    faacUsacCounts *n = &g_faacStats.unit;
+    int v = data[0] & 31, span[4] = {0};
+
+    if (v < 16) {
+        for (int q = 0; q < 4; q++)
+            span[q] = v >> q & 1;
+    } else if (v < 24) {
+        int pair = v < 20 ? 0 : 2;
+        span[pair] = 2;
+        span[2 - pair] = v & 1;
+        span[3 - pair] = v >> 1 & 1;
+    } else {
+        span[0] = v == 24 ? 2 : 4;
+        span[2] = v == 24 ? 2 : 0;
+    }
+    n->speech = 1;
+    for (int q = 0; q < 4; q += span[q] ? span[q] : 1)
+        if (span[q])
+            n->tcx[span[q] >> 1]++;
+        else
+            n->acelp++;
+}
+
+static void count_unit(faacEncStruct *h)
+{
+    const UsacSpeech *speech = h->usac->speech;
+    uint64_t *to = (uint64_t *)&g_faacStats.usac;
+    const uint64_t *from = (const uint64_t *)&g_faacStats.unit;
+
+    if (speech && speech->now)
+        count_speech(speech->data[speech->slot]);
+    else
+        g_faacStats.unit.transform = 1;
+    g_faacStats.unit.padding = (uint64_t)h->rc.stuffedBits;
+    for (size_t i = 0; i < sizeof(g_faacStats.unit) / sizeof(*to); i++)
+        to[i] += from[i];
+#if FAAC_ENCODER_UNIDRC
+    if (has_gains(h)) {
+        int gain = frame_gain(h);
+        if (!g_faacStats.drcFrames++)
+            g_faacStats.drcMin = g_faacStats.drcMax = gain;
+        g_faacStats.drcMin = min(g_faacStats.drcMin, gain);
+        g_faacStats.drcMax = max(g_faacStats.drcMax, gain);
+    }
+#endif
+}
+
+#if FAAC_ENCODER_UNIDRC
+/* BS.1770's absolute gate, then the one 10 dB under what passed it. */
+static double measured_loudness(void)
+{
+    double gate = 0.0, sum = 0.0;
+    unsigned long count = 0;
+
+    for (int pass = 0; pass < 2; pass++) {
+        sum = 0.0;
+        count = 0;
+        for (int i = 0; i < STATS_LOUDNESS_BINS; i++) {
+            double power = pow(10.0, (STATS_LOUDNESS_FLOOR + 0.1 * (i + 0.5)) / 10.0);
+            if (power > gate) {
+                sum += power * g_faacStats.loudness[i];
+                count += g_faacStats.loudness[i];
+            }
+        }
+        if (!count)
+            return STATS_LOUDNESS_FLOOR;
+        gate = 0.1 * sum / (double)count;
+    }
+    return 10.0 * log10(sum / (double)count);
+}
+#endif
+
+static double share(uint64_t part, uint64_t whole)
+{
+    return whole ? 100.0 * (double)part / (double)whole : 0.0;
+}
+
+void UsacStatsPrint(const faacEncStruct *h)
+{
+    const faacUsacCounts *n = &g_faacStats.usac;
+    typedef unsigned long long ull;
+
+    fprintf(stderr, " USAC Frames         : %llu transform, %llu speech\n", (ull)n->transform, (ull)n->speech);
+    if (n->speech)
+        fprintf(stderr, " Speech Mode         : %llu ACELP quarter frames | TCX blocks: %llu quarter, %llu half, %llu whole\n",
+                (ull)n->acelp, (ull)n->tcx[0], (ull)n->tcx[1], (ull)n->tcx[2]);
+    if (n->pair_bands)
+        fprintf(stderr, " Stereo Prediction   : %5.1f%% predicted | %5.1f%% side left out, of %llu bands\n",
+                share(n->predicted, n->pair_bands), share(n->side_out, n->pair_bands), (ull)n->pair_bands);
+    fprintf(stderr, " Noise Filling       : on in %llu/%llu channel frames | %5.1f%% of their %llu bands noise-filled\n",
+            (ull)n->noise, (ull)n->fd, share(n->filled, n->noise_bands), (ull)n->noise_bands);
+    fprintf(stderr, " TNS                 : %5.1f%% (%llu/%llu channel frames)\n",
+            share(n->tns, n->fd), (ull)n->tns, (ull)n->fd);
+    if (g_faacStats.sbrInvfCount)
+        fprintf(stderr, " SBR Inverse Filter  : INVF = %.2f\n",
+                (double)g_faacStats.sbrInvfSum / (double)g_faacStats.sbrInvfCount);
+    if (n->cues)
+        fprintf(stderr, " Parametric Stereo   : %llu frames | %llu with phases | %.1f bits/frame\n",
+                (ull)n->cues, (ull)n->phases, (double)n->cue_bits / (double)n->cues);
+    if (h->config.rateControl == RATE_CBR)
+        fprintf(stderr, " CBR Padding         : %llu bits\n", (ull)n->padding);
+#if FAAC_ENCODER_UNIDRC
+    if (has_gains(h))
+        fprintf(stderr, " DRC                 : gain %+.2f to %+.2f dB | loudness %.2f LUFS written, %.2f measured\n",
+                0.25 * g_faacStats.drcMin, 0.25 * g_faacStats.drcMax, (double)h->config.drcRefLevel,
+                measured_loudness());
+#endif
+}
+#endif
+
 void UsacCommit(faacEncStruct *h)
 {
+#ifdef FAAC_STATS
+    count_unit(h);
+#endif
 #if FAAC_ENCODER_UNIDRC
     h->usac->gain = (int8_t)frame_gain(h);
 #endif

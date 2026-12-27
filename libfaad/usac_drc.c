@@ -90,6 +90,9 @@ struct Setup {
     LoudnessInfo info[MAX_LOUDNESS];
     uint8_t queue_of[DRC_MAX_SEQUENCES];
     DrcGroup group[DRC_MAX_ACTIVE * DRC_MAX_GROUPS];
+#ifdef FAAD_STATS
+    uint8_t n_chosen, chosen[DRC_MAX_ACTIVE];
+#endif
 };
 
 /* Prefix codes behind a leading 1, in the order of their values. */
@@ -702,6 +705,9 @@ static void use_set(Setup *s, const DrcSet *set, const Wish *w, float norm)
     const bool user = !(e & EFFECT_DUCK) && e != BIT(EFFECT_FADE) && e != BIT(EFFECT_CLIPPING);
     DrcGroup *group_of[DRC_MAX_CHANNELS];
 
+#ifdef FAAD_STATS
+    s->chosen[s->n_chosen++] = set->id;
+#endif
     for (int ch = 0; ch < (set->broadcast ? 1 : s->base_channels); ch++) {
         if (set->use_of[ch] == NONE) continue;
         int same = 0;
@@ -796,6 +802,11 @@ faad_status usac_drc_open(faad_decoder *dec, const UsacConfig *cfg, const BitRea
         d->n_queues = s->n_queues;
         d->n_groups = s->n_groups;
         d->loudness_known = find_loudness(s, 0, &d->loudness);
+#ifdef FAAD_STATS
+        d->n_sets = s->n_sets;
+        d->n_chosen = s->n_chosen;
+        memcpy(d->chosen, s->chosen, sizeof(d->chosen));
+#endif
         d->norm = powf(10.0f, norm / 20.0f);
         d->norm_before = norm_before != 0.0f ? norm_before : d->norm;
         memcpy(d->seq, s->coef[0].seq, sizeof(d->seq));
@@ -1018,6 +1029,15 @@ static void apply_segment(const Target *t, int pos, int end, int at, Point a, Po
     multiply_channels(t, split, end, split - at - d, second);
 }
 
+#ifdef FAAD_STATS
+static void count_gain(float gain)
+{
+    if (g_faadStats.drcMax == 0.0f) g_faadStats.drcMin = g_faadStats.drcMax = gain;
+    g_faadStats.drcMin = fminf(g_faadStats.drcMin, gain);
+    g_faadStats.drcMax = fmaxf(g_faadStats.drcMax, gain);
+}
+#endif
+
 /* Tells whether some gains are above 1. */
 static bool apply_group(const DrcGroup *g, const DrcQueue *q, const Target *t, int start)
 {
@@ -1031,6 +1051,10 @@ static bool apply_group(const DrcGroup *g, const DrcQueue *q, const Target *t, i
             b = convert(g, &q->node[i]);
         } else a.slope = 0.0f;
         above |= b.gain > 1.0f;
+#ifdef FAAD_STATS
+        count_gain(a.gain);
+        count_gain(b.gain);
+#endif
         int end = next < t->frame ? next + 1 : t->frame;
         apply_segment(t, pos, end, at, a, b, next - at, g->linear);
         pos = end;

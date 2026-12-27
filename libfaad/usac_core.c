@@ -303,9 +303,34 @@ static bool read_channel(Frame *f, int ch, bool own_tns)
         if (usac_lpd_parse_alias(bs, f->cfg->core_lines, lay->windows > 1, alias))
             return false;
     }
+#ifdef FAAD_STATS
+    {
+        int filters = f->use_tns[ch] ? f->use_tns[ch]->count : 0;
+        g_faadStats.unit.fd++;
+        g_faadStats.unit.brief += lay->windows > 1;
+        g_faadStats.unit.tns += filters > 0;
+        g_faadStats.unit.noise += noise > 0;
+        FILE *df = faad_dump_file();
+        if (df) fprintf(df, "UF %u %d %d %d %d %d %d %d\n", g_faadStats.totalFrames, ch, f->win[ch].sequence,
+                        lay->groups, lay->limit, noise, noise_offset, filters);
+    }
+#endif
     reconstruct(f, ch, sf, noise, noise_offset);
     return true;
 }
+
+#ifdef FAAD_STATS
+static void count_stereo(const Stereo *s, int groups, int mode)
+{
+    unsigned used = 0, bands = (unsigned)(s->bands * groups);
+    for (unsigned i = 0; i < bands; i++) used += s->used[i];
+    faadUsacCounts *n = &g_faadStats.unit;
+    n->plain += bands - used;
+    *(mode != 3 ? &n->ms : s->complex_pred ? &n->complex_pred : &n->real) += used;
+    FILE *df = faad_dump_file();
+    if (df) fprintf(df, "US %u %d %d %u %u\n", g_faadStats.totalFrames, mode, s->complex_pred, bands, used);
+}
+#endif
 
 /* Returns whether there is any stereo processing. */
 static bool read_stereo(Frame *f)
@@ -333,6 +358,9 @@ static bool read_stereo(Frame *f)
     /* the values of short windows say nothing about a long one, nor the reverse */
     if (mode != 3 || (f->st->prev[0].sequence == EIGHT_SHORT_SEQUENCE) != (f->lay[0].windows > 1))
         memset(pred, 0, sizeof f->st->pred);
+#ifdef FAAD_STATS
+    if (mode != 3) count_stereo(s, groups, mode);
+#endif
     if (mode != 3)
         return mode != 0;
     if (usac_flag(bs))
@@ -353,6 +381,9 @@ static bool read_stereo(Frame *f)
             *value++ = pred[i] = (int16_t)v;
         }
     memset(pred + values, 0, sizeof f->st->pred - (size_t)values * sizeof *pred);
+#ifdef FAAD_STATS
+    count_stereo(s, groups, mode);
+#endif
     return true;
 }
 
@@ -504,6 +535,20 @@ static bool read_joint(Frame *f, bool own_tns[2], bool *stereo_on, bool *tns_las
     return true;
 }
 
+#ifdef FAAD_STATS
+static void count_speech(const UsacLpdFrame *lpd, int ch)
+{
+    faadUsacCounts *n = &g_faadStats.unit;
+    n->lpd++;
+    for (int q = 0; q < 4; q += lpd->span[q] ? lpd->span[q] : 1)
+        if (lpd->span[q]) n->tcx[lpd->span[q] >> 1]++;
+        else n->acelp++;
+    FILE *df = faad_dump_file();
+    if (df) fprintf(df, "UL %u %d %d %d %d %d %d\n", g_faadStats.totalFrames, ch, lpd->pulse_mode,
+                    lpd->span[0], lpd->span[1], lpd->span[2], lpd->span[3]);
+}
+#endif
+
 UsacStatus usac_core_element(BitReader *bs, const UsacConfig *cfg, const UsacElement *el,
                              UsacCoreState *st, bool independent, uint32_t *seed,
                              float (*spec)[FRAME_LEN_LONG], float (*prev_spec)[FRAME_LEN_LONG],
@@ -549,6 +594,9 @@ UsacStatus usac_core_element(BitReader *bs, const UsacConfig *cfg, const UsacEle
             if (usac_lpd_parse(bs, cfg->core_lines, independent, &st->row[ch], tmp->u.q,
                                (UsacLpdFrame *)spec[ch]))
                 return USAC_ERR_DATA;
+#ifdef FAAD_STATS
+            count_speech((const UsacLpdFrame *)spec[ch], ch);
+#endif
         } else {
             if (!joint)
                 own_tns[ch] = has_flags && usac_flag(bs);

@@ -134,9 +134,37 @@ static faad_status read_stereo(BitReader *bs, const UsacElement *el, UsacStereo 
         .temp_shape = el->mps_temp_shape, .high_rate = el->mps_high_rate, .phase = el->mps_phase
     };
     UsacMpsCues cues;
+#ifdef FAAD_STATS
+    uint32_t mark = bits_get_consumed(bs);
+#endif
     if (!usac_mps_read_cues(bs, &cfg, &st->cues, slots, independent, &cues)) return FAAD_ERR_DECODE_FAILED;
     start_stereo(el, st, &cues, slots);
+#ifdef FAAD_STATS
+    g_faadStats.unit.cues++;
+    g_faadStats.unit.cue_bits += bits_get_consumed(bs) - mark;
+#endif
     return FAAD_OK;
+}
+#endif
+
+#ifdef FAAD_STATS
+static void count_sbr(const UsacElement *el, const UsacSbr *s, int nch)
+{
+    faadUsacCounts *n = &g_faadStats.unit;
+    bool predictive = el->sbr_pvc && s->el.predictive;
+    n->sbr++;
+    for (int c = 0; c < nch; c++) {
+        const SBRChannel *ch = &s->ch[c];
+        bool harmonic = el->sbr_harmonic && ch->harmonic;
+        int envelopes = predictive ? 0 : ch->L_E;
+        n->envelopes += (unsigned)envelopes;
+        n->harmonic += harmonic;
+        n->predictive += predictive;
+        for (int l = 0; l < envelopes; l++) n->tes += (ch->tes_modes >> (2 * l) & 3) != 0;
+        FILE *df = faad_dump_file();
+        if (df) fprintf(df, "UE %u %d %d %d %d %d\n", g_faadStats.totalFrames, c, ch->L_E, harmonic,
+                        predictive, predictive ? 0 : ch->tes_modes);
+    }
 }
 #endif
 
@@ -155,6 +183,9 @@ faad_status usac_sbr_read(BitReader *bs, const UsacConfig *cfg, const UsacElemen
     faad_status st = sbr_usac_parse(&s->el, s->ch, bs, &c, nch, independent);
     if (st != FAAD_OK) return st;
     if (!s->el.header_present) return FAAD_ERR_DECODE_FAILED;
+#ifdef FAAD_STATS
+    count_sbr(el, s, nch);
+#endif
 #ifndef FAAD_DISABLE_PS
     if (s->stereo) return read_stereo(bs, el, s->stereo, SBR_USAC_SLOTS(c.mode), independent);
 #endif

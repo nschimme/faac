@@ -1865,6 +1865,9 @@ static faad_status sbr_usac_read(SBRElement *el, SBRChannel *ch, BitReader *bs,
             if (h.predictive && !cfg->predict) return FAAD_ERR_UNSUPPORTED;
         }
         if (header) {
+#ifdef FAAD_STATS
+            g_faadStats.unit.headers++;
+#endif
             if (bits_get(bs, 1)) { /* use defaults */
                 h.start_freq = cfg->start_freq;
                 h.stop_freq = cfg->stop_freq;

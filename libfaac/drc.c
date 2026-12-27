@@ -73,6 +73,9 @@ int DrcInit(faacEncStruct *hEncoder)
          * encoder_delay also uses. The analyzer's lookahead and the tick on
          * which the 800 ms meter first sees an onset make up the difference, so
          * the gain still lands one frame ahead of a loud onset. */
+#if defined(FAAC_STATS) && FAAC_ENCODER_USAC
+        g_faacStats.blockSize = fullRate * 2 / 5;
+#endif
         hEncoder->drcAnalyzer = DrcAnalyzerInit(fullRate, hEncoder->numChannels,
                                                 hEncoder->isLfeChannel, hEncoder->config.drcRefLevel,
                                                 hEncoder->config.drcProfile, faacFrameSamples(hEncoder));

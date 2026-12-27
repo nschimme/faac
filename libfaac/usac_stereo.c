@@ -370,6 +370,9 @@ void UsacStereo(faacEncStruct *h, CoderInfo *coder)
     if (cr->empty) {
         pair->msMode = USAC_MS_PREDICT;
         cr->tnsInfo = cl->tnsInfo;
+#ifdef FAAC_STATS
+        memset(pair->sideOut, 1, sizeof(pair->sideOut));
+#endif
         return;
     }
 
@@ -441,6 +444,9 @@ void UsacStereo(faacEncStruct *h, CoderInfo *coder)
 
     if (used)
         pair->msMode = USAC_MS_PREDICT;
+#ifdef FAAC_STATS
+    memcpy(pair->sideOut, midOnly, sizeof(pair->sideOut));
+#endif
     cl->msPeer = cl->msEl;
     cr->msPeer = cr->msEl;
     for (int g = 0, start = 0; g < cl->groups.n; start += cl->groups.len[g++])

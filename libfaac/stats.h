@@ -17,9 +17,27 @@
 #define FAAC_STATS_H
 
 #ifdef FAAC_STATS
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
+#endif
+
+#if FAAC_ENCODER_USAC
+/* What a USAC access unit holds, as last written; counters of one type, so that
+ * the unit sent can be added to the totals member by member. */
+typedef struct {
+    uint64_t transform, speech, acelp, tcx[3];  /* frames; quarters; blocks of 1, 2 and 4 */
+    uint64_t fd, tns, noise;                    /* transform channel frames */
+    uint64_t noise_bands, filled;               /* bands of channels with noise filling */
+    uint64_t pair_bands, predicted, side_out;   /* bands of common-window pairs */
+    uint64_t cues, phases, cue_bits;
+    uint64_t padding;
+} faacUsacCounts;
+
+/* Block loudness is collected from the absolute gate up, in tenths of a dB. */
+#define STATS_LOUDNESS_FLOOR (-70)
+enum { STATS_LOUDNESS_BINS = 800 };
 #endif
 
 typedef struct faacEncStats {
@@ -90,6 +108,15 @@ typedef struct faacEncStats {
     double sumUnderBits;
     double sumDesBits;
     unsigned int underFrames;
+
+#if FAAC_ENCODER_USAC
+    faacUsacCounts usac, unit; /* totals, and the access unit being written */
+    unsigned int drcFrames;
+    int drcMin, drcMax;        /* gain codes sent, 0.25 dB */
+    unsigned int loudness[STATS_LOUDNESS_BINS];
+    double blockPower;          /* K-weighted squares of the 400 ms block being filled */
+    unsigned int blockSamples, blockSize;
+#endif
 } faacEncStats;
 
 extern faacEncStats g_faacStats;

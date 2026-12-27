@@ -1186,10 +1186,106 @@ FAADAPI faad_status faad_decoder_open(const faad_config *config,
 #ifdef FAAD_STATS
 faadDecStats g_faadStats;
 
-static void faad_print_stats(void)
+static void count_channels(uint32_t n)
+{
+    faadDecStats *s = &g_faadStats;
+    if (!s->haveLastChannels) {
+        s->haveLastChannels = true;
+        s->lastChannels = s->minChannels = s->maxChannels = n;
+    } else if (n != s->lastChannels) {
+        s->channelCountChanges++;
+        s->lastChannels = n;
+    }
+    if (n < s->minChannels) s->minChannels = n;
+    if (n > s->maxChannels) s->maxChannels = n;
+}
+
+static void print_channels(const faadDecStats *s)
+{
+    if (s->minChannels == s->maxChannels) {
+        fprintf(stderr, " Channels            : %u (constant, 0 changes)\n", s->minChannels);
+    } else {
+        fprintf(stderr, " Channels            : varied %u-%u (%u changes)\n",
+                s->minChannels, s->maxChannels, s->channelCountChanges);
+    }
+}
+
+#ifndef FAAD_DISABLE_USAC
+static double share(uint64_t part, uint64_t whole)
+{
+    return whole ? 100.0 * (double)part / (double)whole : 0.0;
+}
+
+static void print_usac_stats(const faad_decoder *dec)
+{
+    const faadDecStats *s = &g_faadStats;
+    const faadUsacCounts *n = &s->usac;
+    const UsacConfig *cfg = &dec->usac->cfg;
+    typedef unsigned long long ull;
+
+    fprintf(stderr, "\n--- Decoder Diagnostics ---\n");
+    fprintf(stderr, " Frames              : %u (USAC, %u concealed)\n", s->totalFrames, s->errorConcealmentFrames);
+    fprintf(stderr, " Elements            : single=%llu pair=%llu LFE=%llu ext=%llu (fill=%llu pre-roll=%llu DRC=%llu)\n",
+            (ull)n->single, (ull)n->pair, (ull)n->lfe, (ull)n->ext, (ull)n->fill, (ull)n->preroll, (ull)n->drc);
+    print_channels(s);
+    fprintf(stderr, " Core mode           : %llu transform, %llu linear prediction channel frames\n",
+            (ull)n->fd, (ull)n->lpd);
+    if (n->lpd)
+        fprintf(stderr, " Speech mode         : %llu ACELP quarter frames; TCX blocks: %llu quarter, %llu half, %llu whole\n",
+                (ull)n->acelp, (ull)n->tcx[0], (ull)n->tcx[1], (ull)n->tcx[2]);
+    fprintf(stderr, " Short blocks        : %llu/%llu (%.1f%%)\n", (ull)n->brief, (ull)n->fd, share(n->brief, n->fd));
+    fprintf(stderr, " TNS                 : active in %llu/%llu (%.1f%%)\n", (ull)n->tns, (ull)n->fd, share(n->tns, n->fd));
+    fprintf(stderr, " Noise filling       : on in %llu/%llu (%.1f%%)\n", (ull)n->noise, (ull)n->fd, share(n->noise, n->fd));
+    uint64_t bands = n->plain + n->ms + n->real + n->complex_pred;
+    if (bands)
+        fprintf(stderr, " Stereo bands        : plain %.1f%% / M/S %.1f%% / real pred. %.1f%% / complex pred. %.1f%% of %llu\n",
+                share(n->plain, bands), share(n->ms, bands), share(n->real, bands), share(n->complex_pred, bands), (ull)bands);
+    for (int i = 0; i < cfg->n_elements; i++) {
+        const UsacElement *el = &cfg->elem[i];
+        if (el->type != USAC_ELEM_EXT && el->stereo_mode)
+            fprintf(stderr, " Parametric stereo   : mode %d, %d residual bands, %llu frames\n", el->stereo_mode,
+                    el->stereo_mode > 1 ? el->mps_res_bands : 0, (ull)n->cues);
+    }
+    if (cfg->output_lines != cfg->core_lines) {
+        fprintf(stderr, " SBR                 : %s, %llu element frames, %llu headers, %llu envelopes\n",
+                cfg->core_lines == 768 ? "8:3" : cfg->output_lines == 4096 ? "4:1" : "2:1",
+                (ull)n->sbr, (ull)n->headers, (ull)n->envelopes);
+        fprintf(stderr, " SBR tools           : harmonic patching %llu, predictive %llu channel frames; inter-TES %llu envelopes\n",
+                (ull)n->harmonic, (ull)n->predictive, (ull)n->tes);
+    }
+    fprintf(stderr, " Bits                : core %.1f%% / SBR %.1f%% / stereo cues %.1f%% / ext. and fill %.1f%% of %llu\n",
+            share(n->core_bits, n->bits), share(n->sbr_bits, n->bits), share(n->cue_bits, n->bits),
+            share(n->ext_bits, n->bits), (ull)n->bits);
+#ifndef FAAD_DISABLE_UNIDRC
+    const UsacDrc *drc = dec->usac->drc;
+    if (drc && (drc->n_sets || drc->loudness_known)) {
+        fprintf(stderr, " uniDRC              : instruction sets: %d, selected:", drc->n_sets);
+        for (int i = 0; i < drc->n_chosen; i++) fprintf(stderr, " %d", drc->chosen[i]);
+        if (!drc->n_chosen) fprintf(stderr, " none");
+        if (drc->loudness_known) fprintf(stderr, "; loudness %.2f LUFS", drc->loudness);
+        else fprintf(stderr, "; no loudness");
+        fprintf(stderr, ", normalization %+.2f dB\n", 20.0 * log10(drc->norm));
+        if (s->drcMax > 0.0f)
+            fprintf(stderr, " uniDRC gain         : %+.2f to %+.2f dB applied\n",
+                    20.0 * log10(s->drcMin), 20.0 * log10(s->drcMax));
+    }
+#endif
+    fprintf(stderr, "---------------------------\n");
+}
+#endif
+
+static void faad_print_stats(const faad_decoder *dec)
 {
     const faadDecStats *s = &g_faadStats;
     if (s->totalFrames == 0) return;
+#ifndef FAAD_DISABLE_USAC
+    if (dec->usac) {
+        print_usac_stats(dec);
+        return;
+    }
+#else
+    (void)dec;
+#endif
 
     double tns_pct = s->icsCount > 0 ? 100.0 * s->tnsActiveFrames / s->icsCount : 0.0;
     double sbr_pct = s->totalFrames > 0 ? 100.0 * s->sbrActiveFrames / s->totalFrames : 0.0;
@@ -1206,12 +1302,7 @@ static void faad_print_stats(void)
     fprintf(stderr, " Elements            : SCE=%u CPE=%u CCE=%u LFE=%u DSE=%u PCE=%u FIL=%u END=%u\n",
             s->elementCounts[0], s->elementCounts[1], s->elementCounts[2], s->elementCounts[3],
             s->elementCounts[4], s->elementCounts[5], s->elementCounts[6], s->elementCounts[7]);
-    if (s->minChannels == s->maxChannels) {
-        fprintf(stderr, " Channels            : %u (constant, 0 changes)\n", s->minChannels);
-    } else {
-        fprintf(stderr, " Channels            : varied %u-%u (%u changes)\n",
-                s->minChannels, s->maxChannels, s->channelCountChanges);
-    }
+    print_channels(s);
     fprintf(stderr, " TNS                 : active in %u/%u ics (%.1f%%)\n",
             s->tnsActiveFrames, s->icsCount, tns_pct);
     fprintf(stderr, " SBR                 : active in %u/%u frames (%.1f%%)\n",
@@ -1241,7 +1332,7 @@ FAADAPI faad_status faad_decoder_close(faad_decoder **decoder)
     if (!dec) return FAAD_OK;
     *decoder = NULL;
 #ifdef FAAD_STATS
-    faad_print_stats();
+    faad_print_stats(dec);
     if (g_faadStats.dumpFile) fclose(g_faadStats.dumpFile);
     g_faadStats.dumpFile = NULL;
     g_faadStats.dumpOpenTried = false;
@@ -1391,7 +1482,17 @@ FAADAPI faad_status faad_decoder_flush(faad_decoder *decoder)
  *   B frame total hdr sect sf spec aux sbr ps fill
  *       bits by syntax part; sect/sf/spec/aux (pulse, TNS) sum over the ics,
  *       sbr excludes ps, fill is pad after the SBR payload, and the
- *       remainder of total is element and ics headers */
+ *       remainder of total is element and ics headers
+ * USAC access units write these instead; frames of a pre-roll come under the
+ * number of the frame carrying them, ch counts within the element:
+ *   UF frame ch win_seq groups max_sfb noise_level noise_offset tns_filters
+ *   UL frame ch acelp_mode span0 span1 span2 span3
+ *       a channel in the speech mode; span is the TCX length in quarter frames
+ *       of the block starting there, 0 for ACELP or inside a block
+ *   US frame ms_mode complex bands used
+ *   UE frame ch L_E harmonic predictive tes_modes
+ *   UB frame total core sbr cues ext
+ *       bits, good frames only; ext includes fill, pre-roll and DRC */
 FILE *faad_dump_file(void)
 {
     faadDecStats *st = &g_faadStats;
@@ -1552,6 +1653,7 @@ FAADAPI faad_status faad_decode_frame(faad_decoder *decoder,
         ch_idx = num_chs = decoder->num_channels;
 #ifdef FAAD_STATS
         g_faadStats.errorConcealmentFrames += lost;
+        count_channels(ch_idx);
 #endif
         decode_success = !lost;
         flags = usac_flags(decoder);
@@ -1820,19 +1922,7 @@ FAADAPI faad_status faad_decode_frame(faad_decoder *decoder,
         memcpy(decoder->elem_nch, elem_nch, sizeof(elem_nch));
 #endif
 #ifdef FAAD_STATS
-        if (!g_faadStats.haveLastChannels) {
-            g_faadStats.haveLastChannels = true;
-            g_faadStats.lastChannels = ch_idx;
-            g_faadStats.minChannels = ch_idx;
-            g_faadStats.maxChannels = ch_idx;
-        } else {
-            if (ch_idx != g_faadStats.lastChannels) {
-                g_faadStats.channelCountChanges++;
-                g_faadStats.lastChannels = ch_idx;
-            }
-            if (ch_idx < g_faadStats.minChannels) g_faadStats.minChannels = ch_idx;
-            if (ch_idx > g_faadStats.maxChannels) g_faadStats.maxChannels = ch_idx;
-        }
+        count_channels(ch_idx);
 #endif
     } else {
 #ifdef FAAD_STATS

@@ -241,12 +241,45 @@ static faad_status pre_roll(faad_decoder *dec, BitReader bs)
         uint32_t len = bits_get(&bs, 16);
         if (len == 65535) len += bits_get(&bs, 16);
         BitReader in = part(&bs, 8 * len);
+#ifdef FAAD_STATS
+        faadUsacCounts keep = g_faadStats.unit; /* pre-roll frames are not output */
+#endif
         if (decode_unit(dec, &in, true) == FAAD_ERR_NO_MEMORY) return FAAD_ERR_NO_MEMORY;
+#ifdef FAAD_STATS
+        g_faadStats.unit = keep;
+#endif
         bits_skip(&bs, 8 * len);
     }
     return bs.overread ? FAAD_ERR_DECODE_FAILED : FAAD_OK;
 }
 
+#ifdef FAAD_STATS
+static void count_extension(const UsacElement *el, uint32_t payload, uint32_t bits)
+{
+    faadUsacCounts *n = &g_faadStats.unit;
+    n->ext_bits += bits;
+    if (!payload) return;
+    n->ext++;
+    n->fill += el->ext_type == 0;
+    n->preroll += el->ext_type == USAC_EXT_PRE_ROLL;
+    n->drc += el->ext_type == USAC_EXT_DRC;
+}
+
+/* Adds a good access unit to the totals. */
+static void count_unit(uint32_t bytes)
+{
+    faadUsacCounts *unit = &g_faadStats.unit;
+    uint64_t *to = (uint64_t *)&g_faadStats.usac;
+    const uint64_t *from = (const uint64_t *)unit;
+    unit->bits = 8ull * bytes;
+    for (size_t i = 0; i < sizeof(*unit) / sizeof(*to); i++) to[i] += from[i];
+    FILE *df = faad_dump_file();
+    if (df) fprintf(df, "UB %u %llu %llu %llu %llu %llu\n", g_faadStats.totalFrames,
+                    (unsigned long long)unit->bits, (unsigned long long)unit->core_bits,
+                    (unsigned long long)unit->sbr_bits, (unsigned long long)unit->cue_bits,
+                    (unsigned long long)unit->ext_bits);
+}
+#endif
 
 /* Damaged scalefactors and TNS filters can blow a frame up beyond the range of
  * float, and the recursive filters of parametric stereo never forget a NaN.
@@ -281,6 +314,9 @@ static faad_status decode_unit(faad_decoder *dec, BitReader *bs, bool nested)
         UsacCoreState *st = &u->elem[i];
         if (el->type == USAC_ELEM_EXT) {
             bool whole;
+#ifdef FAAD_STATS
+            uint32_t mark = bits_get_consumed(bs);
+#endif
             uint32_t bits = usac_extension_bits(bs, el, &whole);
             if (i == 0 && el->ext_type == USAC_EXT_PRE_ROLL && bits && whole && independent && !nested) {
                 faad_status status = pre_roll(dec, part(bs, bits));
@@ -296,20 +332,37 @@ static faad_status decode_unit(faad_decoder *dec, BitReader *bs, bool nested)
             }
 #endif
             bits_skip(bs, bits);
+#ifdef FAAD_STATS
+            count_extension(el, bits, bits_get_consumed(bs) - mark);
+#endif
             continue;
         }
         u->started = false; /* until the frame is complete */
+#ifdef FAAD_STATS
+        g_faadStats.unit.single += el->type == USAC_ELEM_SINGLE;
+        g_faadStats.unit.pair += el->type == USAC_ELEM_PAIR;
+        g_faadStats.unit.lfe += el->type == USAC_ELEM_LFE;
+        uint32_t mark = bits_get_consumed(bs);
+#endif
         if (usac_core_element(bs, &u->cfg, el, st, independent, &u->seed[ch], &dec->spec[ch],
                               &dec->prev_spec[ch], (UsacCoreScratch *)dec->scratch, &u->lpd[ch]) != USAC_OK)
             return FAAD_ERR_DECODE_FAILED;
         for (int c = 0; c < (el->type == USAC_ELEM_PAIR && el->stereo_mode != 1 ? 2 : 1); c++)
             if (!st->prev[c].linear_prediction && !plausible(dec->spec[ch + c], u->cfg.core_lines))
                 return FAAD_ERR_DECODE_FAILED;
+#ifdef FAAD_STATS
+        g_faadStats.unit.core_bits += bits_get_consumed(bs) - mark;
+        mark = bits_get_consumed(bs);
+        uint64_t cued = g_faadStats.unit.cue_bits;
+#endif
 #ifndef FAAD_DISABLE_SBR
         if (u->sbr[ch] && el->type != USAC_ELEM_LFE) {
             faad_status status = usac_sbr_read(bs, &u->cfg, el, u->sbr[ch], independent);
             if (status != FAAD_OK) return status;
         }
+#endif
+#ifdef FAAD_STATS
+        g_faadStats.unit.sbr_bits += bits_get_consumed(bs) - mark - (g_faadStats.unit.cue_bits - cued);
 #endif
         win[ch++] = &st->prev[0];
         if (el->type == USAC_ELEM_PAIR) win[ch++] = el->stereo_mode == 1 ? NULL : &st->prev[1];
@@ -399,7 +452,13 @@ uint32_t usac_flags(const faad_decoder *dec)
 
 faad_status usac_decode(faad_decoder *dec, BitReader *bs, bool *lost)
 {
+#ifdef FAAD_STATS
+    memset(&g_faadStats.unit, 0, sizeof(g_faadStats.unit));
+#endif
     faad_status st = decode_unit(dec, bs, false);
+#ifdef FAAD_STATS
+    if (st == FAAD_OK) count_unit(bs->len);
+#endif
     *lost = st == FAAD_ERR_DECODE_FAILED;
     if (*lost) conceal(dec);
     else if (st != FAAD_OK) {
