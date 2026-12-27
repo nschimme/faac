@@ -161,8 +161,6 @@ static void WindowAndMdct(faacEncStruct* hEncoder, CoderInfo *coderInfo, int blo
                           float * restrict p_out_mdct)
 {
     float * restrict overlapBuf = hEncoder->gpsyInfo.sharedWorkBuffLong;
-    const float *winL = window_long[lshape];
-    const float *winR = window_long[rshape];
     int k;
 
     /* Assemble the 2048-sample overlap window from the previous and
@@ -170,33 +168,7 @@ static void WindowAndMdct(faacEncStruct* hEncoder, CoderInfo *coderInfo, int blo
     memcpy(overlapBuf, p_prev_data, BLOCK_LEN_LONG*sizeof(float));
     memcpy(overlapBuf+BLOCK_LEN_LONG, p_in_data, BLOCK_LEN_LONG*sizeof(float));
 
-    switch (block_type) {
-    case ONLY_LONG_WINDOW: {
-        ApplyWindowDirect(p_out_mdct, overlapBuf, winL, BLOCK_LEN_LONG);
-        ApplyWindowReverse(p_out_mdct+BLOCK_LEN_LONG, overlapBuf+BLOCK_LEN_LONG, winR, BLOCK_LEN_LONG);
-        MDCT(p_out_mdct, 2*BLOCK_LEN_LONG, hEncoder->gpsyInfo.sharedWorkBuffLong);
-        break;
-    }
-
-    case LONG_SHORT_WINDOW: {
-        ApplyWindowDirect(p_out_mdct, overlapBuf, winL, BLOCK_LEN_LONG);
-        CopyFlat(p_out_mdct+BLOCK_LEN_LONG, overlapBuf+BLOCK_LEN_LONG, NFLAT_LS);
-        ApplyWindowReverse(p_out_mdct+BLOCK_LEN_LONG+NFLAT_LS, overlapBuf+BLOCK_LEN_LONG+NFLAT_LS, sin_window_short, BLOCK_LEN_SHORT);
-        ZeroFlat(p_out_mdct+BLOCK_LEN_LONG+NFLAT_LS+BLOCK_LEN_SHORT, NFLAT_LS);
-        MDCT(p_out_mdct, 2*BLOCK_LEN_LONG, hEncoder->gpsyInfo.sharedWorkBuffLong);
-        break;
-    }
-
-    case SHORT_LONG_WINDOW: {
-        ZeroFlat(p_out_mdct, NFLAT_LS);
-        ApplyWindowDirect(p_out_mdct+NFLAT_LS, overlapBuf+NFLAT_LS, sin_window_short, BLOCK_LEN_SHORT);
-        CopyFlat(p_out_mdct+NFLAT_LS+BLOCK_LEN_SHORT, overlapBuf+NFLAT_LS+BLOCK_LEN_SHORT, NFLAT_LS);
-        ApplyWindowReverse(p_out_mdct+BLOCK_LEN_LONG, overlapBuf+BLOCK_LEN_LONG, winR, BLOCK_LEN_LONG);
-        MDCT(p_out_mdct, 2*BLOCK_LEN_LONG, hEncoder->gpsyInfo.sharedWorkBuffLong);
-        break;
-    }
-
-    case ONLY_SHORT_WINDOW: {
+    if (block_type == ONLY_SHORT_WINDOW) {
         const float * restrict win = sin_window_short;
         float * restrict src = overlapBuf + NFLAT_LS;
         float * restrict dst = p_out_mdct;
@@ -211,9 +183,24 @@ static void WindowAndMdct(faacEncStruct* hEncoder, CoderInfo *coderInfo, int blo
             dst += BLOCK_LEN_SHORT;
             src += BLOCK_LEN_SHORT;
         }
-        break;
+        return;
     }
-    }
+
+    /* A short slope sits in the middle of its half, between silence and samples left alone. */
+    bool shortL = block_type == SHORT_LONG_WINDOW, shortR = block_type == LONG_SHORT_WINDOW;
+    int lenL = shortL ? BLOCK_LEN_SHORT : BLOCK_LEN_LONG, flatL = shortL ? NFLAT_LS : 0;
+    int lenR = shortR ? BLOCK_LEN_SHORT : BLOCK_LEN_LONG, flatR = shortR ? NFLAT_LS : 0;
+    float * restrict out = p_out_mdct;
+    const float * restrict in = overlapBuf;
+
+    ZeroFlat(out, flatL);
+    ApplyWindowDirect(out + flatL, in + flatL, shortL ? sin_window_short : window_long[lshape], lenL);
+    CopyFlat(out + flatL + lenL, in + flatL + lenL, flatL + flatR);
+    out += BLOCK_LEN_LONG + flatR;
+    in += BLOCK_LEN_LONG + flatR;
+    ApplyWindowReverse(out, in, shortR ? sin_window_short : window_long[rshape], lenR);
+    ZeroFlat(out + lenR, flatR);
+    MDCT(p_out_mdct, 2*BLOCK_LEN_LONG, hEncoder->gpsyInfo.sharedWorkBuffLong);
 }
 
 /* The LC core's long windows are Kaiser-Bessel-derived. A sine window's
