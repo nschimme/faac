@@ -390,6 +390,8 @@ static void test_drc_surround_weights_symmetric(void)
     float rs = last_gain_after(6, 4, amps, secs, 1);
     float l  = last_gain_after(6, 1, amps, secs, 1);
     assert(fabsf(ls - rs) < 0.01f);
+    /* The LFE has no part in the loudness, so it is not turned down. */
+    assert(last_gain_after(6, 5, amps, secs, 1) > l + 3.0f);
     assert(ls < l - 0.5f); /* surround weight (+1.5 dB) means a deeper cut than a front channel */
 }
 

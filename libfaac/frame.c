@@ -275,9 +275,6 @@ int faacEncApplyConfig(faacEncStruct* hEncoder)
     /* TNS tables depend on the resolved core rate. */
     TnsInit(hEncoder);
 
-    if (DrcInit(hEncoder) != 0)
-        return -1;
-
     if (config->bitRate && !config->bandWidth)
     {
         config->bandWidth = CalcBandwidth(config->bitRate);
@@ -409,6 +406,9 @@ int faacEncApplyConfig(faacEncStruct* hEncoder)
                  (int)CoreChannels(hEncoder->config.aacObjectType, hEncoder->numChannels),
                  hEncoder->config.useLfe, (int)hEncoder->config.layout);
     RefreshLfeMap(hEncoder);
+    /* Loudness leaves the LFE out, so this needs the map. */
+    if (DrcInit(hEncoder) != 0)
+        return -1;
 
     RateControlReset(&hEncoder->rc,
                      CoreChannels(hEncoder->config.aacObjectType, hEncoder->numChannels),
