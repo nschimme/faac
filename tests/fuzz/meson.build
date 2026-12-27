@@ -40,7 +40,7 @@ endif
 gen_args = ['@OUTDIR@/corpus', '@OUTPUT@']
 gen_deps = []
 if is_variable('faac') and frontend_enabled and get_option('encoder') and not meson.is_cross_build()
-    gen_args += ['@0@'.format(faac.full_path()), get_option('max-channels').to_string()]
+    gen_args += ['@0@'.format(faac.full_path()), get_option('max-channels').to_string(), encoder_usac.to_string()]
     gen_deps += faac
 endif
 py = find_program('python3', required: false)
@@ -66,6 +66,8 @@ harnesses = [
      'inc': ['../../libfaac'], 'max_len': 70000},
     {'name': 'faac_faad_pce', 'libs': ['faac', 'faad'],
      'inc': ['../../libfaac', '../../libfaad'], 'max_len': 70000},
+    {'name': 'faac_faad_usac', 'libs': ['faac', 'faad'],
+     'when': get_option('encoder-usac') and get_option('decoder-usac'), 'max_len': 70000},
     {'name': 'faam_demux', 'libs': ['faam'],
      'inc': ['../../libfaam'], 'args': faam_args},
     {'name': 'faam_tags', 'libs': ['faam'],

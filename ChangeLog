@@ -82,6 +82,8 @@ Unreleased
 	  took up to half more and higher ones less. The bits a pause saves now
 	  go to the sound after it
 	* libfaac encodes HE-AAC v2 in about 30% less time on an ESP32-S3
+	* faac and libfaac encode xHE-AAC (USAC), mono and stereo, with
+	  --profile xhe-aac when built with -Dencoder-usac=true, off by default.
 	* libfaad decodes xHE-AAC (USAC); -Ddecoder-usac=false leaves it out
 
 3.1.2 (Dec 24, 2026)

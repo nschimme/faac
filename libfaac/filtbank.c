@@ -153,9 +153,31 @@ static void OnsetGains(const float * restrict src, float * restrict gain)
     }
 }
 
+/* With quadrature, the MDST instead: the MDCT of the block played backwards,
+ * with every other line negated. */
+static void Transform(float *restrict data, int N, float *restrict work, bool quadrature)
+{
+#if FAAC_ENCODER_USAC
+    if (quadrature)
+        for (int i = 0; i < N / 2; i++) {
+            float t = data[i];
+            data[i] = data[N - 1 - i];
+            data[N - 1 - i] = t;
+        }
+#else
+    (void)quadrature;
+#endif
+    MDCT(data, N, work);
+#if FAAC_ENCODER_USAC
+    if (quadrature)
+        for (int i = 0; i < N / 2; i += 2)
+            data[i] = -data[i];
+#endif
+}
+
 /* Left long half is windowed with the previous frame's shape and the right
  * with this frame's, as the decoder does; short slopes are always sine. */
-static void WindowAndMdct(faacEncStruct* hEncoder, CoderInfo *coderInfo, int block_type, int lshape, int rshape,
+static void WindowAndMdct(faacEncStruct* hEncoder, CoderInfo *coderInfo, int block_type, int lshape, int rshape, bool quadrature,
                           const float * restrict p_prev_data,
                           const float * restrict p_in_data,
                           float * restrict p_out_mdct)
@@ -174,7 +196,7 @@ static void WindowAndMdct(faacEncStruct* hEncoder, CoderInfo *coderInfo, int blo
     case ONLY_LONG_WINDOW: {
         ApplyWindowDirect(p_out_mdct, overlapBuf, winL, BLOCK_LEN_LONG);
         ApplyWindowReverse(p_out_mdct+BLOCK_LEN_LONG, overlapBuf+BLOCK_LEN_LONG, winR, BLOCK_LEN_LONG);
-        MDCT(p_out_mdct, 2*BLOCK_LEN_LONG, hEncoder->gpsyInfo.sharedWorkBuffLong);
+        Transform(p_out_mdct, 2*BLOCK_LEN_LONG, hEncoder->gpsyInfo.sharedWorkBuffLong, quadrature);
         break;
     }
 
@@ -183,7 +205,7 @@ static void WindowAndMdct(faacEncStruct* hEncoder, CoderInfo *coderInfo, int blo
         CopyFlat(p_out_mdct+BLOCK_LEN_LONG, overlapBuf+BLOCK_LEN_LONG, NFLAT_LS);
         ApplyWindowReverse(p_out_mdct+BLOCK_LEN_LONG+NFLAT_LS, overlapBuf+BLOCK_LEN_LONG+NFLAT_LS, sin_window_short, BLOCK_LEN_SHORT);
         ZeroFlat(p_out_mdct+BLOCK_LEN_LONG+NFLAT_LS+BLOCK_LEN_SHORT, NFLAT_LS);
-        MDCT(p_out_mdct, 2*BLOCK_LEN_LONG, hEncoder->gpsyInfo.sharedWorkBuffLong);
+        Transform(p_out_mdct, 2*BLOCK_LEN_LONG, hEncoder->gpsyInfo.sharedWorkBuffLong, quadrature);
         break;
     }
 
@@ -192,7 +214,7 @@ static void WindowAndMdct(faacEncStruct* hEncoder, CoderInfo *coderInfo, int blo
         ApplyWindowDirect(p_out_mdct+NFLAT_LS, overlapBuf+NFLAT_LS, sin_window_short, BLOCK_LEN_SHORT);
         CopyFlat(p_out_mdct+NFLAT_LS+BLOCK_LEN_SHORT, overlapBuf+NFLAT_LS+BLOCK_LEN_SHORT, NFLAT_LS);
         ApplyWindowReverse(p_out_mdct+BLOCK_LEN_LONG, overlapBuf+BLOCK_LEN_LONG, winR, BLOCK_LEN_LONG);
-        MDCT(p_out_mdct, 2*BLOCK_LEN_LONG, hEncoder->gpsyInfo.sharedWorkBuffLong);
+        Transform(p_out_mdct, 2*BLOCK_LEN_LONG, hEncoder->gpsyInfo.sharedWorkBuffLong, quadrature);
         break;
     }
 
@@ -206,7 +228,7 @@ static void WindowAndMdct(faacEncStruct* hEncoder, CoderInfo *coderInfo, int blo
         for (k = 0; k < MAX_SHORT_WINDOWS; k++) {
             ApplyWindowDirect(dst, src, win, BLOCK_LEN_SHORT);
             ApplyWindowReverse(dst+BLOCK_LEN_SHORT, src+BLOCK_LEN_SHORT, win, BLOCK_LEN_SHORT);
-            MDCT(dst, 2*BLOCK_LEN_SHORT, hEncoder->gpsyInfo.sharedWorkBuffLong);
+            Transform(dst, 2*BLOCK_LEN_SHORT, hEncoder->gpsyInfo.sharedWorkBuffLong, quadrature);
 
             dst += BLOCK_LEN_SHORT;
             src += BLOCK_LEN_SHORT;
@@ -247,11 +269,37 @@ void FilterBankElement(faacEncStruct* hEncoder, CoderInfo *coderInfo, const AACE
     for (c = 0; c < nch; c++) {
         int ch = el->channels[c];
 
-        WindowAndMdct(hEncoder, &coderInfo[ch], coderInfo[ch].block_type, prev, shape,
+        WindowAndMdct(hEncoder, &coderInfo[ch], coderInfo[ch].block_type, prev, shape, false,
                       hEncoder->audioFIFO[ch][FIFO_PAST],
                       hEncoder->audioFIFO[ch][FIFO_CURR], hEncoder->freqBuff[ch]);
         coderInfo[ch].window_shape = shape;
     }
+#if FAAC_ENCODER_USAC && MAX_CHANNELS >= 2
+    if (nch == 2 && UsacLooksAtPair(hEncoder)) {
+        bool phase = UsacNeedsPhase(hEncoder->freqBuff[el->channels[0]], hEncoder->freqBuff[el->channels[1]]);
+        /* The windowed block fills a buffer but for its end, so half of the
+         * spectrum waits at the end of each channel's. */
+        enum { HALF = FRAME_LEN / 2 };
+        _Static_assert(DATASIZE >= FRAME_LEN + HALF, "a buffer must hold a windowed block and half a spectrum");
+        float *wait[2] = { hEncoder->freqBuff[el->channels[0]] + 2 * FRAME_LEN,
+                           hEncoder->freqBuff[el->channels[1]] + 2 * FRAME_LEN };
+        for (c = 0; c < nch; c++) {
+            int ch = el->channels[c];
+            float *mdct = hEncoder->freqBuff[ch], *mdst = mdct + FRAME_LEN;
+            if (!phase) {
+                memset(mdst, 0, FRAME_LEN * sizeof(float));
+                continue;
+            }
+            for (int i = 0; i < 2; i++)
+                memcpy(wait[i], mdct + i * HALF, HALF * sizeof(float));
+            WindowAndMdct(hEncoder, &coderInfo[ch], coderInfo[ch].block_type, prev, shape, true,
+                          hEncoder->audioFIFO[ch][FIFO_PAST], hEncoder->audioFIFO[ch][FIFO_CURR], mdct);
+            memcpy(mdst, mdct, FRAME_LEN * sizeof(float));
+            for (int i = 0; i < 2; i++)
+                memcpy(mdct + i * HALF, wait[i], HALF * sizeof(float));
+        }
+    }
+#endif
 }
 
 void MDCT( float * restrict data, int N, float * restrict work )

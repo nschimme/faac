@@ -3,6 +3,7 @@
 
 import math
 from pathlib import Path
+import random
 import struct
 import sys
 
@@ -39,6 +40,44 @@ def main():
             for i in range(2048):
                 sample = int(8000 * math.sin(2 * math.pi * 1000 * (frame * 2048 + i) / 48000))
                 chunks.extend(struct.pack("<hh", sample, phase * sample))
+        target.write_bytes(header + drc() + chunks)
+
+    # USAC with parametric stereo, with SBR and without; bit 31 with
+    # object selector 0 is USAC and the bitrate field counts in fours.
+    for name, rate in (("usac-ps", 16000), ("usac-sbr", 32000), ("usac-core", 128000)):
+        target = corpus / name
+        if target.exists():
+            continue
+        header = struct.pack(">IBBHHH", (1 << 31) | (1 << 12), 8, 1, rate // 4, 0, 0)
+        chunks = bytearray()
+        for frame in range(8):
+            chunks.extend(struct.pack(">H", 4096))
+            for i in range(2048):
+                sample = int(8000 * math.sin(2 * math.pi * 1000 * (frame * 2048 + i) / 48000))
+                chunks.extend(struct.pack("<hh", sample, i % 512 * 20))
+        target.write_bytes(header + drc() + chunks)
+
+    # USAC on music-like input: a chord with clicks and noise, partly shared by the
+    # channels. Joint stereo (selector 3), TNS.
+    for name, rate_index, channels, rate, shared in (
+        ("usac-stereo-core", 8, 2, 128000, 0.6), ("usac-stereo-sbr", 8, 2, 40000, 0.6),
+        ("usac-stereo-ps", 8, 2, 16000, 0.3),
+        ("usac-mono-16k", 3, 1, 16000, 1.0),
+    ):
+        target = corpus / name
+        if target.exists():
+            continue
+        flags = (1 << 31) | (1 << 12) | (1 << 8) | (3 << 4) | (2 << 17)
+        header = struct.pack(">IBBHHH", flags, rate_index, channels - 1, rate // 4, 0, 0)
+        noise = random.Random(1)
+        chunks = bytearray()
+        for frame in range(32768 // (2048 * channels)):
+            chunks.extend(struct.pack(">H", 2048 * channels))
+            for i in range(frame * 2048, (frame + 1) * 2048):
+                loud = 1.0 if i // 3000 % 3 else 0.05
+                common = sum(math.sin(2 * math.pi * f * i / 48000) for f in (150, 440, 1870)) * 3000 + 20000 * (i % 200 == 0)
+                chunks.extend(struct.pack("<%dh" % channels, *(int(loud * max(-32000, min(32000,
+                    shared * common + (1 - shared) * noise.uniform(-12000, 12000)))) for _ in range(channels))))
         target.write_bytes(header + drc() + chunks)
 
     # Eight channels are the PCE layout: ADTS frames carry the PCE in the first

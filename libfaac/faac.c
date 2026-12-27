@@ -28,9 +28,7 @@
 
 #include "faac_internal.h"
 
-#if FAAC_ENCODER_DRC
 #include <math.h>
-#endif
 
 #include <faac.h>
 #include "frame.h"
@@ -54,7 +52,8 @@ _Static_assert(sizeof(enum faac_drc_profile)   == 4, "faac_drc_profile must be 3
  * translation is a plain field copy. Guard that assumption. */
 _Static_assert((int)FAAC_OBJ_AUTO == AUTO && (int)FAAC_OBJ_LC == LOW
                && (int)FAAC_OBJ_HE_AAC_V1 == HE_V1
-               && (int)FAAC_OBJ_HE_AAC_V2 == HE_V2, "object type drift");
+               && (int)FAAC_OBJ_HE_AAC_V2 == HE_V2
+               && (int)FAAC_OBJ_XHE_AAC == USAC, "object type drift");
 _Static_assert((int)FAAC_STEREO_LR == JOINT_NONE && (int)FAAC_STEREO_AUTO == JOINT_MIXED, "joint mode drift");
 _Static_assert((int)FAAC_SHORTCTL_NORMAL == SHORTCTL_NORMAL && (int)FAAC_SHORTCTL_NOLONG == SHORTCTL_NOLONG, "shortctl drift");
 _Static_assert((int)FAAC_STREAM_RAW == RAW_STREAM && (int)FAAC_STREAM_ADTS == ADTS_STREAM
@@ -105,7 +104,8 @@ FAACAPI faac_status faac_get_library_info(faac_library_info *out_info)
     info.copyright      = vcopy;
     info.max_channels   = (uint32_t)MAX_CHANNELS;
     info.sbr_decimation = (uint32_t)FAAC_SBR_DECIMATION;
-    info.flags          = (FAAC_ENCODER_SBR ? FAAC_LIB_SBR : 0) | (FAAC_ENCODER_PS ? FAAC_LIB_PS : 0) | (FAAC_ENCODER_DRC ? FAAC_LIB_DRC : 0);
+    info.flags          = (FAAC_ENCODER_SBR ? FAAC_LIB_SBR : 0) | (FAAC_ENCODER_PS ? FAAC_LIB_PS : 0) | (FAAC_ENCODER_DRC ? FAAC_LIB_DRC : 0)
+                        | (FAAC_ENCODER_USAC ? FAAC_LIB_USAC : 0);
 
     /* Write at most the caller's struct_size so a newer library cannot overrun
      * an older, smaller faac_library_info; report the byte count actually set. */
@@ -172,8 +172,18 @@ static faac_status validate_params(const faac_params *p, uint64_t *bit_rate_per_
         case FAAC_OBJ_AUTO: case FAAC_OBJ_LC:
             break;
         case FAAC_OBJ_HE_AAC_V2:
-            if (!IsPS(p->object_type)) return FAAC_ERR_UNSUPPORTED;
+            if (!FAAC_ENCODER_PS) return FAAC_ERR_UNSUPPORTED;
             if (p->channels != 2) return FAAC_ERR_INVALID_ARGUMENT;
+            break;
+        case FAAC_OBJ_XHE_AAC:
+            if (!FAAC_ENCODER_USAC) return FAAC_ERR_UNSUPPORTED;
+            /* The xHE-AAC profile ends at stereo, and players refuse more. */
+            if (p->channels > 2) return FAAC_ERR_UNSUPPORTED;
+            /* ADTS has no profile for it, and the configuration's 4-bit index
+             * no room for other rates. */
+            if (p->stream_format != FAAC_STREAM_RAW || p->sample_rate < 8000
+                || srInfo[GetSRIndex(p->sample_rate)].sampling_rate != p->sample_rate)
+                return FAAC_ERR_INVALID_ARGUMENT;
             break;
         default:
             return FAAC_ERR_INVALID_ARGUMENT;
@@ -188,18 +198,17 @@ static faac_status validate_params(const faac_params *p, uint64_t *bit_rate_per_
         case FAAC_SHORTCTL_NOLONG: break;
         default: return FAAC_ERR_INVALID_ARGUMENT;
     }
-#if FAAC_ENCODER_DRC
-    switch (p->drc_profile) {
-        case FAAC_DRC_OFF: case FAAC_DRC_FILM: case FAAC_DRC_FILM_LIGHT:
-        case FAAC_DRC_MUSIC: case FAAC_DRC_MUSIC_LIGHT: case FAAC_DRC_SPEECH: break;
-        default: return FAAC_ERR_INVALID_ARGUMENT;
-    }
-    if (p->drc_ref_level < -31.75f || p->drc_ref_level > 0.0f || isnan(p->drc_ref_level))
-        return FAAC_ERR_INVALID_ARGUMENT;
-#else
-    if (p->drc_profile != FAAC_DRC_OFF)
+    if (FAAC_ENCODER_DRC || p->object_type == FAAC_OBJ_XHE_AAC) {
+        switch (p->drc_profile) {
+            case FAAC_DRC_OFF: case FAAC_DRC_FILM: case FAAC_DRC_FILM_LIGHT:
+            case FAAC_DRC_MUSIC: case FAAC_DRC_MUSIC_LIGHT: case FAAC_DRC_SPEECH: break;
+            default: return FAAC_ERR_INVALID_ARGUMENT;
+        }
+        if (p->drc_ref_level < -31.75f || p->drc_ref_level > 0.0f || isnan(p->drc_ref_level))
+            return FAAC_ERR_INVALID_ARGUMENT;
+    } else if (p->drc_profile != FAAC_DRC_OFF) {
         return FAAC_ERR_UNSUPPORTED;
-#endif
+    }
     switch (p->stream_format) {
         case FAAC_STREAM_RAW: case FAAC_STREAM_ADTS: case FAAC_STREAM_ADTS_MPEG2: break;
         default: return FAAC_ERR_INVALID_ARGUMENT;
@@ -330,7 +339,8 @@ FAACAPI faac_status faac_encoder_open(const faac_params *caller, faac_encoder **
     cfg->maxBitRate    = config->peak_bit_rate;
     cfg->rateControl   = rate_mode_to_core(config->rate_control);
 #if FAAC_ENCODER_DRC
-    cfg->drcProfile    = (unsigned int)config->drc_profile;
+    /* Off where nothing gets written, which is what faac_encoder_get_info() then reports. */
+    cfg->drcProfile    = config->object_type != FAAC_OBJ_XHE_AAC ? (unsigned int)config->drc_profile : DRC_OFF;
     cfg->drcRefLevel   = config->drc_ref_level;
 #endif
     /* WAVE order must become AAC element order; each entry names the input
@@ -390,7 +400,14 @@ FAACAPI faac_status faac_encoder_open(const faac_params *caller, faac_encoder **
 
     /* ASC depends only on the resolved configuration. MPEG-2 has none. */
     if (cfg->mpegVersion != MPEG2)
-        h->ascLen = (uint32_t)faacEncGetDecoderSpecificInfo((faacEncHandle)h, h->asc);
+    {
+#if FAAC_ENCODER_USAC
+        if (h->usac)
+            h->ascLen = (uint32_t)UsacWriteAsc(h);
+        else
+#endif
+            h->ascLen = (uint32_t)faacEncGetDecoderSpecificInfo((faacEncHandle)h, h->asc);
+    }
 
     *out = (faac_encoder *)h;
     return FAAC_OK;
@@ -414,6 +431,13 @@ FAACAPI faac_status faac_encoder_close(faac_encoder **encoder)
  * PS adds one 256-sample hop of spectral-carrier overlap. */
 static uint32_t faacEncoderDelay(const faacEncStruct *h)
 {
+#if FAAC_ENCODER_USAC
+    /* USAC decoders trim by the declared priming alone, so it includes their
+     * SBR delay, rounded up to an even count. */
+    if (h->usac && IsSBR(h->config.aacObjectType))
+        return 2 * FRAME_LEN + RESAMPLE_FILTER_LEN / 2 + 1 + 962
+            + (IsPS(h->config.aacObjectType) ? 256 : 0);
+#endif
     if (IsPS(h->config.aacObjectType))
         return 2 * FRAME_LEN + RESAMPLE_FILTER_LEN / 2 + 1 + 256;
     switch (h->config.aacObjectType) {
@@ -422,6 +446,15 @@ static uint32_t faacEncoderDelay(const faacEncStruct *h)
     }
     assert(0 && "faacEncoderDelay: unhandled aacObjectType");
     return FRAME_LEN;
+}
+
+static const uint8_t *asc_of(const faacEncStruct *h)
+{
+#if FAAC_ENCODER_USAC
+    if (h->usac)
+        return h->usac->asc;
+#endif
+    return h->asc;
 }
 
 FAACAPI faac_status faac_encoder_get_info(const faac_encoder *encoder, faac_encoder_info *out_info)
@@ -441,6 +474,10 @@ FAACAPI faac_status faac_encoder_get_info(const faac_encoder *encoder, faac_enco
     info.frame_samples    = faacFrameSamples(h);
     info.max_output_bytes = (uint32_t)ADTS_FRAMESIZE;
     info.object_type      = (enum faac_object_type)h->config.aacObjectType;
+#if FAAC_ENCODER_USAC
+    if (h->usac)
+        info.object_type  = FAAC_OBJ_XHE_AAC;
+#endif
     info.bit_rate         = (uint32_t)((uint64_t)h->config.bitRate * h->numChannels);
     info.bandwidth        = (uint32_t)h->config.bandWidth;
     info.quality        = (uint32_t)h->config.quantqual;
@@ -451,8 +488,13 @@ FAACAPI faac_status faac_encoder_get_info(const faac_encoder *encoder, faac_enco
     info.drc_profile      = (enum faac_drc_profile)h->config.drcProfile;
     info.drc_ref_level    = h->config.drcRefLevel;
 #endif
-    info.asc_size         = h->ascLen;
-    memcpy(info.asc, h->asc, h->ascLen);
+#if FAAC_ENCODER_USAC
+    if (h->ascLen <= sizeof(info.asc))
+#endif
+    {
+        info.asc_size     = h->ascLen;
+        memcpy(info.asc, asc_of(h), h->ascLen);
+    }
 
     /* Write at most the caller's struct_size so a newer library cannot overrun
      * an older, smaller faac_encoder_info; report the byte count actually set. */
@@ -477,7 +519,7 @@ FAACAPI faac_status faac_encoder_asc(const faac_encoder *encoder,
         return FAAC_ERR_UNSUPPORTED;
     }
 
-    *buf = h->asc;
+    *buf = asc_of(h);
     *len = h->ascLen;
     return FAAC_OK;
 }

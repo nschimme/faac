@@ -46,7 +46,7 @@ typedef struct {
 } GlobalPsyInfo;
 
 /* Two long blocks, each with the history of the longest filter run over it */
-enum { SHARED_WORK_LEN = 2 * (BLOCK_LEN_LONG + 32) };
+enum { SHARED_WORK_LEN = 2 * (BLOCK_LEN_LONG + 64) };
 
 int PsyInit (GlobalPsyInfo *gpsyInfo, PsyInfo *psyInfo,
 		unsigned int numChannels, unsigned int sampleRate, bool heCore);

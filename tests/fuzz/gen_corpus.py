@@ -2,7 +2,8 @@
 # Writes the seed corpus for the fuzz harnesses into <outdir>/<harness>/.
 # Encoder-derived seeds need the faac CLI. Add past crash reproducers below as
 # byte literals.
-# usage: gen_corpus.py <outdir> <stamp> [faac-binary]
+# usage: gen_corpus.py <outdir> <stamp> [faac-binary max-channels encoder-usac]
+import math
 import random
 import subprocess
 import sys
@@ -14,8 +15,9 @@ out = Path(sys.argv[1])
 stamp = Path(sys.argv[2])
 faac = sys.argv[3] if len(sys.argv) > 3 else None
 max_channels = int(sys.argv[4]) if len(sys.argv) > 4 else 2
+encoder_usac = len(sys.argv) > 5 and sys.argv[5] == 'true'
 
-names = ['faad_adts', 'faad_elements', 'faad_raw960', 'faac_encode', 'faac_faad_pce',
+names = ['faad_adts', 'faad_elements', 'faad_raw960', 'faac_encode', 'faac_faad_pce', 'faac_faad_usac',
          'faam_demux', 'faam_tags', 'faam_roundtrip', 'faam_annexb',
          'faad_mp4', 'frontend_wav', 'frontend_adts_header', 'faar_resampler']
 for n in names:
@@ -54,11 +56,11 @@ def with_mvex(m4a):
     return m4a[:moov] + size.to_bytes(4, 'big') + m4a[moov + 4:] + mvex
 
 
-def encode(tmp, name, stdin_len, *args, channels=None):
+def encode(tmp, name, pcm, *args, channels=None):
     path = Path(tmp) / name
     channels = channels or min(2, max_channels)
     r = subprocess.run([faac, '-P', '-C', str(channels), *args, '-o', str(path), '-'],
-                       input=bytes(stdin_len), capture_output=True)
+                       input=pcm, capture_output=True)
     if r.returncode != 0:
         sys.exit('faac failed for %s: %s' % (name, r.stderr.decode(errors='replace')))
     return path.read_bytes()
@@ -77,6 +79,39 @@ put('frontend_wav', 'seed_empty.wav',
     b'RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00'
     b'\x40\x1f\x00\x00\x80\x3e\x00\x00\x02\x00\x10\x00data\x00\x00\x00\x00')
 put('faar_resampler', 'seed_zeros', bytes(256))
+
+
+def bursts(frames, channels, shared):
+    # 16-bit noise that switches between loud and quiet; shared is what the channels
+    # have in common.
+    rng = random.Random(1)
+    out = bytearray()
+    for i in range(frames):
+        amp = 9000 if i // 2500 % 3 else 200
+        common = shared * rng.uniform(-1, 1)
+        for _ in range(channels):
+            out += int(amp * (common + (1 - shared) * rng.uniform(-1, 1))).to_bytes(2, 'little', signed=True)
+    return bytes(out)
+
+
+def notes(frames, right, click):
+    # 750 and 1500 Hz, the right channel at another level.
+    out = bytearray()
+    for i in range(frames):
+        v = 6000 * (math.sin(math.pi * i / 32) + math.sin(math.pi * i / 16)) + 4000 * (click and i % 1024 < 8)
+        out += int(v).to_bytes(2, 'little', signed=True) + int(right * v).to_bytes(2, 'little', signed=True)
+    return bytes(out)
+
+
+# Two bytes for the mode, rate, channels and bitrate, then PCM.
+if max_channels >= 2:
+    for name, head in (('core', b'\x49\x3f'), ('sbr', b'\x09\x12'), ('ps', b'\x09\x04')):
+        put('faac_faad_usac', 'seed_' + name, head + bursts(12000, 2, 0.6))
+    # Repeated: one sound at two levels, which becomes one channel, and clear tones,
+    # which start SBR higher.
+    put('faac_faad_usac', 'seed_one_sound', b'\x1a\x18' + notes(8192, 0.4, True))
+    put('faac_faad_usac', 'seed_clear_tones', b'\x19\x20' + notes(8192, 0.9, False))
+put('faac_faad_usac', 'seed_mono', b'\x02\x04' + bursts(12000, 1, 1.0))
 
 # OSS-Fuzz 590542602: a tfhd base of 2^63 with a negative trun data offset.
 put('faam_demux', 'ossfuzz_590542602',
@@ -128,13 +163,13 @@ put('faam_tags', 'ossfuzz_591884486', b'\x01' + bytes(5) + box(
 
 if faac:
     with tempfile.TemporaryDirectory() as tmp:
-        m4a = encode(tmp, 's.m4a', 40000, '--title', 'seed')
-        adts = encode(tmp, 's.aac', 40000)
+        m4a = encode(tmp, 's.m4a', bytes(40000), '--title', 'seed')
+        adts = encode(tmp, 's.aac', bytes(40000))
         # Seven-plus-one channels exercise the PCE path in encoder and decoder.
         adts8 = m4a8 = None
         if max_channels >= 8:
-            adts8 = encode(tmp, 's8.aac', 300000, '-R', '48000', '-a', channels=8)
-            m4a8 = encode(tmp, 's8.m4a', 300000, '-R', '48000', channels=8)
+            adts8 = encode(tmp, 's8.aac', bytes(300000), '-R', '48000', '-a', channels=8)
+            m4a8 = encode(tmp, 's8.m4a', bytes(300000), '-R', '48000', channels=8)
         if m4a:
             for h in ('faam_demux', 'faam_roundtrip', 'faad_mp4'):
                 put(h, 'seed_m4a', m4a)
@@ -145,6 +180,14 @@ if faac:
             put('faam_tags', 'seed_mvex_m4a', b'\x00' + frag)
         if m4a8:
             put('faad_mp4', 'seed_8ch_m4a', m4a8)
+        if encoder_usac:
+            for name, rate, channels, kbps in (
+                    ('core', 48000, 2, 128), ('sbr', 48000, 2, 40), ('ps', 48000, 2, 16),
+                    ('mono', 16000, 1, 16)):
+                if channels <= max_channels:
+                    put('faad_mp4', 'seed_usac_' + name, encode(
+                        tmp, 'usac.m4a', bursts(rate // 4, channels, 0.6), '--overwrite', '-R', str(rate),
+                        '--profile', 'usac', '-b', str(kbps), '--cbr', channels=channels))
         if adts:
             put('faad_adts', 'seed_adts', b'\x01' + adts)
             put('frontend_adts_header', 'seed_adts', adts[:64])
@@ -199,9 +242,13 @@ put('faad_raw960', 'usac_single', usac(
 put('faad_raw960', 'usac_pair', usac(
     1, [(1, 3), (2, 5), (0, 4), (1, 2), (1, 2)], bits((1, 1), (0, 4), *usac_noise, *usac_noise),
     bits((1, 1), (2, 2), *usac_speech(4, 0), (0, 1), *usac_noise)))
+# 5.1, which faac does not write.
+put('faad_raw960', 'usac_surround', usac(
+    0, [(1, 3), (6, 5), (3, 4), (0, 2), (1, 2), *2 * [(1, 2), (1, 2)], (2, 2)],
+    *2 * [bits((1, 1), (0, 2), *usac_noise, *2 * [(0, 4), *usac_noise, *usac_noise], (100, 8), (0, 9), (0, 1))]))
 
 
-# Shared TNS, before or after complex prediction: a frame to
+# Shared TNS, before or after complex prediction, which faac does not write: a frame to
 # start from, then ones that predict from the previous downmix and code the
 # coefficients along time. Whatever the bits behind say is spectrum.
 def usac_predicted(independent, sequence, tns_last, tail):

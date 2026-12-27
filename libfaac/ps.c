@@ -29,7 +29,6 @@
 #include "fft.h"
 
 #if FAAC_ENCODER_PS
-
 /* Energy-weighted coherence-minus-real-ICC above which a frame sends IPD/OPD. */
 #define PS_PHASE_GAP 0.15f
 
@@ -89,6 +88,7 @@ static int write_ps_params(BitStream *bs, const int8_t *cur, const int8_t *prev,
     return 1 + ps_param_bits(bs, cur, temporal ? prev : NULL, bands, wrap, temporal ? dt : df,
                              nsyms, offset);
 }
+#endif
 
 /* The low three QMF bands need finer stereo resolution (ISO/IEC 14496-3 8.6.4.3).
  * Six slots of look-ahead center the 13-tap bank. */
@@ -134,8 +134,8 @@ static void ps_hybrid_bands(float coef[4][7][2], float in[3][44][2], int n, floa
     }
 }
 
-void PsHybridAnalyze(PsHybrid *state, float in[2][3][44][2], float energy[2][4][PS_BANDS],
-                     float cross[4][PS_BANDS], float crossImag[4][PS_BANDS], int slots)
+void PsHybridAnalyze(PsHybrid *state, float in[2][3][44][2], float energy[2][4][PS_ANALYSIS_BANDS],
+                     float cross[4][PS_ANALYSIS_BANDS], float crossImag[4][PS_ANALYSIS_BANDS], int slots)
 {
     static const float g8[7] = {.00746082949812f,
                                 .02270420949825f,
@@ -170,6 +170,7 @@ void PsHybridAnalyze(PsHybrid *state, float in[2][3][44][2], float energy[2][4][
     }
 }
 
+#if FAAC_ENCODER_PS
 /* Phase deltas wrap in eighths of a turn. */
 static int ps_phase(float real, float imag)
 {
@@ -391,6 +392,7 @@ void PsAnalyze(SbrStereo *stereo, PsFrame *fd)
     ps_capture_ref(&stereo->pred, fd);
     stereo->analyzed++;
 }
+#endif
 
 /* Four independent sums vectorize and keep the rounding of single precision small.
  * Many processors have no double precision. n is a multiple of four. */
@@ -584,6 +586,7 @@ void PsSpectralDownmix(PsCarrier *state, float *left, float *right, float *carri
     }
 }
 
+#if FAAC_ENCODER_PS
 static int ps_phase_body(const PsFrame *fd, BitStream *bs, const PsRef *ref)
 {
     /* Two reserved zero bits, then the phase enable flag. */
@@ -697,7 +700,9 @@ int PsWrite(const PsFrame *fd, BitStream *bs, const PsRef *ref)
 {
     return ps_write(fd, bs, ref, NULL, 0);
 }
+#endif
 
+#if FAAC_PARAMETRIC
 /* Configuration and carrier work run once per frame, outside the QMF kernels. */
 bool PsConfigure(SBRInfo *sbr, bool active, unsigned long bitrate, int rateLimited)
 {
@@ -707,7 +712,12 @@ bool PsConfigure(SBRInfo *sbr, bool active, unsigned long bitrate, int rateLimit
     if (!sbr->stereo)
         return false;
     memset(sbr->stereo, 0, sizeof(*sbr->stereo));
+#if FAAC_ENCODER_PS
     sbr->stereo->numEnv = rateLimited && bitrate <= PS_LOW_RATE_MAX_BITRATE ? 1 : 2;
+#else
+    (void)bitrate;
+    (void)rateLimited;
+#endif
     return true;
 }
 
@@ -726,7 +736,9 @@ void PsMeasureCarrier(SbrStereo *stereo, float *delayed[])
     if (state->mixing)
         state->gain = ps_downmix_gain(l, r, cross, &state->weight);
 }
+#endif
 
+#if FAAC_ENCODER_PS
 /* Keep dry runs and retries on the preceding access unit's reference. */
 void PsWriteExtension(SBRInfo *sbr, const SbrFrameData *frame, BitStream *bs)
 {
@@ -745,8 +757,9 @@ void PsWriteExtension(SBRInfo *sbr, const SbrFrameData *frame, BitStream *bs)
     ps_write(fd, bs, ref, NULL, sbr->sendHeaderThisFrame);
     ps_capture_ref(&stereo->ref[sbr->frameCount & 1], fd);
 }
+#endif
 
-#ifdef FAAC_STATS
+#if FAAC_ENCODER_PS && defined(FAAC_STATS)
 void PsCountFrame(const SBRInfo *sbr, const SbrFrameData *frame, int id_aac)
 {
     const SbrStereo *stereo = sbr->stereo;
@@ -801,6 +814,4 @@ void PsStatsPrint(void)
                 100.0 * g_faacStats.psHeaderFrames / psf);
     }
 }
-#endif
-
 #endif

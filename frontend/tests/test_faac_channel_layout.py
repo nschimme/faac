@@ -14,7 +14,7 @@
 
 """WAVE channel mask warning and the faad -> faac layout round trip.
 
-Usage: test_faac_channel_layout.py <faac> <faad> <max-channels>
+Usage: test_faac_channel_layout.py <faac> <faad> <max-channels> <usac: true|false>
 """
 import os
 import struct
@@ -104,6 +104,16 @@ def main():
             assert mask_of(out) == want, (channels, hex(mask_of(out)))
             rc, err = encode(faac, out, out + '.m4a')
             assert rc == 0 and WARNING not in err, err
+
+        if sys.argv[4] == 'true':
+            for channels, mask in ((3, 0x7), (4, 0x107), (5, 0x37), (6, 0x3F), (7, 0x13F), (7, 0x70F),
+                                   (8, 0x63F), (4, 0x33), (6, 0x137), (6, 0x707), (7, 0x637)):
+                if channels > max_channels:
+                    continue
+                src = os.path.join(d, 'rt-%d-%x.wav' % (channels, mask))
+                for profile in ('usac', 'xhe-aac'):
+                    rc, err = encode(faac, src, src + '.usac.m4a', '--profile', profile)
+                    assert rc != 0 and 'mono or stereo only' in err, (hex(mask), err)
 
         # A speaker list codes the same stream as the same audio stored in
         # WAVE order with a mask.

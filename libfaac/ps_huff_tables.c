@@ -11,6 +11,7 @@
  * explicit byte order for host independence.
  */
 #include "ps_huff_tables.h"
+#include "faac_internal.h"
 #define PS_PACK(code, len)                                                                         \
     {{(uint8_t)((((uint32_t)(code) << 5) | (uint32_t)(len)) & 0xffu),                              \
       (uint8_t)((((uint32_t)(code) << 5) | (uint32_t)(len)) >> 8),                                 \
@@ -22,6 +23,7 @@ const int8_t ps_iid_db_fine[31] = {-50, -45, -40, -35, -30, -25, -22, -19, -16, 
                                    16,  19,  22,  25,  30,  35,  40,  45,  50};
 const float ps_icc_invq[8] = {1.0f, 0.937f, 0.84118f, 0.60092f, 0.36764f, 0.0f, -0.589f, -1.0f};
 
+#if FAAC_ENCODER_PS
 const PsHuffPackedEntry faac_ps_huff_iid_df_fine_packed[PS_HUFF_IID_DF_FINE_NSYMS] = {
     /*  -30 */ PS_PACK(0x0001feb4u, 18),
     /*  -29 */ PS_PACK(0x0001feb5u, 18),
@@ -229,4 +231,5 @@ const PsHuffPackedEntry faac_ps_huff_opd_dt_packed[PS_HUFF_OPD_DT_NSYMS] = {
     /*    6 */ PS_PACK(0x00000002u, 4),
     /*    7 */ PS_PACK(0x00000003u, 3),
 };
+#endif
 #undef PS_PACK

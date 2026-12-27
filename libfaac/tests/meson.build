@@ -30,6 +30,23 @@ if is_variable('libfaac_static')
                 link_with: libfaac_static,
                 dependencies: [libm]))
     endif
+
+    if encoder_usac
+        usac_test_libs = [libfaac_static]
+        if encoder_sbr and get_option('max-channels') >= 2
+            usac_test_libs += static_library('faac_test_cues',
+                'usac/cues.c', '../../libfaad/bits.c', '../../libfaad/usac_mps_cues.c',
+                include_directories: ['../../libfaad', '../..', '../../include', common_inc],
+                c_args: c_args + ['-DCOMMON_PREFIX=faad_', '-DFAAD_STATIC'],
+                build_by_default: false)
+        endif
+        test('test_unit_faac_usac',
+            executable('test_faac_usac', 'test_faac_usac.c', 'usac/bitreader.c',
+                include_directories: ['..', '../..', '../../include', '../../common'],
+                c_args: common_args['c_args'] + ['-DFAAC_STATIC'],
+                link_with: usac_test_libs,
+                dependencies: [libm]))
+    endif
 endif
 
 # Its own build of the library, with the allocator replaced.

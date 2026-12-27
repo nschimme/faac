@@ -44,6 +44,7 @@ extern "C" {
 #include "stereo.h"
 #include "drc.h"
 #include "drc_analyzer.h"
+#include "usac.h"
 
 typedef struct faacEncStruct {
     /* number of channels in AAC file */
@@ -92,7 +93,7 @@ typedef struct faacEncStruct {
 
     /* Built once after configuration at open. Inline storage keeps the ASC
      * pointer stable until close without a separate allocation. */
-    uint8_t asc[14];
+    uint8_t asc[14];                 /* a USAC stream has its own */
 #if MAX_CHANNELS >= 4
     uint8_t channelConfig;           /* channelConfiguration in the ASC and ADTS header; 0 with a PCE */
     uint8_t pce[9];
@@ -102,6 +103,12 @@ typedef struct faacEncStruct {
 
     /* HE-AAC / SBR state */
     struct SBRContext *sbrContext;   /* SBR analysis state and bitstream data */
+
+#if FAAC_ENCODER_USAC
+    /* Set for a USAC stream. config.aacObjectType then names the AAC layout
+     * with the same core: LOW, HE_V1 (SBR) or HE_V2 (SBR + parametric stereo). */
+    struct UsacEncoder *usac;
+#endif
 
     /* Peak-limiter retry scratch: one buffer per channel holding book[] at
      * [0] and sf[] at [MAX_SCFAC_BANDS] bytes. */

@@ -58,7 +58,9 @@ static QuantizeFunc qfunc = quantize_scalar;
 static float sfstep;
 static float max_quant_limit;
 
+#ifndef SF_CHAIN_UNSET
 #define SF_CHAIN_UNSET INT_MIN
+#endif
 
 void QuantizeInit(void)
 {
@@ -190,12 +192,6 @@ static const MaskingModel masking_model = {
     },
 };
 
-typedef struct
-{
-    float sum;      /* energy summed across group windows */
-    float peak_energy; /* mean of the per-window peak energies */
-} BandEnergy;
-
 static float silence_energy(const CoderInfo *ci)
 {
     int len = (ci->block_type == ONLY_SHORT_WINDOW) ? BLOCK_LEN_SHORT : BLOCK_LEN_LONG;
@@ -252,6 +248,9 @@ static float measure_band_energy(const CoderInfo * __restrict ci, const float * 
         }
         peak /= (float)gsize;
 
+#if FAAC_ENCODER_USAC
+        out[sfb].own = sum;
+#endif
         /* An M/S band is coded against half its weaker channel's L/R level;
          * its own level would code the side as finely as the mid. A half
          * that is silent on its own stays silent. */
@@ -801,6 +800,69 @@ int BlocQuant(CoderInfo * __restrict coder, float * __restrict xr, AACQuantCfg *
         ResolveIntensityNoise(coder, coder->partner);
     return 1;
 }
+
+#if FAAC_ENCODER_USAC
+void QuantizeConfigureMaskUsac(AACQuantCfg *cfg, unsigned sample_rate,
+                               unsigned long bitrate_per_ch, unsigned channels, int is_sbr)
+{
+    if (!bitrate_per_ch)
+    {
+        QuantizeConfigureMask(cfg, sample_rate, 0, channels, is_sbr);
+        return;
+    }
+    /* At 32 kHz the steep slope applies from the lowest rate without SBR,
+     * 32 kbit/s per channel. Below 32 kHz the ear still hears the top of the
+     * band too well for it. */
+    unsigned long fit_rate = bitrate_per_ch;
+    if (!is_sbr && sample_rate >= 32000 && sample_rate < 48000)
+        fit_rate = (unsigned long)((float)bitrate_per_ch * 56000.0f / (float)sample_rate);
+    /* Noise filling and the cheaper spectra carry the fitted profile below the
+     * rates it was fit for; its tilt and the full onset boost less far. */
+    QuantizeConfigureMask(cfg, sample_rate, fit_rate < masking_model.tune_min_rate
+                          ? masking_model.tune_min_rate : fit_rate, 2, is_sbr);
+    cfg->mask_tuned = !is_sbr || bitrate_per_ch >= 20000;
+    cfg->onset_soften = channels == 1 || bitrate_per_ch <= 16000;
+}
+
+float QuantizeGroupTargets(CoderInfo *coder, const float *xr, int gnum, int group_start,
+                           const AACQuantCfg *cfg, BandEnergy *be, float *target)
+{
+    int cutoff = (coder->block_type == ONLY_SHORT_WINDOW)
+               ? cfg->max_l / 8 : coder->sfb_offset[coder->sfbn];
+    float total = measure_band_energy(coder, xr, gnum, cutoff, be);
+    if (coder->useRef)
+        total = coder->refTotal[gnum];
+    derive_masking_targets(coder, gnum, group_start, cfg->quality / DEFQUAL, cfg, be, total, target);
+    return silence_energy(coder);
+}
+
+int QuantizeWantedGain(float target, float energy_per_window, int width)
+{
+    float log10_w_sf = (width < 128) ? log10_width_sf_lut[width] : log10f((float)width) * SF_STEP_ENRG;
+    return lrintf(log10f(target) * sfstep - log10f(energy_per_window) * SF_STEP_ENRG + log10_w_sf);
+}
+
+void QuantizeSettleGains(const CoderInfo *coder, int *sel, int n, int base, int last_sf, int nudge)
+{
+    nudge_scalefactors(coder, sel, n, base, coder->block_type != ONLY_SHORT_WINDOW, last_sf, nudge);
+}
+
+int QuantizeBand(const CoderInfo *coder, const float *xr, int gnum, int sfb, int sfac, float peak_energy,
+                 int last_sf, int *out, int *sf)
+{
+    int lo = coder->sfb_offset[sfb], width = coder->sfb_offset[sfb + 1] - lo;
+    int sf_rel, win, maxq = 0;
+    float gain = resolve_band_gain(sfac, 0, sqrtf(peak_energy), last_sf, &sf_rel, sf);
+
+    for (win = 0; win < coder->groups.len[gnum]; win++)
+    {
+        int at = win * BLOCK_LEN_SHORT + lo;
+        int qm = qfunc(xr + at, out + at, width >> 2, gain);
+        if (qm > maxq) maxq = qm;
+    }
+    return maxq;
+}
+#endif
 
 /* sfbOffsetShort/Long are filled as a side effect of the same bandwidth walk
  * that picks max_cbs/max_cbl -- a prefix sum over the same table, to the same

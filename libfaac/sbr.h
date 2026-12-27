@@ -117,6 +117,16 @@ struct BitStream;
 #define SBR_RICH_BPS                    20000u
 #define SBR_START_FREQ_DEFAULT          15
 #define SBR_START_FREQ_RICH             12
+/* USAC frames carry several envelopes at every rate, enough for SBR to start
+ * lower. Not above 48 kHz: the ratio below would cut the top off so low a
+ * start. */
+#define SBR_USAC_LOW_START_HZ           6500
+#define SBR_USAC_LOW_START_BPS          28000u
+/* Where a core out of bits stops instead. */
+#define SBR_USAC_STARVED_START_HZ       4400
+/* For a few clear tones, which a copy of lower ones would put out of tune and
+ * smear at the strike. */
+#define SBR_USAC_SPARSE_START_HZ        10000
 /* The stop frequency may pass k2/kx = 2.2449 (NUM/DEN), where ISO 14496-3
  * §4.6.18.3.2.1 builds the master table in two regions, at these sample rates:
  * a rich core then keeps SBR up to 20 kHz. Measured at 44.1 and 48 kHz only. At
@@ -155,13 +165,19 @@ void SbrContextEnd(SBRContext *sbrCtx);
 unsigned int SbrContextGetFullRateIdx(SBRContext *sCtx);
 unsigned long SbrContextGetFullRate(SBRContext *sCtx, unsigned long defaultRate);
 unsigned int SbrContextGetXOverBandwidth(SBRContext *sbrCtx);
-int SbrContextUpdateConfig(SBRContext *sCtx, int channels, unsigned long bitrate, int aacObjectType, int rateLimited);
+int SbrContextUpdateConfig(SBRContext *sCtx, int channels, unsigned long bitrate, int aacObjectType, int rateLimited, bool usac);
 void SbrContextProcessFrame(SBRContext *sCtx, int numChannels, const bool *isLfe, int realPerCh, int flushTick, float *inputFifo[MAX_CHANNELS], float *heHalfRate[MAX_CHANNELS], float *work);
 int SbrContextIsPresent(SBRContext *sCtx);
 void SbrContextResolveRate(SBRContext *sCtx, unsigned long *sampleRate, unsigned int *sampleRateIdx, SR_INFO **srInfo);
 
 /* The EXT_SBR_DATA fill element following one SCE/CPE; none after an LFE. */
 int SbrContextGetBits(SBRContext *sCtx, struct BitStream *bs, const AACElement *elem, int aacObjectType);
+#if FAAC_ENCODER_USAC
+/* USAC keeps the header fields in its configuration, and frames the same
+ * payload without fill element, reserved flag or extensions. */
+void SbrWriteUsacConfig(const struct SBRInfo *sbr, struct BitStream *bs);
+int SbrWriteUsacFrame(SBRContext *sCtx, struct BitStream *bs, int nch, int ch0, int independent);
+#endif
 
 #else
 static inline SBRContext *SbrContextInit(int channels)
@@ -194,8 +210,9 @@ static inline unsigned int SbrContextGetXOverBandwidth(SBRContext *sbrCtx)
 }
 
 static inline int SbrContextUpdateConfig(SBRContext *sCtx, int channels, unsigned long bitrate,
-                                         int aacObjectType, int rateLimited)
+                                         int aacObjectType, int rateLimited, bool usac)
 {
+    (void)usac;
     (void)sCtx;
     (void)channels;
     (void)bitrate;
@@ -238,6 +255,24 @@ static inline int SbrContextGetBits(SBRContext *sCtx, struct BitStream *bs, cons
     (void)aacObjectType;
     return 0;
 }
+
+#if FAAC_ENCODER_USAC
+static inline void SbrWriteUsacConfig(const struct SBRInfo *sbr, struct BitStream *bs)
+{
+    (void)sbr;
+    (void)bs;
+}
+
+static inline int SbrWriteUsacFrame(SBRContext *sCtx, struct BitStream *bs, int nch, int ch0, int independent)
+{
+    (void)sCtx;
+    (void)bs;
+    (void)nch;
+    (void)ch0;
+    (void)independent;
+    return 0;
+}
+#endif
 #endif
 
 #ifdef __cplusplus

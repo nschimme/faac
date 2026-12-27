@@ -268,9 +268,15 @@ static const char *open_error(faac_status st, const faac_params *params)
             return "HE-AAC v1 is not in this build (needs -Dencoder-sbr=true)";
         if (params->object_type == FAAC_OBJ_HE_AAC_V2 && !(lib.flags & FAAC_LIB_PS))
             return "HE-AAC v2 is not in this build (needs -Dencoder-ps=true)";
-        if (params->drc_profile != FAAC_DRC_OFF && !(lib.flags & FAAC_LIB_DRC))
+        if (params->object_type == FAAC_OBJ_XHE_AAC && !(lib.flags & FAAC_LIB_USAC))
+            return "xHE-AAC is not in this build (needs -Dencoder-usac=true)";
+        if (params->object_type == FAAC_OBJ_XHE_AAC && params->channels > 2)
+            return "xHE-AAC is mono or stereo only; use HE-AAC or AAC-LC for more channels";
+        if (params->object_type != FAAC_OBJ_XHE_AAC && params->drc_profile != FAAC_DRC_OFF && !(lib.flags & FAAC_LIB_DRC))
             return "Dynamic Range Control (DRC) is not in this build (needs -Dencoder-drc=true)";
     }
+    if (params->object_type == FAAC_OBJ_XHE_AAC && params->stream_format != FAAC_STREAM_RAW)
+        return "xHE-AAC has no ADTS format; write an MP4 (.m4a) or raw stream";
     return faac_strerror(st);
 }
 
@@ -308,7 +314,8 @@ static char *format_encoding_params(const encode_options_t *opts, const faac_enc
     else
         ADD(", %uHz", sample_rate);
     ADD(", cutoff %uHz", info->bandwidth);
-    ADD(", %s", info->object_type == FAAC_OBJ_HE_AAC_V2 ? "HE v2" :
+    ADD(", %s", info->object_type == FAAC_OBJ_XHE_AAC ? "xHE" :
+                 info->object_type == FAAC_OBJ_HE_AAC_V2 ? "HE v2" :
                  info->object_type == FAAC_OBJ_HE_AAC_V1 ? "HE v1" : "LC");
 
     /* Mono has no channel pairs, so the stereo mode would claim a tool that
@@ -720,7 +727,8 @@ int run_encoding_session_ext(const encode_options_t *opts,
         const uint32_t he_48k_bps = 5000;
         if (raw_sample_rate > 48000)
             target_rate = (raw_sample_rate % 44100 == 0) ? 44100 : 48000;
-        else if (raw_sample_rate > 32000 &&
+        /* USAC runs at the input rate; opening it only to learn that costs memory. */
+        else if (raw_sample_rate > 32000 && params.object_type != FAAC_OBJ_XHE_AAC &&
                  ((raw_sample_rate % 8000 == 0 && rate_per_channel <= lc_48k_bps) ||
                   (raw_sample_rate % 11025 == 0 && rate_per_channel <= lc_44k_bps)))
         {
@@ -820,11 +828,14 @@ int run_encoding_session_ext(const encode_options_t *opts,
     faac_encoder_info info = { .struct_size = sizeof(info) };
     faac_encoder_get_info(hEncoder, &info);
 
+    if (params.drc_profile != FAAC_DRC_OFF && info.drc_profile == FAAC_DRC_OFF)
+        log_msgf(log_cb, user_data, 1, "Warning: --drc has no effect with xHE-AAC\n");
+
     /* MPEG-2 AAC has no PNS. */
     bool mpeg2 = info.stream_format == FAAC_STREAM_ADTS_MPEG2 ||
         (!opts->container_mp4 && opts->mpeg_version == 2 &&
          info.stream_format == FAAC_STREAM_RAW && info.object_type == FAAC_OBJ_LC);
-    bool use_pns = (params.flags & FAAC_FLAG_PNS) && !mpeg2;
+    bool use_pns = (params.flags & FAAC_FLAG_PNS) && !mpeg2 && params.object_type != FAAC_OBJ_XHE_AAC;
 
     unsigned long samples_per_frame = (unsigned long)info.frame_samples * num_channels;
     unsigned long max_output_bytes = info.max_output_bytes;

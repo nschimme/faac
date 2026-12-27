@@ -19,6 +19,7 @@
 #include "bitstream.h"
 #include "util.h"
 
+#if FAAC_ENCODER_DRC
 int DrcGetBits(const DRCInfo *drc, BitStream *bs)
 {
     if (!drc || !drc->enabled)
@@ -55,6 +56,7 @@ int DrcGetBits(const DRCInfo *drc, BitStream *bs)
 
     return 7 + fillBytes * 8;
 }
+#endif
 
 #if FAAC_ENCODER_DRC
 

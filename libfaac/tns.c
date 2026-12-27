@@ -35,7 +35,7 @@ static const struct {
 _Static_assert(TNS_LPC_ORDER <= TNS_MAX_ORDER,
                "coder.h's TNS array bound must cover the order tns.c actually fits");
 #define TNS_GAIN_LIMIT      1.4f  /* Levinson-Durbin prediction gain below this isn't worth the filter's bit cost */
-#define TNS_MEASURED_GAIN   1.4f  /* post-quantization re-check: same bar as TNS_GAIN_LIMIT, applied to the filter actually being transmitted */
+#define TNS_GAIN_LIMIT_EAGER 1.1f /* the same for TnsInfo.eager */
 
 /* Below this, a band's spectral energy is indistinguishable from float
  * rounding noise, so there's nothing real for TNS to whiten. Also reused
@@ -46,6 +46,10 @@ _Static_assert(TNS_LPC_ORDER <= TNS_MAX_ORDER,
  * noise-like, which PNS (quantize.c) is about to replace anyway -- skip
  * TNS's LPC work there; it only pays off on tonal/peaky bands. */
 #define TNS_PNS_SFM_SKIP    0.85f
+#define TNS_SFM_SKIP_EAGER  0.95f
+
+/* Sums that advance together, so that they vectorize. */
+enum { LANES = 12 };
 
 _Static_assert((TNS_LPC_ORDER + 1) % 3 == 0, "calc_autocorr_f sums three lags at a time");
 
@@ -228,11 +232,12 @@ void TnsInit(faacEncStruct* hEncoder)
  * earns its place, whitens that range of `spec` in place and fills *filter.
  * Returns 1 when a filter was written, 0 otherwise. */
 static int tns_fit_range(int b_start, int b_stop, const int *sfbOffsetTable,
-                         float *spec, TnsFilterData *filter, float *work)
+                         float *spec, bool eager, TnsFilterData *filter, float *work)
 {
     int i_start = sfbOffsetTable[b_start];
     int length = sfbOffsetTable[b_stop] - i_start;
     float *band;
+    float gainLimit = eager ? TNS_GAIN_LIMIT_EAGER : TNS_GAIN_LIMIT;
     float *wspec = work;
     float *trial = work + BLOCK_LEN_LONG + TNS_LPC_ORDER;
     float r[TNS_MAX_ORDER + 1] = {0};
@@ -283,7 +288,7 @@ static int tns_fit_range(int b_start, int b_stop, const int *sfbOffsetTable,
          * means the band is noise-like, which PNS (quantize.c) is about to
          * replace anyway -- skip the LPC work; it only pays off on
          * tonal/peaky bands. */
-        if (expf(sum_log_rms / (float)nbands) / (sum_rms / (float)nbands) > TNS_PNS_SFM_SKIP)
+        if (expf(sum_log_rms / (float)nbands) / (sum_rms / (float)nbands) > (eager ? TNS_SFM_SKIP_EAGER : TNS_PNS_SFM_SKIP))
             return 0;
 
         floorrms = maxrms * 0.01f;
@@ -301,7 +306,7 @@ static int tns_fit_range(int b_start, int b_stop, const int *sfbOffsetTable,
     memset(wspec + length, 0, TNS_LPC_ORDER * sizeof(*wspec));
     calc_autocorr_f(length, wspec, r);
     gain = compute_lpc(TNS_LPC_ORDER, r, k);
-    if (gain < TNS_GAIN_LIMIT)
+    if (gain < gainLimit)
         return 0;
     /* No upper bound: compute_lpc clamps reflection coefficients to +-0.999,
      * so a high gain can't mean an unstable filter; isfinite() catches the
@@ -351,11 +356,22 @@ static int tns_fit_range(int b_start, int b_stop, const int *sfbOffsetTable,
         float filt_e = 0.0f;
 
         filter_spec(length, order, k, wspec, trial);
-        for (i = 0; i < length; i++)
-            filt_e += trial[i] * trial[i];
+        if (eager) {
+            /* Runs in most frames, so in lanes; AAC keeps its order of sums. */
+            float sums[LANES] = {0};
+            memset(trial + length, 0, LANES * sizeof(*trial));
+            for (i = 0; i < length; i += LANES)
+                for (int lane = 0; lane < LANES; lane++)
+                    sums[lane] += trial[i + lane] * trial[i + lane];
+            for (i = 0; i < LANES; i++)
+                filt_e += sums[i];
+        } else {
+            for (i = 0; i < length; i++)
+                filt_e += trial[i] * trial[i];
+        }
         if (filt_e < TNS_MIN_ENERGY)
             filt_e = TNS_MIN_ENERGY;
-        if (r[0] < TNS_MEASURED_GAIN * filt_e)
+        if (r[0] < gainLimit * filt_e)
             return 0;
     }
 
@@ -384,7 +400,7 @@ void TnsEncode(CoderInfo *coderInfo, float *spec, float *work)
     if (b_stop <= b_start)
         return;
 
-    if (!tns_fit_range(b_start, b_stop, sfbOffsetTable, spec,
+    if (!tns_fit_range(b_start, b_stop, sfbOffsetTable, spec, FAAC_ENCODER_USAC && tnsInfo->eager,
                        &tnsInfo->windowData.tnsFilter[0], work))
         return;
 

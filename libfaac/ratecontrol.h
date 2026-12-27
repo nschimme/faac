@@ -35,6 +35,12 @@ typedef struct {
     int frameBudget;   /* bits per frame at the target rate; 0 = VBR */
 
     int balance;       /* signed: banked bits positive, owed bits negative */
+#if FAAC_ENCODER_USAC
+    int balanceFrames; /* limit of the balance either way, in frames of budget */
+    int amort;         /* frames over which a balance is spread */
+    float damping;     /* share of a frame's error corrected in the next */
+    float dampingFar;  /* the same while the balance is near its limit */
+#endif
     int sbrBitsAcc;    /* EWMA of the SBR payload, scaled by 1<<RC_SBR_EWMA_SHIFT */
 
     /* Bit reservoir, AAC_MAX_BITS_PER_CH per channel. resMean == 0 outside

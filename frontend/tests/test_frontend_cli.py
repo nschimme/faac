@@ -251,10 +251,11 @@ def info_tags(out):
 
 
 def main():
-    global CHANNELS, MAX_CHANNELS, ENCODER_SBR, ENCODER_PS
+    global CHANNELS, MAX_CHANNELS, ENCODER_SBR, ENCODER_PS, ENCODER_USAC, ENCODER_DRC
     MAX_CHANNELS = int(sys.argv[4])
     ENCODER_SBR = sys.argv[5] == "true"
     ENCODER_PS = sys.argv[6] == "true"
+    ENCODER_USAC, ENCODER_DRC = (a == "true" for a in sys.argv[7:9])
     CHANNELS = min(2, MAX_CHANNELS)
     tools = Tools(*[os.path.abspath(p) for p in sys.argv[1:4]])
     with tempfile.TemporaryDirectory() as d:
@@ -326,6 +327,36 @@ def test_gapless_boxes(t, d):
             check(len(matches) == 1, f"{name}: one iTunSMPB atom")
             payloads.append(matches)
         check(payloads[0] == payloads[1] and bool(payloads[0]), f"{name}: iTunSMPB atom payload byte identity")
+
+
+def test_drc_warnings(t, d):
+    make_wav(os.path.join(d, "drc.wav"), secs=0.5, sine=True)
+    r = t.run(t.faac, ["--object-type", "lc", "--drc", "film", "-o", "drc_lc.m4a", "drc.wav"], d)
+    if ENCODER_DRC:
+        check(r.returncode == 0 and b"--drc" not in r.stderr, "AAC takes --drc without a warning")
+    else:
+        check(r.returncode != 0 and b"-Dencoder-drc=true" in r.stderr, "AAC with --drc names the build option")
+    if ENCODER_USAC:
+        r = t.run(t.faac, ["--object-type", "usac", "--drc", "film", "-o", "drc_usac.m4a", "drc.wav"], d)
+        check(r.returncode == 0 and r.stderr.count(b"no effect with xHE-AAC") == 1, "xHE-AAC says once that --drc does nothing")
+        r = t.run(t.faac, ["--object-type", "usac", "-o", "nodrc_usac.m4a", "drc.wav"], d)
+        check(r.returncode == 0 and b"--drc" not in r.stderr, "xHE-AAC without --drc does not warn")
+
+
+def test_xhe_aac(t, d):
+    make_wav(os.path.join(d, "xhe.wav"), secs=1.3, sine=True)
+    if not ENCODER_USAC:
+        r = t.run(t.faac, ["--profile", "xhe-aac", "-o", "xhe.m4a", "xhe.wav"], d)
+        check(r.returncode != 0 and b"-Dencoder-usac=true" in r.stderr, "xHE-AAC names the build option")
+        return
+    r = t.run(t.faac, ["--profile", "xhe-aac", "--stream-format", "adts", "-o", "xhe.aac", "xhe.wav"], d)
+    check(r.returncode != 0 and b"no ADTS format" in r.stderr, "xHE-AAC refuses ADTS")
+    for rate in ("16", "48", "128"):
+        r = t.run(t.faac, ["--profile", "xhe-aac", "-b", rate, "-o", "xhe%s.m4a" % rate, "xhe.wav"], d)
+        check(r.returncode == 0, "xHE-AAC encodes at %s kbit/s" % rate)
+        r = t.run(t.faad, ["-q", "--strict", "-o", "xhe%s.wav" % rate, "xhe%s.m4a" % rate], d)
+        check(r.returncode == 0 and wav_data_len(os.path.join(d, "xhe%s.wav" % rate)) == wav_data_len(os.path.join(d, "xhe.wav")),
+              "xHE-AAC at %s kbit/s decodes to the length of its source" % rate)
 
 
 def test_abi_track_count(t, d):
@@ -419,6 +450,8 @@ def run_all(t, d):
 
     test_gapless_boxes(t, d)
     test_pce_comment(t, d)
+    test_drc_warnings(t, d)
+    test_xhe_aac(t, d)
     wav = os.path.join(d, "s.wav")
     make_wav(wav)
     # tiny GIF/PNG/JPEG stand-ins; only the magic bytes and size matter to the CLI

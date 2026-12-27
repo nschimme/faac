@@ -16,6 +16,7 @@
 #ifndef CODER_H
 #define CODER_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -71,6 +72,7 @@ typedef struct {
     int tnsDataPresent;
     int tnsMinBandNumberLong;
     int tnsMaxBandsLong;
+    bool eager;             /* a filter pays off at lower gains: see UsacConfigure */
     int tnsNumSwbLong;      /* full swb count for the sample rate (decoder's num_swb) */
     TnsWindowData windowData;   /* long-only: one window per frame, not per-short-window */
 } TnsInfo;
@@ -107,6 +109,7 @@ typedef struct CoderInfo {
     float temporal_gain[MAX_SHORT_WINDOWS];
 
     TnsInfo tnsInfo;
+    bool empty;                           /* the pair's sound is all in the other channel */
 
     struct CoderInfo *partner;            /* common-window CPE: the right channel, set on the left */
 

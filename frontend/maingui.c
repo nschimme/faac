@@ -417,7 +417,8 @@ static INT_PTR CALLBACK DialogProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lP
             LeaveCriticalSection(&g_cs_progress);
 
             char szParams[128];
-            const char *aot = info.object_type == FAAC_OBJ_HE_AAC_V2 ? "HE-AAC v2" :
+            const char *aot = info.object_type == FAAC_OBJ_XHE_AAC ? "xHE-AAC" :
+                              info.object_type == FAAC_OBJ_HE_AAC_V2 ? "HE-AAC v2" :
                               info.object_type == FAAC_OBJ_HE_AAC_V1 ? "HE-AAC v1" : "Low Complexity";
             snprintf(szParams, sizeof(szParams), "%uHz %uch | %s | Cutoff: %uHz",
                      info.sample_rate, info.num_channels, aot, info.bandwidth);
@@ -546,13 +547,18 @@ static INT_PTR CALLBACK DialogProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lP
             SendMessage(hOT, CB_SETITEMDATA, idx, (LPARAM)FAAC_OBJ_LC);
             {
                 faac_library_info libinfo = { .struct_size = sizeof(libinfo) };
-                if (faac_get_library_info(&libinfo) == FAAC_OK && (libinfo.flags & FAAC_LIB_SBR)) {
+                uint32_t built = faac_get_library_info(&libinfo) == FAAC_OK ? libinfo.flags : 0;
+                if (built & FAAC_LIB_SBR) {
                     idx = SendMessage(hOT, CB_ADDSTRING, 0, (LPARAM)(LPCTSTR)"HE-AAC v1");
                     SendMessage(hOT, CB_SETITEMDATA, idx, (LPARAM)FAAC_OBJ_HE_AAC_V1);
-                    if (libinfo.flags & FAAC_LIB_PS) {
-                        idx = SendMessage(hOT, CB_ADDSTRING, 0, (LPARAM)(LPCTSTR)"HE-AAC v2");
-                        SendMessage(hOT, CB_SETITEMDATA, idx, (LPARAM)FAAC_OBJ_HE_AAC_V2);
-                    }
+                }
+                if (built & FAAC_LIB_PS) {
+                    idx = SendMessage(hOT, CB_ADDSTRING, 0, (LPARAM)(LPCTSTR)"HE-AAC v2");
+                    SendMessage(hOT, CB_SETITEMDATA, idx, (LPARAM)FAAC_OBJ_HE_AAC_V2);
+                }
+                if (built & FAAC_LIB_USAC) {
+                    idx = SendMessage(hOT, CB_ADDSTRING, 0, (LPARAM)(LPCTSTR)"xHE-AAC");
+                    SendMessage(hOT, CB_SETITEMDATA, idx, (LPARAM)FAAC_OBJ_XHE_AAC);
                 }
             }
             SendMessage(hOT, CB_SETCURSEL, 0, 0);

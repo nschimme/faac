@@ -16,7 +16,9 @@
 #ifndef QUANTIZE_H
 #define QUANTIZE_H
 
+#include <limits.h>
 #include "coder.h"
+#include "faac_internal.h"
 
 typedef struct
 {
@@ -58,6 +60,15 @@ enum {
     MINQUAL = 1,
 };
 
+typedef struct
+{
+    float sum;      /* energy summed across group windows */
+    float peak_energy; /* mean of the per-window peak energies */
+#if FAAC_ENCODER_USAC
+    float own;      /* sum before a joint band's masking reference replaces it */
+#endif
+} BandEnergy;
+
 void ResetCoderSections(CoderInfo *coderInfo);
 /* work: SHARED_WORK_LEN */
 int BlocQuant(CoderInfo *coderInfo, float *xr, AACQuantCfg *aacquantCfg, float *work);
@@ -68,5 +79,27 @@ void QuantizeInit(void);
 /* Configure stream-specific masking values after CalcBW has resolved offsets. */
 void QuantizeConfigureMask(AACQuantCfg *cfg, unsigned sample_rate,
                            unsigned long bitrate_per_ch, unsigned channels, int is_he);
+
+#if FAAC_ENCODER_USAC
+/* The quantizer's stages for a coder that plans its own bands (usac.c). */
+
+/* Masking targets of group gnum, whose first window is group_start and whose
+ * lines start at xr. Returns the silence energy of one line. */
+float QuantizeGroupTargets(CoderInfo *coder, const float *xr, int gnum, int group_start,
+                           const AACQuantCfg *cfg, BandEnergy *be, float *target);
+/* QuantizeConfigureMask for USAC at a set rate; without one it is the same. */
+void QuantizeConfigureMaskUsac(AACQuantCfg *cfg, unsigned sample_rate,
+                               unsigned long bitrate_per_ch, unsigned channels, int is_sbr);
+/* The gain exponent that gives a band its target. */
+int QuantizeWantedGain(float target, float energy_per_window, int width);
+/* Smooths and nudges the wanted scalefactors; INT_MIN marks bands not coded. */
+void QuantizeSettleGains(const CoderInfo *coder, int *sel, int n, int base, int last_sf, int nudge);
+/* Quantizes one group's band into out, laid out like xr. Returns the largest
+ * magnitude; *sf receives the absolute scalefactor. */
+int QuantizeBand(const CoderInfo *coder, const float *xr, int gnum, int sfb, int sfac, float peak_energy,
+                 int last_sf, int *out, int *sf);
+/* last_sf before the first coded band. */
+#define SF_CHAIN_UNSET INT_MIN
+#endif
 
 #endif

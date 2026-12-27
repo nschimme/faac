@@ -166,7 +166,7 @@ int faacEncGetDecoderSpecificInfo(faacEncHandle hpEncoder, unsigned char *buf)
     if (hEncoder->pceBodyBits) {
         /* Same PCE as the in-band image, minus the element id; copying it bit
          * by bit keeps a single copy of the field writer. */
-        for (uint32_t i = LEN_SE_ID; i < LEN_SE_ID + hEncoder->pceBodyBits; i++)
+        for (uint32_t i = LEN_SE_ID; i < LEN_SE_ID + (uint32_t)hEncoder->pceBodyBits; i++)
             PutBit(&bs, (hEncoder->pce[i >> 3] >> (7 - (i & 7))) & 1, 1);
         PutBit(&bs, 0, (int)((8 - (bs.currentBit & 7)) & 7));
         PutBit(&bs, 0, 8);
@@ -232,6 +232,11 @@ int faacEncApplyConfig(faacEncStruct* hEncoder)
         }
 #endif
     }
+
+#if FAAC_ENCODER_USAC
+    if (hEncoder->config.aacObjectType == USAC && UsacInit(hEncoder) != 0)
+        return -1;
+#endif
 
     if (IsSBR(hEncoder->config.aacObjectType)
         && hEncoder->sampleRate < HE_MIN_SAMPLE_RATE)
@@ -321,6 +326,11 @@ int faacEncApplyConfig(faacEncStruct* hEncoder)
     // check bandwidth
     if (hEncoder->config.bandWidth < 100)
 		hEncoder->config.bandWidth = 100;
+#if FAAC_ENCODER_USAC
+    /* Every USAC channel writes a band, so short windows need one as well. */
+    if (hEncoder->usac)
+        hEncoder->config.bandWidth = max(hEncoder->config.bandWidth, (unsigned int)hEncoder->sampleRate / (2 * BLOCK_LEN_SHORT) + 1);
+#endif
     if (hEncoder->config.bandWidth > (hEncoder->sampleRate / 2))
 		hEncoder->config.bandWidth = hEncoder->sampleRate / 2;
 
@@ -346,10 +356,16 @@ int faacEncApplyConfig(faacEncStruct* hEncoder)
     /* set quantization quality */
     hEncoder->aacquantCfg.quality = config->quantqual;
     if (IsSBR(hEncoder->config.aacObjectType)) {
+#if FAAC_ENCODER_USAC
+        bool usac = hEncoder->usac != NULL;
+#else
+        bool usac = false;
+#endif
         SBRContext *sCtx = hEncoder->sbrContext;
         unsigned long sbr_bitrate = hEncoder->config.bitRate ? (hEncoder->config.bitRate * hEncoder->numChannels) : ((unsigned long)hEncoder->config.quantqual * 1280);
         if (!SbrContextUpdateConfig(sCtx, hEncoder->numChannels, sbr_bitrate,
-                                    hEncoder->config.aacObjectType, hEncoder->config.bitRate != 0))
+                                    hEncoder->config.aacObjectType, hEncoder->config.bitRate != 0,
+                                    usac))
             return -1;
         /* kx * Fs / (2*64): each QMF band is Fs/(2*SBR_QMF_BANDS_64) Hz wide.
          * Matching core bandwidth to the SBR crossover avoids a gap or overlap. */
@@ -398,13 +414,6 @@ int faacEncApplyConfig(faacEncStruct* hEncoder)
                         CoreChannels(hEncoder->config.aacObjectType, hEncoder->numChannels),
                         IsSBR(hEncoder->config.aacObjectType), sfbOffset, sfbn);
     }
-
-    /* Initialize psychoacoustic state for the resolved core rate. */
-    if (!PsyInit(&hEncoder->gpsyInfo, hEncoder->psyInfo,
-                 CoreChannels(hEncoder->config.aacObjectType, hEncoder->numChannels),
-                 hEncoder->sampleRate, IsSBR(hEncoder->config.aacObjectType)))
-        return -1;
-
     InitElements(hEncoder->elements, &hEncoder->numElements,
                  (int)CoreChannels(hEncoder->config.aacObjectType, hEncoder->numChannels),
                  hEncoder->config.useLfe, (int)hEncoder->config.layout);
@@ -413,10 +422,35 @@ int faacEncApplyConfig(faacEncStruct* hEncoder)
     if (DrcInit(hEncoder) != 0)
         return -1;
 
+#if FAAC_ENCODER_USAC
+    if (hEncoder->usac)
+        UsacConfigure(hEncoder);
+#endif
+
+    /* Initialize psychoacoustic state for the resolved core rate. */
+    if (!PsyInit(&hEncoder->gpsyInfo, hEncoder->psyInfo,
+                 CoreChannels(hEncoder->config.aacObjectType, hEncoder->numChannels),
+                 hEncoder->sampleRate, IsSBR(hEncoder->config.aacObjectType)))
+        return -1;
+#if FAAC_ENCODER_USAC
+    /* Its core is less starved than HE-AAC's: fewer short windows. */
+    if (hEncoder->usac && IsSBR(hEncoder->config.aacObjectType))
+        hEncoder->gpsyInfo.levelRatio = hEncoder->gpsyInfo.dropRatio = USAC_SBR_ATTACK_RATIO;
+#endif
+
     RateControlReset(&hEncoder->rc,
                      CoreChannels(hEncoder->config.aacObjectType, hEncoder->numChannels),
                      CoreBitrate(hEncoder->config.aacObjectType, hEncoder->config.bitRate),
                      hEncoder->sampleRate, hEncoder->config.rateControl == RATE_CBR);
+#if FAAC_ENCODER_USAC
+    if (hEncoder->usac) {
+        /* Its frame sizes swing with every change of block type; the gentler
+         * account forgives part of that and overruns the rate for good. */
+        hEncoder->rc.balanceFrames = 64; /* enough for the pauses in speech */
+        hEncoder->rc.amort = 16;
+        hEncoder->rc.damping = hEncoder->rc.dampingFar = 0.3f;
+    }
+#endif
 
 #if MAX_CHANNELS >= 4
     /* Both the ASC and the in-band repeats copy this image, so it must exist
@@ -618,6 +652,9 @@ int faacEncClose(faacEncHandle hpEncoder)
     }
 
     DrcClose(hEncoder);
+#if FAAC_ENCODER_USAC
+    FreeMemory(hEncoder->usac);
+#endif
 
     FreeMemory(hEncoder);
 
@@ -668,6 +705,12 @@ static int EncodePass(faacEncStruct *hEncoder, CoderInfo *coderInfo, unsigned in
     BitStream bitStream;
     unsigned int channel;
 
+#if FAAC_ENCODER_USAC
+    if (hEncoder->usac) {
+        InitBitStream(&bitStream, outputBuffer, bufferSize);
+        return UsacEncodePass(hEncoder, coderInfo, (int)numChannels, &bitStream);
+    }
+#endif
     for (channel = 0; channel < numChannels; channel++) {
         BlocQuant(&coderInfo[channel], hEncoder->freqBuff[channel],
                   &(hEncoder->aacquantCfg), hEncoder->gpsyInfo.sharedWorkBuffLong);
@@ -726,6 +769,10 @@ static int encodeFrame(faacEncStruct *hEncoder, int flushing, unsigned char *out
             ? CoreBitrate(hEncoder->config.aacObjectType, hEncoder->config.bitRate) < HE_SHORT_ONLY_BITRATE
             : !IsPS(hEncoder->config.aacObjectType)
                 && hEncoder->config.quantqual < HE_SHORT_ONLY_QUANTQUAL);
+#if FAAC_ENCODER_USAC
+    if (hEncoder->usac)
+        shortOnly = false;
+#endif
     hEncoder->gpsyInfo.needBass = shortOnly && !IsPS(hEncoder->config.aacObjectType);
     if (IsPS(hEncoder->config.aacObjectType) && shortOnly)
         shortctl = SHORTCTL_NOLONG;
@@ -909,7 +956,11 @@ static int encodeFrame(faacEncStruct *hEncoder, int flushing, unsigned char *out
 
         if (a)
         {
-                        BlocGroup(a, xa, b, xb, &hEncoder->aacquantCfg);
+            BlocGroup(a, xa, b, xb, &hEncoder->aacquantCfg);
+#if FAAC_ENCODER_USAC
+            if (hEncoder->usac)
+                UsacLimitGroups(hEncoder, a, xa, b, xb);
+#endif
 #ifdef FAAC_STATS
             /* Everything downstream scales with groups.n * sfbn, so this one
              * number covers both the throughput and the bitrate axis. */
@@ -923,6 +974,16 @@ static int encodeFrame(faacEncStruct *hEncoder, int flushing, unsigned char *out
 #endif
         }
     }
+
+#if FAAC_ENCODER_USAC && FAAC_ENCODER_SBR
+    if (hEncoder->usac)
+        UsacLookSparse(hEncoder, coderInfo);
+#endif
+
+#if FAAC_ENCODER_USAC && MAX_CHANNELS >= 2
+    if (hEncoder->usac)
+        UsacMergePair(hEncoder, coderInfo);
+#endif
 
     /* Perform TNS analysis and filtering */
     for (channel = 0; channel < numChannels; channel++) {
@@ -946,7 +1007,8 @@ static int encodeFrame(faacEncStruct *hEncoder, int flushing, unsigned char *out
 
             /* No envelope yet (the first frames) means no basis to reject
                on, so admit and let the LPC gates decide. */
-            if (attack > 0.0f && attack < TNS_ATTACK_MIN) {
+            if ((attack > 0.0f && attack < TNS_ATTACK_MIN && !(FAAC_ENCODER_USAC && coderInfo[channel].tnsInfo.eager))
+                || (FAAC_ENCODER_USAC && coderInfo[channel].empty)) {
                 coderInfo[channel].tnsInfo.tnsDataPresent = 0;
                 continue;
             }
@@ -972,6 +1034,11 @@ static int encodeFrame(faacEncStruct *hEncoder, int flushing, unsigned char *out
     for (channel = 0; channel < numChannels; channel++)
         ResetCoderSections(&coderInfo[channel]);
 
+#if FAAC_ENCODER_USAC
+    if (hEncoder->usac)
+        UsacStereo(hEncoder, coderInfo);
+    else
+#endif
     AACstereo(coderInfo, hEncoder->elements, hEncoder->numElements, hEncoder->freqBuff,
               (float)hEncoder->aacquantCfg.quality/DEFQUAL, &hEncoder->stereoCfg);
 
@@ -1121,9 +1188,23 @@ static int encodeFrame(faacEncStruct *hEncoder, int flushing, unsigned char *out
     g_faacStats.totalQuality += hEncoder->aacquantCfg.quality;
 #endif
 
+#if FAAC_ENCODER_USAC
+    if (hEncoder->usac) {
+        /* The reservoir counts every bit, the average only those chosen. */
+        if (!hEncoder->rc.resMean)
+            payloadBits -= hEncoder->usac->unratedBits;
+        UsacCommit(hEncoder);
+    }
+#endif
+
     /* Adjust quality to get correct average bitrate */
     if (hEncoder->config.bitRate) {
-        if (CodesNoSpectrum(coderInfo, numChannels))
+        int idle = CodesNoSpectrum(coderInfo, numChannels);
+#if FAAC_ENCODER_USAC
+        if (hEncoder->usac)
+            idle = hEncoder->usac->idle;
+#endif
+        if (idle)
             hEncoder->rc.idle++;
         else
             hEncoder->rc.idle = 0;

@@ -47,6 +47,48 @@ static void put_header(const SBRInfo *sbr, BitStream *bs)
     PutBit(bs, header, 21 + 6 * extra2);
 }
 
+#if FAAC_ENCODER_USAC
+static void put_usac_fields(const SBRInfo *sbr, int start, int stop, BitStream *bs)
+{
+    int extra2 = sbr->numEnvFixFix > 1;
+    PutBit(bs, (uint32_t)start, 4);
+    PutBit(bs, (uint32_t)stop, 4);
+    PutBit(bs, 1, 1);           /* extra_1: frequency scale and noise bands */
+    PutBit(bs, (uint32_t)extra2, 1);
+    PutBit(bs, sbr->bs_freq_scale, 2);
+    PutBit(bs, sbr->bs_alter_scale, 1);
+    PutBit(bs, 0, 2);           /* noise_bands */
+    if (extra2) {
+        PutBit(bs, 2, 2);       /* limiter bands */
+        PutBit(bs, 3, 2);       /* limiter gains, see put_header() */
+        PutBit(bs, 1, 1);       /* interpol_freq */
+        PutBit(bs, 1, 1);       /* no smoothing */
+    }
+}
+
+/* What frames use by default. */
+void SbrWriteUsacConfig(const SBRInfo *sbr, BitStream *bs)
+{
+    PutBit(bs, 0, 3); /* no harmonic transposition, inter-TES, prediction */
+    put_usac_fields(sbr, sbr->bs_start_freq, sbr->bs_stop_freq, bs);
+}
+
+static void put_usac_header(const SBRInfo *sbr, const SbrFrameData *fd, BitStream *bs, int independent)
+{
+    /* The layout only changes with an independent frame. */
+    if (!independent) {
+        PutBit(bs, 0, 1);
+        return;
+    }
+    PutBit(bs, SBR_AMP_RES, 1);
+    PutBit(bs, SBR_XOVER_BAND, 4);
+    PutBit(bs, 0, 1);           /* no pre-flattening */
+    PutBit(bs, !fd->startFreq, 1); /* default header */
+    if (fd->startFreq)
+        put_usac_fields(sbr, fd->startFreq, fd->stopFreq, bs);
+}
+#endif
+
 static void put_grid(const SbrFrameData *fd, BitStream *bs)
 {
     int num_env = fd->numEnvelopes;
@@ -94,6 +136,27 @@ static int code_deltas(const int8_t *values, const int8_t *previous, int count, 
     return 0;
 }
 
+#if FAAC_ENCODER_USAC
+/* An odd difference lies between two balances. The one a delta of 0 codes, in
+ * time or else along the bands, is as good and saves bits. */
+static void settle_balance(SBRInfo *sbr, const SbrFrameData *fd, int ch0, int pan)
+{
+    const SbrEnvRef *last = &sbr->ch[ch0 + 1].ref[~sbr->frameCount & 1];
+    const int8_t *before = last->nb && last->coupled ? last->env : NULL;
+
+    for (int e = 0; e < fd->numEnvelopes; e++) {
+        int8_t *balance = sbr->cpl[1].envData[e];
+        for (int b = 0; b < fd->numBands; b++) {
+            int d = clamp_int(pan + fd->ch[ch0].envData[e][b] - fd->ch[ch0 + 1].envData[e][b], 0, 2 * pan);
+            int lower = d >> 1;
+            if ((d & 1) && (before ? before[b] == lower : b && balance[b - 1] == lower))
+                balance[b] = (int8_t)lower;
+        }
+        before = balance;
+    }
+}
+#endif
+
 /* Coupled rendition of a pair from the channels' own levels: the level of
  * (L + R) / 2, and the balance L - R at half resolution around its center. */
 static void couple_envelopes(SBRInfo *sbr, const SbrFrameData *fd, int ch0)
@@ -110,6 +173,10 @@ static void couple_envelopes(SBRInfo *sbr, const SbrFrameData *fd, int ch0)
         level[b] = (int8_t)((l > r ? l : r) - (d >= 2) - (!amp && d >= 5));
         balance[b] = (int8_t)((clamp_int(pan + l - r, 0, 2 * pan) + 1) >> 1);
     }
+#if FAAC_ENCODER_USAC
+    if (SbrIsUsac(sbr))
+        settle_balance(sbr, fd, ch0, pan);
+#endif
 }
 
 /* What envelope e of channel ch is coded against in time: the one before it,
@@ -135,7 +202,7 @@ static int choose_dt(const SBRInfo *sbr, const SbrFrameData *fd, const SbrEnvDat
             const int8_t *values = env->envData[e];
             const int8_t *ref = t ? env_ref(sbr, env, ch, e) : values;
             uint32_t bits = t ? 0 : book->start;
-            int i = !t, nb = sbr->numBands;
+            int i = !t, nb = sbr_frame_bands(sbr, fd);
             for (; i < nb; i++) {
                 int d = values[i] - ref[i - !t];
                 if (d < -lav || d > lav) break;
@@ -159,7 +226,7 @@ static int put_channels(SBRInfo *sbr, const SbrFrameData *fd, BitStream *bs, int
                         int sendHeader, int coupled)
 {
     const SbrEnvRef *prev = &sbr->ch[ch0].ref[~sbr->frameCount & 1];
-    int nb = sbr->numBands, n_env = fd->numEnvelopes, n_q = n_env > 1 ? 2 : 1;
+    int nb = sbr_frame_bands(sbr, fd), n_env = fd->numEnvelopes, n_q = n_env > 1 ? 2 : 1;
     /* Time deltas need the previous frame's envelope in the same layout;
      * header frames stay self-contained so a decoder can start there. */
     int noiseLinked = !sendHeader && prev->nb && prev->coupled == coupled;
@@ -172,14 +239,15 @@ static int put_channels(SBRInfo *sbr, const SbrFrameData *fd, BitStream *bs, int
     for (int ch = 0; ch < nch; ch++)
         if ((dt[ch] = choose_dt(sbr, fd, &env[ch], ch0 + ch, linked, book[ch])) < 0) return -1;
 
-    PutBit(bs, 0, 1); /* bs_data_extra */
+    if (!SbrIsUsac(sbr)) PutBit(bs, 0, 1); /* bs_data_extra */
     if (nch == 2) PutBit(bs, coupled, 1); /* bs_coupling */
     for (int ch = 0; ch < ngrid; ch++) put_grid(fd, bs);
     for (int ch = 0; ch < nch; ch++) {
-        for (int e = 0; e < n_env; e++) PutBit(bs, dt[ch] >> e & 1, 1);
-        for (int q = 0; q < n_q; q++) PutBit(bs, q | noiseLinked, 1);
+        int implied = SbrIsUsac(sbr) && sendHeader; /* the first of each */
+        for (int e = implied; e < n_env; e++) PutBit(bs, dt[ch] >> e & 1, 1);
+        for (int q = implied; q < n_q; q++) PutBit(bs, q | noiseLinked, 1);
     }
-    for (int ch = 0; ch < ngrid; ch++) PutBit(bs, sbr->rich ? SBR_INVF_MODE_RICH : SBR_INVF_MODE, 2);
+    for (int ch = 0; ch < ngrid; ch++) PutBit(bs, sbr_invf_mode(sbr), 2);
     /* Coupled pairs send envelope and noise per channel in turn; otherwise
      * all envelopes come first, then all noise floors. k walks that order:
      * its high bit picks the channel and its low bit envelope or noise when
@@ -201,7 +269,9 @@ static int put_channels(SBRInfo *sbr, const SbrFrameData *fd, BitStream *bs, int
         }
     }
     for (int ch = 0; ch < nch; ch++) PutBit(bs, 0, 1); /* bs_add_harmonic_flag */
-    if (PsIsActive(sbr))
+    if (SbrIsUsac(sbr))
+        ; /* has no extensions */
+    else if (PsIsActive(sbr))
         PsWriteExtension(sbr, fd, bs);
     else
         PutBit(bs, 0, 1); /* bs_extended_data */
@@ -279,6 +349,37 @@ static int SbrWrite(SBRInfo *sbr, const SbrFrameData *fd, BitStream *bs, int id_
     }
     return (fillBytes < 15 ? 7 : 15) + fillBytes * 8;
 }
+
+#if FAAC_ENCODER_USAC
+int SbrWriteUsacFrame(SBRContext *sCtx, BitStream *bs, int nch, int ch0, int independent)
+{
+    /* Room for 2 channels of 4 envelopes of 64 bands at 20 bits plus fields. */
+    enum { DRY_RUN_CAPACITY = 2048 };
+    const SbrFrameData *fd = sCtx->frameFIFO[(sCtx->frameHead + 1) % SBR_FRAME_FIFO];
+    SBRInfo *sbr = sCtx->sbrInfo;
+    uint32_t start = bs->currentBit;
+    int coupled = 0, best = INT_MAX;
+
+    if (!sbr->headerDecided) {
+        sbr->frameCount++;
+        sbr->headerDecided = 1;
+    }
+    put_usac_header(sbr, fd, bs, independent);
+    if (nch == 2) {
+        couple_envelopes(sbr, fd, ch0);
+        for (int pass = 0; pass < 2; pass++) {
+            BitStream dry;
+            InitBitStream(&dry, NULL, DRY_RUN_CAPACITY);
+            if (put_channels(sbr, fd, &dry, nch, ch0, independent, pass) == 0 && (int)dry.currentBit <= best) {
+                best = (int)dry.currentBit;
+                coupled = pass;
+            }
+        }
+    }
+    put_channels(sbr, fd, bs, nch, ch0, independent, coupled);
+    return (int)(bs->currentBit - start);
+}
+#endif
 
 int SbrContextGetBits(SBRContext *sCtx, BitStream *bs, const AACElement *elem, int aacObjectType)
 {

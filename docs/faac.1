@@ -80,6 +80,12 @@ Force the AAC profile:
 .B he-v2
 (HE-AAC v1 plus Parametric Stereo; requires stereo input and an encoder built with
 .BR encoder-ps=true ),
+.B xhe-aac
+(USAC; requires an encoder built with
+.BR encoder-usac=true ,
+needs MP4 or raw output, takes mono or stereo input and is
+never chosen by
+.BR auto ),
 or
 .B auto
 (default), which selects LC or HE-AAC v1 from the bitrate and sample rate:
@@ -93,13 +99,15 @@ bitrates up to the sample-rate-dependent PS ceiling.
 (Alias:
 .BR --object-type ;
 accepts
-.B he-aac-v1
-and
+.BR he-aac-v1 ,
 .B he-aac-v2
-as aliases for
-.B he-v1
 and
-.BR he-v2 ).
+.B usac
+as aliases for
+.BR he-v1 ,
+.B he-v2
+and
+.BR xhe-aac ).
 .TP
 .BR --stereo-mode\ <\fImode\fP>
 Stereo coding mode:

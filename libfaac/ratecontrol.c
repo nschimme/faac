@@ -23,6 +23,7 @@
 #include "stats.h"
 
 #define RC_DAMPING_FACTOR      0.6f   /* Control loop damping */
+#define RC_DAMPING_FAR         0.85f  /* ... with the account far off center */
 
 /* AIM banks against slightly under the nominal frame budget, so the average
  * comes out a ceiling rather than a midpoint. AMORT spreads the balance over
@@ -54,6 +55,13 @@
    end that many bits over budget, empty caps the first frame at the mean. */
 #define RC_RESERVOIR_START     0.5f
 
+/* xHE-AAC sets its own values; a build without it has only the constants. */
+#if FAAC_ENCODER_USAC
+#define RC_TUNED(rc, field, constant) ((rc)->field)
+#else
+#define RC_TUNED(rc, field, constant) (constant)
+#endif
+
 void RateControlReset(RateControl *rc, unsigned int numChannels,
                       unsigned long bitRate, unsigned long sampleRate, int cbr)
 {
@@ -66,6 +74,12 @@ void RateControlReset(RateControl *rc, unsigned int numChannels,
     /* Negative means "no frame seen yet"; the first frame seeds the average
        rather than dragging it up from zero over the whole time constant. */
     rc->sbrBitsAcc = -1;
+#if FAAC_ENCODER_USAC
+    rc->amort = RC_BALANCE_AMORT;
+    rc->balanceFrames = RC_BALANCE_FRAMES;
+    rc->damping = RC_DAMPING_FACTOR;
+    rc->dampingFar = RC_DAMPING_FAR;
+#endif
 
     /* The reservoir is the decoder buffer (AAC_MAX_BITS_PER_CH per channel)
        refilled at the mean rate. ABR/VBR leave resMean 0: no cap, no floor,
@@ -190,7 +204,7 @@ float RateControlUpdate(RateControl *rc, int payloadBits,
        Without stuffing a different aim only moves bits between frames. */
     int coreTarget = (int)(desbits * RC_BALANCE_AIM) - sbrCharge;
     if (reservoir && rc->stuffedBits > 0 && rc->resFill > rc->resCap / 2)
-        coreTarget += (rc->resFill - rc->resCap / 2) / RC_BALANCE_AMORT;
+        coreTarget += (rc->resFill - rc->resCap / 2) / RC_TUNED(rc, amort, RC_BALANCE_AMORT);
     int coreBits = totalBits - sbrBits;
     /* No quality fills a pause, so its bits are not charged to the balance but
        saved for the frames after it. CBR has the reservoir for that. */
@@ -208,7 +222,7 @@ float RateControlUpdate(RateControl *rc, int payloadBits,
         coreTarget += spend;
     }
     int lend;
-    int bound = RC_BALANCE_FRAMES * desbits;
+    int bound = RC_TUNED(rc, balanceFrames, RC_BALANCE_FRAMES) * desbits;
     int diff = coreTarget - coreBits;
     rc->balance += diff;
     if (rc->balance > bound)
@@ -220,7 +234,7 @@ float RateControlUpdate(RateControl *rc, int payloadBits,
        complex frame overspend, a debt holds the next frames under budget
        until it is repaid. Amortizing is what keeps a deep balance from being
        worked off in one lurch. */
-    lend = rc->balance / RC_BALANCE_AMORT;
+    lend = rc->balance / RC_TUNED(rc, amort, RC_BALANCE_AMORT);
 
     int floored = 0;
     int capped = 0;
@@ -253,10 +267,10 @@ float RateControlUpdate(RateControl *rc, int payloadBits,
 
     /* Stiffer damping when the account is far off center. Removing this
        and the deadband below costs 16 kHz speech MOS under ABR. */
-    float damping = RC_DAMPING_FACTOR;
+    float damping = RC_TUNED(rc, damping, RC_DAMPING_FACTOR);
     float fillRatio = 0.5f + 0.5f * (float)rc->balance / (float)bound;
     if (fillRatio < 0.25f || fillRatio > 0.75f)
-        damping = 0.85f;
+        damping = RC_TUNED(rc, dampingFar, RC_DAMPING_FAR);
 #ifdef FAAC_STATS
     {
         float fillPct = fillRatio * 100.0f;

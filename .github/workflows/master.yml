@@ -105,7 +105,7 @@ jobs:
               os: ubuntu-latest,
               compiler: gcc,
               shell: bash,
-              options: -Dconst-tables=true -Dencoder-ps=true,
+              options: -Dconst-tables=true -Dencoder-ps=true -Dencoder-usac=true,
             }
           - {
               name: Linux GCC (DAB disabled),
@@ -363,10 +363,13 @@ jobs:
           build-cmake-consumer-static/consumer.exe
           if ($LASTEXITCODE -ne 0) { throw 'Static-switch CMake consumer failed' }
 
-          meson setup build-static "-Dprefix=${{ github.workspace }}/temp-static" -Ddefault_library=static -Dfrontend=false
+          # The packages leave out xHE-AAC encoding; this build tests it.
+          meson setup build-static "-Dprefix=${{ github.workspace }}/temp-static" -Ddefault_library=static -Dfrontend=false -Dencoder-usac=true
           if ($LASTEXITCODE -ne 0) { throw 'Static meson setup failed' }
           meson install -C build-static
           if ($LASTEXITCODE -ne 0) { throw 'Static meson install failed' }
+          meson test -C build-static --print-errorlogs --timeout-multiplier 4
+          if ($LASTEXITCODE -ne 0) { throw 'Static Meson tests failed' }
           cmake -G Ninja -S tests/cmake-consumer -B build-cmake-static -DCMAKE_PREFIX_PATH="${{ github.workspace }}/temp-static"
           if ($LASTEXITCODE -ne 0) { throw 'Static CMake configure failed' }
           cmake --build build-cmake-static
@@ -457,7 +460,7 @@ jobs:
 
       - name: Build fuzz harnesses
         run: |
-          CC=clang meson setup build -Dencoder-ps=true -Db_sanitize=address,undefined \
+          CC=clang meson setup build -Dencoder-ps=true -Dencoder-usac=true -Db_sanitize=address,undefined \
               -Db_lundef=false -Db_lto=false --buildtype=plain '-Dc_args=-fsanitize=fuzzer-no-link -g -O1' \
               -Dfuzzing-engine=-fsanitize=fuzzer
 
@@ -523,7 +526,7 @@ jobs:
           sudo apt-get install -y meson ninja-build
 
       - name: Configure sanitizer build
-        run: meson setup build -Db_sanitize=address,undefined -Db_lto=false -Db_lundef=false
+        run: meson setup build -Dencoder-usac=true -Db_sanitize=address,undefined -Db_lto=false -Db_lundef=false
 
       - name: Test
         run: meson test -C build --print-errorlogs --timeout-multiplier 4
@@ -543,7 +546,7 @@ jobs:
           sudo apt-get install -y gcovr meson ninja-build
 
       - name: Configure coverage build
-        run: meson setup build-coverage -Db_coverage=true -Db_lto=false
+        run: meson setup build-coverage -Dencoder-usac=true -Db_coverage=true -Db_lto=false
 
       - name: Build
         run: meson compile -C build-coverage

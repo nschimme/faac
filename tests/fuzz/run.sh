@@ -62,7 +62,7 @@ for t in $targets; do
     case $t in
         fuzz_frontend_wav) max_len=4096 ;;
         fuzz_faad_elements) max_len=1024 ;;
-        fuzz_faac_encode|fuzz_faac_faad_pce) max_len=70000 ;;
+        fuzz_faac_encode|fuzz_faac_faad_pce|fuzz_faac_faad_usac) max_len=70000 ;;
         # A sample must outgrow the splitter's initial buffer to exercise its growth path.
         fuzz_faam_annexb) max_len=300000 ;;
     esac

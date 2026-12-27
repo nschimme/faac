@@ -65,7 +65,7 @@ static int max_sbr_span(int sampleRate)
  * overshoot at some rates. Decoders derive k2 from bs_stop_freq alone (ISO
  * 14496-3 §4.6.18.3.2.1), so the table is rebuilt as the spec defines it:
  * stop_min plus the sf narrowest of 13 geometric steps. */
-static int pick_stop_freq(int sampleRate, int kx, int targetHz, int *k2_out)
+static int pick_stop_freq(int sampleRate, int kx, int targetHz, bool two_region, int *k2_out)
 {
     int temp = (sampleRate < 32000) ? 3000 : (sampleRate < 64000) ? 4000 : 5000;
     int stop_min = ((temp << 8) + (sampleRate >> 1)) / sampleRate;
@@ -82,7 +82,6 @@ static int pick_stop_freq(int sampleRate, int kx, int targetHz, int *k2_out)
     stop_dk[12] = (short)(64 - prev);
     qsort(stop_dk, 13, sizeof(short), cmp_int16);
 
-    int two_region = sampleRate >= SBR_TWO_REGION_MIN_RATE && sampleRate <= SBR_TWO_REGION_MAX_RATE;
     int best = SBR_STOP_FREQ_MIN, best_k2 = stop_min, k2 = stop_min;
     for (int sf = SBR_STOP_FREQ_MIN; sf <= SBR_STOP_FREQ_MAX; sf++) {
         if (sf > 0) k2 += stop_dk[sf - 1];
@@ -150,7 +149,7 @@ int build_freq_table(SBRInfo *sbr)
     return n_master;
 }
 
-SBRInfo *SbrInit(int channels, int sampleRate, unsigned long bitRate)
+SBRInfo *SbrInit(int channels, int sampleRate, unsigned long bitRate, bool usac)
 {
     size_t size = sizeof(SBRInfo) + channels * sizeof(SBRChannel);
     SBRInfo *sbr = (SBRInfo *)AllocMemory(size);
@@ -168,6 +167,11 @@ SBRInfo *SbrInit(int channels, int sampleRate, unsigned long bitRate)
         sbr->oddCos[m] = (float)cos(M_PI_DOUBLE * (2 * m + 1) / 128.0);
         sbr->oddSin[m] = (float)sin(M_PI_DOUBLE * (2 * m + 1) / 128.0);
     }
+#if FAAC_ENCODER_USAC
+    sbr->usac = usac;
+#else
+    (void)usac;
+#endif
     SbrUpdate(sbr, bitRate);
     return sbr;
 }
@@ -185,6 +189,24 @@ void SbrUpdate(SBRInfo *sbr, unsigned long bitRate)
      * and generally inferior to that core. A rich core can afford SBR from
      * about 8 kHz (SBR_RICH_BPS). */
     sbr->bs_start_freq = sbr->rich ? SBR_START_FREQ_RICH : SBR_START_FREQ_DEFAULT;
+    /* In one region a start as low as a starved core's would lose the top. */
+    bool twoRegion = sampleRate >= SBR_TWO_REGION_MIN_RATE && sampleRate <= SBR_TWO_REGION_MAX_RATE;
+#if FAAC_ENCODER_USAC
+    if (SbrIsUsac(sbr)) {
+        int startHz = SBR_USAC_LOW_START_HZ;
+        if (sbr->starved) {
+            startHz = SBR_USAC_STARVED_START_HZ;
+            twoRegion = true;
+        }
+        sbr->numEnvFixFix = 4;
+        if (sbr->sparse)
+            startHz = SBR_USAC_SPARSE_START_HZ;
+        if (sbr->sparse || (rate_per_ch < SBR_USAC_LOW_START_BPS && sampleRate <= SBR_TWO_REGION_MAX_RATE))
+            for (sbr->bs_start_freq = 0; sbr->bs_start_freq < 15
+                 && compute_kx(sampleRate, sbr->bs_start_freq) * sampleRate < startHz * 2 * SBR_QMF_BANDS_64;)
+                sbr->bs_start_freq++;
+    }
+#endif
     /* Log-spaced envelope bands, fewer per octave while bits are scarce:
      * what they save, rate control hands to the core. */
     sbr->bs_freq_scale = (rate_per_ch >= SBR_FREQ_SCALE_COARSE_BPS) ? 3 : 2;
@@ -196,18 +218,40 @@ void SbrUpdate(SBRInfo *sbr, unsigned long bitRate)
      * there's no reason to stop short of what's audible. */
     sbr->bs_stop_freq = pick_stop_freq(sampleRate, sbr->kx,
                                        (rate_per_ch < SBR_NARROW_STOP_BPS && sampleRate > SBR_NARROW_STOP_MIN_RATE) ? SBR_STOP_FREQ_TARGET_NARROW_HZ : SBR_STOP_FREQ_TARGET_HZ,
+                                       twoRegion,
                                        &sbr->k2);
 
     build_freq_table(sbr);
 }
 
+#if FAAC_ENCODER_USAC
+unsigned int SbrNextXOverBandwidth(const SBRContext *sbrCtx)
+{
+    const SbrFrameData *fd = sbrCtx->frameFIFO[(sbrCtx->frameHead + 2) % SBR_FRAME_FIFO];
+    return (unsigned int)(fd->kx * sbrCtx->fullSampleRate / (2 * SBR_QMF_BANDS_64));
+}
+#endif
+
 void SbrEnd(SBRInfo *sbr)
 {
     if (!sbr) return;
-#if FAAC_ENCODER_PS
+#if FAAC_PARAMETRIC
     FreeMemory(sbr->stereo);
 #endif
     FreeMemory(sbr);
+}
+
+static void sbr_note_layout(const SBRInfo *sbr, SbrFrameData *fd)
+{
+#if FAAC_ENCODER_USAC
+    fd->numBands = (uint8_t)sbr->numBands;
+    fd->kx = (uint8_t)sbr->kx;
+    fd->startFreq = sbr->starved || sbr->sparse ? sbr->bs_start_freq : 0;
+    fd->stopFreq = sbr->bs_stop_freq;
+#else
+    (void)sbr;
+    (void)fd;
+#endif
 }
 
 /* What analyzing a silent frame yields. Needed because zeroed memory is not a
@@ -280,10 +324,12 @@ unsigned int SbrContextGetXOverBandwidth(SBRContext *sbrCtx)
                            (2 * SBR_QMF_BANDS_64));
 }
 
-int SbrContextUpdateConfig(SBRContext *sCtx, int channels, unsigned long bitrate, int aacObjectType, int rateLimited)
+int SbrContextUpdateConfig(SBRContext *sCtx, int channels, unsigned long bitrate, int aacObjectType, int rateLimited, bool usac)
 {
-    sCtx->sbrInfo = SbrInit(channels, sCtx->fullSampleRate, bitrate);
+    sCtx->sbrInfo = SbrInit(channels, sCtx->fullSampleRate, bitrate, usac);
     if (!sCtx->sbrInfo) return 0;
+    for (int i = 0; i < SBR_FRAME_FIFO; i++)
+        sbr_note_layout(sCtx->sbrInfo, sCtx->frameFIFO[i]);
     return PsConfigure(sCtx->sbrInfo, IsPS(aacObjectType), bitrate, rateLimited);
 }
 
@@ -308,8 +354,9 @@ void SbrContextProcessFrame(SBRContext *sCtx, int numChannels, const bool *isLfe
             heHalfRate[channel] = rs->halfRate[channel];
         }
         sbr_frame_silence(fd, numChannels);
+        sbr_note_layout(sCtx->sbrInfo, fd);
 #if FAAC_ENCODER_PS
-        if (PsIsActive(sCtx->sbrInfo)) PsNoteSilence(sCtx->sbrInfo->stereo, PsFrameOf(fd));
+        if (PsIsActive(sCtx->sbrInfo) && !SbrIsUsac(sCtx->sbrInfo)) PsNoteSilence(sCtx->sbrInfo->stereo, PsFrameOf(fd));
 #endif
     } else {
         for (channel = 0; channel < (unsigned int)numChannels; channel++) {
@@ -332,20 +379,33 @@ void SbrContextProcessFrame(SBRContext *sCtx, int numChannels, const bool *isLfe
         int delay = PsIsActive(sCtx->sbrInfo) ? PS_CARRIER_DELAY : 0;
         for (channel = 0; channel < (unsigned int)numChannels; channel++)
             analyzed[channel] = fullPtrs[channel] - delay;
-#if FAAC_ENCODER_PS
+#if FAAC_PARAMETRIC
         if (delay) PsMeasureCarrier(sCtx->sbrInfo->stereo, analyzed);
 #endif
         SbrAnalyze(sCtx->signalAnalysis, analyzed, numChannels, isLfe, 2 * FRAME_LEN, sCtx->sbrInfo, work);
         SbrEncode(sCtx->sbrInfo, fullPtrs, numChannels, isLfe, 2 * FRAME_LEN, sCtx->signalAnalysis, fd);
-#if FAAC_ENCODER_PS
+#if FAAC_PARAMETRIC
         /* The core codes the carrier in place of the left channel. */
-        if (PsIsActive(sCtx->sbrInfo))
+        if (PsIsActive(sCtx->sbrInfo)) {
             PsSpectralDownmix(&sCtx->sbrInfo->stereo->carrier, fullPtrs[0], fullPtrs[1],
                               fullPtrs[0], 2 * FRAME_LEN, work);
+#if FAAC_ENCODER_USAC
+            /* USAC decoders expect the pair's energy in the carrier, not its mean. */
+            if (SbrIsUsac(sCtx->sbrInfo))
+                for (int i = 0; i < 2 * FRAME_LEN; i++)
+                    fullPtrs[0][i] *= (float)M_SQRT2;
+#endif
+        }
 #endif
         /* Dual-rate decimation: produces the halved-rate core signal. */
         Resample(rs, 2 * FRAME_LEN, work);
     }
+#if FAAC_ENCODER_USAC && FAAC_PARAMETRIC
+    if (PsIsActive(sCtx->sbrInfo) && SbrIsUsac(sCtx->sbrInfo)) {
+        int before = (sCtx->frameHead + SBR_FRAME_FIFO - 1) % SBR_FRAME_FIFO;
+        UsacCuesAnalyze(sCtx->sbrInfo->stereo, realPerCh == 0 && flushTick > 1, UsacCuesOf(sCtx->frameFIFO[before]));
+    }
+#endif
 }
 
 /* Dual-rate SBR: the AAC core encodes at Fs/2 while SBR reconstructs the top
@@ -419,7 +479,7 @@ static inline void qmf_band(const SBRInfo *sbr, const float *y, int k, float *re
     *im = Si;
 }
 
-#if FAAC_ENCODER_PS
+#if FAAC_PARAMETRIC
 void SbrQmfAnalysisComplex(SBRInfo *sbr, const float *ovl_pos, float *real, float *imag, int kx, int k2)
 {
     float y[128];
@@ -509,10 +569,12 @@ void SbrEncode(SBRInfo *sbr, float *timeDomain[MAX_CHANNELS], int numChannels, c
     int coreChannels = numChannels;
     if (PsIsActive(sbr)) {
 #if FAAC_ENCODER_PS
-        PsAnalyze(sbr->stereo, PsFrameOf(fd));
+        if (!SbrIsUsac(sbr))
+            PsAnalyze(sbr->stereo, PsFrameOf(fd));
 #endif
         coreChannels = 1;
     }
+    sbr_note_layout(sbr, fd);
     sbr_quantize_envelopes(sbr, coreChannels, isLfe, sa, fd);
 
 #ifdef FAAC_STATS
@@ -524,7 +586,7 @@ void SbrEncode(SBRInfo *sbr, float *timeDomain[MAX_CHANNELS], int numChannels, c
 #if MAX_CHANNELS >= 6
         if (isLfe[ch]) continue;
 #endif
-        g_faacStats.sbrInvfSum += sbr->rich ? SBR_INVF_MODE_RICH : SBR_INVF_MODE;
+        g_faacStats.sbrInvfSum += sbr_invf_mode(sbr);
         g_faacStats.sbrInvfCount++;
     }
 #endif

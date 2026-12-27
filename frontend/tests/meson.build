@@ -59,12 +59,12 @@ if get_option('encoder') and meson.can_run_host_binaries()
         c_args: c_args_list,
         include_directories: ['..', '../..', '../../include', common_inc, '../../tests'],
         link_with: [libfaac_for_frontend, libfrontend, libfaam_for_frontend],
-        dependencies: [frontend_common_dep])
+        dependencies: [frontend_common_dep, libm])
     test_loudness = executable('test_loudness', 'test_loudness.c',
         c_args: c_args_list,
         include_directories: ['..', '../..', '../../include', common_inc],
         link_with: libfrontend,
-        dependencies: [frontend_common_dep, cc.find_library('m', required: false)])
+        dependencies: [frontend_common_dep, libm])
     test('test_unit_faac_loudness', test_loudness)
     test('test_integration_faac_encode_engine', test_encode_engine,
         args: [join_paths(meson.current_build_dir(), 'encode-engine-test.wav'),
@@ -119,7 +119,7 @@ endif
 if get_option('encoder') and get_option('decoder') and meson.can_run_host_binaries()
     test('test_e2e_faac_channel_layout', find_program('python3'),
         args: [files('test_faac_channel_layout.py'), faac, faad,
-               get_option('max-channels').to_string()])
+               get_option('max-channels').to_string(), encoder_usac.to_string()])
     if get_option('max-channels') >= 2 and encoder_sbr and get_option('decoder-sbr')
         test('test_e2e_faad_late_join', find_program('python3'),
             args: [files('test_faad_late_join.py'), faac, faad,
@@ -143,7 +143,7 @@ if get_option('muxer') and get_option('encoder') and get_option('decoder') and m
     # (see test-timeout-multiplier) covers it.
     test('test_e2e_frontend_cli', find_program('python3'),
         args: [files('test_frontend_cli.py'), faac, faam, faad, get_option('max-channels').to_string(),
-               encoder_sbr.to_string(), encoder_ps.to_string()], timeout: 300,
+               encoder_sbr.to_string(), encoder_ps.to_string(), encoder_usac.to_string(), encoder_drc.to_string()], timeout: 300,
             priority: long_test_priority)
     # Spawn-heavy too, so it relies on the scaled limit as well.
     test('test_e2e_faad_frontend', find_program('python3'),

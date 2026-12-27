@@ -111,7 +111,13 @@ enum faac_object_type {
     FAAC_OBJ_LC        = 2,          /* AAC-LC                                       */
     FAAC_OBJ_HE_AAC_V1 = 5,          /* AAC-LC + SBR                                 */
     FAAC_OBJ_HE_AAC_V2 = 29,         /* AAC-LC + SBR + PS  (requires encoder-ps build option) */
-    /* AOT 23 (LD), 39 (ELD), 42 (xHE-AAC/USAC) are intentionally NOT reserved
+    /* xHE-AAC: raw stream format only, at the sample rates 8000 to 96000 Hz
+     * that the format has an index for, and mono or stereo only: the profile
+     * ends there and players refuse more. SBR and, for stereo, parametric
+     * stereo are chosen from the bitrate. Needs the encoder-usac build option;
+     * never chosen by FAAC_OBJ_AUTO. */
+    FAAC_OBJ_XHE_AAC   = 42,
+    /* AOT 23 (LD) and 39 (ELD) are intentionally NOT reserved
      * here; each would need its own additive configuration surface. */
     FAAC_OBJ_MAX       = 0x7fffffff
 };
@@ -309,13 +315,14 @@ typedef struct faac_encoder_info {
      * open() returns; copy the bytes if they are needed after this struct.
      * Up to 14 bytes: the eight-channel PCE and the HE-AAC extension add to
      * the 2 to 7 bytes of the other layouts. ADTS MPEG-2 has none (asc_size
-     * is 0). */
+     * is 0). Many USAC configurations do not fit here (asc_size is 0 too):
+     * faac_encoder_asc() returns them all. */
     uint32_t                asc_size;
     uint8_t                 asc[14];
 
     /* Appended after asc so the layout an older caller compiled against is
      * unchanged. */
-    enum faac_drc_profile   drc_profile;      /* resolved DRC profile                              */
+    enum faac_drc_profile   drc_profile;      /* DRC profile in effect; off for USAC          */
     float                   drc_ref_level;    /* resolved program reference level in LUFS          */
 } faac_encoder_info;
 
@@ -336,7 +343,8 @@ typedef struct faac_encoder_info {
 enum faac_library_flag {
     FAAC_LIB_SBR = 1u << 0,         /* HE-AAC v1 (SBR) is compiled in */
     FAAC_LIB_PS  = 1u << 1,         /* HE-AAC v2 (Parametric Stereo) is compiled in */
-    FAAC_LIB_DRC = 1u << 2,         /* Dynamic Range Control support is compiled in */
+    FAAC_LIB_DRC = 1u << 2,         /* Dynamic Range Control for AAC is compiled in */
+    FAAC_LIB_USAC = 1u << 3,        /* USAC (xHE-AAC) is compiled in */
     FAAC_LIB_FLAG_MAX = 0x7fffffff
 };
 

@@ -87,9 +87,9 @@ add_dependencies(faac::faac faac_meson)
 ### Without Meson
 
 Compile every `libfaac/*.c` except `quantize_sse.c` and `ps*.c`, plus `common/fft.c`,
-`common/sbr_tables.c` and `common/sfb_tables.c`, with `common/` and `include/` on the
-include path. Define `PACKAGE`, `PACKAGE_VERSION` and `COMMON_PREFIX=faac_`, and
-`FAAC_BUILDING` for a Windows DLL.
+`common/sbr_tables.c`, `common/sfb_tables.c` and `common/usac_ac_tables.c`, with
+`common/` and `include/` on the include path. Define `PACKAGE`, `PACKAGE_VERSION` and `COMMON_PREFIX=faac_`, and `FAAC_BUILDING` for a
+Windows DLL.
 
 An undefined option macro takes the `meson_options.txt` default, so the build above
 matches a default Meson build:
@@ -101,11 +101,16 @@ matches a default Meson build:
 | `FAAC_ENCODER_SBR` | `encoder-sbr` | 1 |
 | `FAAC_ENCODER_PS` | `encoder-ps` (needs SBR) | 0 |
 | `FAAC_ENCODER_DRC` | `encoder-drc` | 1 |
+| `FAAC_ENCODER_USAC` | `encoder-usac` | 0 |
 | `FAAC_STATS` | `stats` | off |
 | `FAAC_CONST_TABLES` | `const-tables` | off |
 
-To turn a feature off, define its macro as 0 and leave its sources out: `sbr*.c`,
-`resample.c` and `common/sbr_tables.c` for SBR, `drc.c` and `drc_analyzer.c` for DRC.
+To turn a feature off, define its macro as 0 and leave its sources out:
+
+- SBR: `sbr*.c`, `resample.c` and `common/sbr_tables.c`
+- DRC: `drc.c` and `drc_analyzer.c`
+- USAC: `usac*.c` and `common/usac_ac_tables.c`
+
 To turn PS on, define `FAAC_ENCODER_PS=1` and add `ps.c` and `ps_huff_tables.c`.
 Check the result with `faac_get_library_info()`.
 
@@ -116,7 +121,8 @@ Check the result with `faac_get_library_info()`.
 | AAC-LC | Every build; 1024 samples/channel per frame |
 | HE-AAC v1 | Dual-rate SBR; needs `encoder-sbr`; input at least 32000 Hz; 2048 samples/channel per frame |
 | HE-AAC v2 | SBR + Parametric Stereo; needs `encoder-ps`, stereo input, input at least 32000 Hz; 2048 samples/channel per frame |
-| MAIN, SSR, LTP, LD, ELD, USAC | Unsupported |
+| xHE-AAC (USAC) | Needs `encoder-usac`; mono or stereo, RAW only; see [xHE-AAC](#xhe-aac) |
+| MAIN, SSR, LTP, LD, ELD | Unsupported |
 | ADTS | The library writes each frame's header |
 | RAW | One access unit per frame; the MPEG-4 ASC is available separately |
 | MP4/M4A | Mux outside the library from RAW frames and the ASC |
@@ -145,7 +151,20 @@ that the returned `struct_size` covers `flags` before reading it.
 - `FAAC_LIB_PS` is set only when PS and SBR are both built; otherwise
   `FAAC_OBJ_HE_AAC_V2` returns `FAAC_ERR_UNSUPPORTED`.
 - `FAAC_LIB_DRC` is clear with `-Dencoder-drc=false`. There, a nonzero
-  `drc_profile` returns `FAAC_ERR_UNSUPPORTED`.
+  `drc_profile` returns `FAAC_ERR_UNSUPPORTED`, except with
+  `FAAC_OBJ_XHE_AAC`.
+
+### xHE-AAC
+
+Open with `object_type = FAAC_OBJ_XHE_AAC`; AUTO never picks it.
+
+- **Input:** mono or stereo, at a standard sample rate from 8000 Hz.
+- **ASC:** read it with `faac_encoder_asc()`. Many do not fit `info.asc`.
+- **SBR and Parametric Stereo:** used at low bitrates with `encoder-sbr` and input of
+  at least 32000 Hz. `encoder-ps` is not needed.
+- **One sound in both channels:** at up to 32 kbit/s it is coded as one signal at two
+  levels, which drops a delay between them. `stereo_mode` `MS` avoids that.
+- **DRC:** nothing is written, and `faac_encoder_get_info()` reports `FAAC_DRC_OFF`.
 
 ## Using the API
 
@@ -216,7 +235,7 @@ passed unchanged (sample rate, rate control, peak rate) are not repeated.
 | `input_format` | `FAAC_INPUT_16BIT` | See [Defaults and PCM input](#defaults-and-pcm-input) |
 | `short_control` | `FAAC_SHORTCTL_NORMAL` | `NORMAL`, `NOSHORT` (long only) or `NOLONG` (short only) |
 | `channel_layout` | `FAAC_LAYOUT_AAC` | See [Channel order](#channel-order) |
-| `drc_profile` | `FAAC_DRC_OFF` | `FILM`, `FILM_LIGHT`, `MUSIC`, `MUSIC_LIGHT` or `SPEECH` write `dynamic_range_info`; any other nonzero value is `FAAC_ERR_INVALID_ARGUMENT`, and every nonzero value is `FAAC_ERR_UNSUPPORTED` when `FAAC_LIB_DRC` is clear. Decoders apply it only when asked (`faad --drc-cut`, `--drc-boost`, `--drc-target-level`) |
+| `drc_profile` | `FAAC_DRC_OFF` | `FILM`, `FILM_LIGHT`, `MUSIC`, `MUSIC_LIGHT` or `SPEECH` write `dynamic_range_info`; any other nonzero value is `FAAC_ERR_INVALID_ARGUMENT`, and every nonzero value is `FAAC_ERR_UNSUPPORTED` when `FAAC_LIB_DRC` is clear. [xHE-AAC](#xhe-aac) differs. Decoders apply it only when asked (`faad --drc-cut`, `--drc-boost`, `--drc-target-level`) |
 | `drc_ref_level` | -23.0 | How loud the program is, in LUFS, -31.75 to 0.0; written as `prog_ref_level` in 0.25 dB steps with a `drc_profile`. libfaac does not measure it, as it never sees the whole program. Give the real loudness: players that normalize turn the program up or down by any error. Validated in DRC builds only |
 
 ### Resolved info
@@ -226,7 +245,7 @@ returns.
 
 | Field | Meaning |
 |---|---|
-| `frame_samples` | Samples/channel per frame: 1024 LC, 2048 HE-AAC |
+| `frame_samples` | Samples/channel per frame: 1024 LC, 2048 HE-AAC; USAC: 2048 with SBR, 1024 without |
 | `max_output_bytes` | Upper bound for one `encode()` call's output; size the output buffer from it |
 | `object_type` | The type in effect; `FAAC_OBJ_AUTO` is resolved |
 | `stream_format` | The format in effect; HE-AAC forces MPEG-4 |
@@ -235,7 +254,7 @@ returns.
 | `quality` | Quantizer quality: your value in VBR; in ABR/CBR the starting point, derived from `bit_rate` (100 when you set `bandwidth` explicitly) |
 | `encoder_delay` | Priming in samples/channel; see [Gapless output](#gapless-output) |
 | `asc_size`, `asc[14]` | AudioSpecificConfig; `asc_size` is 0 for MPEG-2 ADTS |
-| `drc_profile`, `drc_ref_level` | The DRC settings in effect; zero in a build without `FAAC_LIB_DRC` |
+| `drc_profile`, `drc_ref_level` | The DRC settings in effect; the profile is `FAAC_DRC_OFF` where nothing is written |
 
 ### Object types
 
@@ -246,6 +265,7 @@ returns.
 | `FAAC_OBJ_LC` (2) | AAC-LC |
 | `FAAC_OBJ_HE_AAC_V1` (5) | AAC-LC core + SBR |
 | `FAAC_OBJ_HE_AAC_V2` (29) | + Parametric Stereo; `FAAC_ERR_UNSUPPORTED` without PS |
+| `FAAC_OBJ_XHE_AAC` (42) | [xHE-AAC](#xhe-aac); `FAAC_ERR_UNSUPPORTED` without USAC or above two channels |
 | `FAAC_OBJ_AUTO` (0) | Library picks the type; see the rules below |
 
 `FAAC_OBJ_AUTO` currently resolves like this (per-channel rate = `bit_rate` / `channels`),
@@ -260,9 +280,8 @@ and `get_info()` reports the result:
   those ceilings but under 8000 it stays HE-AAC v1 instead of falling to LC.
 - **LC** otherwise.
 
-An explicit `FAAC_OBJ_LC`, `FAAC_OBJ_HE_AAC_V1` or `FAAC_OBJ_HE_AAC_V2` is never
-overridden. These thresholds are tuned values and may change between releases; set the
-type explicitly if you need it fixed.
+An explicit object type is never overridden. These thresholds are tuned values and may
+change between releases; set the type explicitly if you need it fixed.
 
 For HE-AAC the SBR core runs at half the input rate and codes 2048-sample
 frames, so `frame_samples` is 2048. `faac_params.sample_rate` is still the full
@@ -496,8 +515,8 @@ not guarantees:
   buffer.
 - Shared tables are separate from the heap. Writable ones are built at first open
   and stay in static storage; measure static storage on your target.
-- Encoding takes 2 to 3 KiB of stack on an ESP32-S3, for AAC-LC and HE-AAC alike, so
-  the default main task of ESP-IDF (3.5 KiB) can encode. Add what your own code needs:
+- Encoding takes 2 to 3 KiB of stack on an ESP32-S3, for AAC-LC, HE-AAC and xHE-AAC
+  alike, so the default main task of ESP-IDF (3.5 KiB) can encode. Add what your own code needs:
   an overflow can surface later as heap corruption, as in `faac_encoder_close()`.
 - `-Dconst-tables=true` stores those tables as constant data instead. That frees
   about 20 KB of static RAM for about 20 KB more flash, and the first open no longer

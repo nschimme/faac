@@ -131,7 +131,7 @@ void SbrAnalyze(SignalAnalysis *sa, float *fullPtrs[], int nch, const bool *isLf
     }
 
     if (sbr) {
-#if FAAC_ENCODER_PS
+#if FAAC_PARAMETRIC
         if (PsIsActive(sbr)) {
             SbrStereo *stereo = sbr->stereo;
             const float *left = fullPtrs[0] - SBR_QMF_HIST_LEN, *right = fullPtrs[1] - SBR_QMF_HIST_LEN;
@@ -159,12 +159,19 @@ void SbrAnalyze(SignalAnalysis *sa, float *fullPtrs[], int nch, const bool *isLf
                 while (e + 1 < sa->numEnvelopes &&
                        slot >= env_border(sa, e + 1, num_slots)) e++;
                 int p = slot * 4 / num_slots;
-                static const unsigned char edges[13] = {3,4,5,6,7,8,9,11,14,18,23,35,64};
+                static const unsigned char edges20[13] = {3,4,5,6,7,8,9,11,14,18,23,35,64};
+                const unsigned char *edges = edges20;
+                float share = 0.5f; /* of the pair's energy in the carrier */
+#if FAAC_ENCODER_USAC
+                if (SbrIsUsac(sbr)) {
+                    edges = usac_cue_edges;
+                    share = 1.0f;
+                }
+#endif
                 int band = 8;
                 for (int k = 0; k < 64; k++) {
-                    /* The mono carrier preserves mean stereo energy. */
                     sa->ch[0].bandE[e][k] +=
-                        0.5f * (lr[k]*lr[k]+li[k]*li[k]+rr[k]*rr[k]+ri[k]*ri[k]);
+                        share * (lr[k]*lr[k]+li[k]*li[k]+rr[k]*rr[k]+ri[k]*ri[k]);
                     if (k < 3) continue;
                     /* Band edges are monotonic in k. */
                     while (k >= edges[band-7]) band++;

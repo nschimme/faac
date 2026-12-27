@@ -35,13 +35,16 @@ typedef struct DRCInfo {
     int8_t  ref_code;              /* 0.25 dB steps, 0..127 */
 } DRCInfo;
 
+#if FAAC_ENCODER_DRC
 /*
  * Returns the number of bits required for (or written by) dynamic_range_info().
  * If bs is non-NULL, writes the fill_element and dynamic_range_info payload into bs.
  */
 int DrcGetBits(const DRCInfo *drc, BitStream *bs);
+#endif
 
 #if FAAC_ENCODER_DRC
+/* Call after the object type is resolved. */
 int DrcInit(faacEncStruct *hEncoder);
 void DrcProcessFrame(faacEncStruct *hEncoder, float * const *input_pcm, uint32_t samples_per_ch);
 void DrcClose(faacEncStruct *hEncoder);

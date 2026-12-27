@@ -81,7 +81,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     lib.struct_size = sizeof(lib);
     if (faac_get_library_info(&lib) != FAAC_OK || lib.struct_size < sizeof(lib))
         abort();
-    if (lib.flags & ~(FAAC_LIB_SBR | FAAC_LIB_PS | FAAC_LIB_DRC))
+    if (lib.flags & ~(FAAC_LIB_SBR | FAAC_LIB_PS | FAAC_LIB_DRC | FAAC_LIB_USAC))
         abort();
 
     /* A truncated struct cannot describe the baseline layout and must be rejected. */
@@ -95,6 +95,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     if (faac_params_init(&p, sizeof(p)) != FAAC_OK)
         abort();
     flags = take(&c, 4);
+    /* Bit 31 also belongs to the layout, so USAC takes it only from AUTO. */
+    bool usac = flags >> 31 && !(flags >> 2 & 3) && (lib.flags & FAAC_LIB_USAC);
     sel = take(&c, 1);
     p.sample_rate  = (sel & 0x80) ? take(&c, 4) : rates[sel % (sizeof(rates) / sizeof(rates[0]))];
     {
@@ -116,6 +118,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         /* Keep the unsupported-profile rejection path reachable in either build. */
         if (((flags >> 30) & 1) && !(ot == 3 ? ps : (ot == 2 ? sbr : false)))
             p.object_type = ot == 3 ? FAAC_OBJ_HE_AAC_V2 : FAAC_OBJ_HE_AAC_V1;
+        if (usac)
+            p.object_type = FAAC_OBJ_XHE_AAC;
     }
     p.stereo_mode   = (enum faac_stereo_mode)(flags >> 4 & 7);
     p.flags         = ((flags >> 8 & 1) ? FAAC_FLAG_TNS : 0)
@@ -156,8 +160,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
      * 5.1.2. A named layout takes its own channel count unless bit 1 is set, which
      * keeps the mismatch rejection reachable. */
     p.channel_layout = (enum faac_channel_layout)((flags >> 7 & 1) | (flags >> 28 & 1) << 1 |
-                                                  (flags >> 31) << 2);
-    if ((flags >> 24 & 0xf) == 14)
+                                                  (flags >> 31 && !usac) << 2);
+    if ((flags >> 24 & 0xf) == 14 && !usac)
         p.channel_layout = FAAC_LAYOUT_WAV_5_1_2;
     if (p.channel_layout >= FAAC_LAYOUT_WAV_QUAD && p.channel_layout <= FAAC_LAYOUT_WAV_5_1_2 &&
         !((flags >> 1) & 1))
@@ -175,8 +179,13 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         abort();
     }
     /* The resolved DRC state must echo what open() accepted; a build without
-     * DRC accepts only the off profile and reports no level. */
-    if (lib.flags & FAAC_LIB_DRC) {
+     * DRC accepts only the off profile and reports no level. USAC accepts
+     * any and reports whether it is written. */
+    if (info.object_type == FAAC_OBJ_XHE_AAC) {
+        if (info.drc_profile != FAAC_DRC_OFF
+            && (info.drc_profile != p.drc_profile || info.drc_ref_level != p.drc_ref_level))
+            abort();
+    } else if (lib.flags & FAAC_LIB_DRC) {
         if (info.drc_profile != p.drc_profile || info.drc_ref_level != p.drc_ref_level)
             abort();
     } else if (info.drc_profile != FAAC_DRC_OFF) {
@@ -185,7 +194,9 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 
     /* The ASC is built at open; the getter must agree with the info snapshot. */
     if (faac_encoder_asc(enc, &asc, &asc_len) == FAAC_OK) {
-        if (asc_len != info.asc_size || (asc_len && memcmp(asc, info.asc, asc_len) != 0))
+        /* info only holds configurations of up to 14 bytes */
+        uint32_t held = asc_len <= sizeof(info.asc) ? asc_len : 0;
+        if (held != info.asc_size || (held && memcmp(asc, info.asc, held) != 0))
             abort();
         /* AAC-LC ASCs carry the channel count directly, or in a PCE for 8 ch
          * and for the PCE layouts. */

@@ -22,6 +22,8 @@
 
 #define PS_BANDS 20
 #define PS_PHASE_BANDS 11
+/* Stereo bands of the shared analysis: 20 for HE-AAC v2, 28 for USAC. */
+#define PS_ANALYSIS_BANDS 28
 #define PS_LOW_BANDS 10
 #define PS_LOW_PHASE_BANDS 5
 #define PS_LOW_RATE_MAX_BITRATE 16000 /* total bits/s, explicit bitrate only */
@@ -42,8 +44,8 @@ typedef struct PsHybrid {
     int initialized;
 } PsHybrid;
 
-void PsHybridAnalyze(PsHybrid *, float[2][3][44][2], float[2][4][PS_BANDS],
-                     float[4][PS_BANDS], float[4][PS_BANDS], int);
+void PsHybridAnalyze(PsHybrid *, float[2][3][44][2], float[2][4][PS_ANALYSIS_BANDS],
+                     float[4][PS_ANALYSIS_BANDS], float[4][PS_ANALYSIS_BANDS], int);
 
 typedef struct PsCarrier {
     float history[2][256], overlap[256], window[512], invWindowPower[256];
@@ -90,20 +92,23 @@ int PsWrite(const PsFrame *, struct BitStream *, const PsRef *);
 
 /* SBR integration hooks. Disabled builds inline these away and omit PS storage.
  * Carrier and extension hooks require the caller to check PsIsActive first. */
-#if FAAC_ENCODER_PS
+#if FAAC_PARAMETRIC
 /* Allocates the stereo state if the stream needs it; false without memory. */
 bool PsConfigure(struct SBRInfo *, bool, unsigned long, int);
 /* Chooses the mix of a frame from its channels, PS_CARRIER_DELAY samples late. */
 void PsMeasureCarrier(struct SbrStereo *, float *[]);
-void PsAnalyze(struct SbrStereo *, PsFrame *);
-void PsNoteSilence(struct SbrStereo *, PsFrame *);
-void PsWriteExtension(struct SBRInfo *, const struct SbrFrameData *, struct BitStream *);
 #else
 static inline bool PsConfigure(struct SBRInfo *sbr, bool active, unsigned long bitrate, int rateLimited)
 {
     (void)sbr; (void)active; (void)bitrate; (void)rateLimited;
     return true;
 }
+#endif
+#if FAAC_ENCODER_PS
+void PsAnalyze(struct SbrStereo *, PsFrame *);
+void PsNoteSilence(struct SbrStereo *, PsFrame *);
+void PsWriteExtension(struct SBRInfo *, const struct SbrFrameData *, struct BitStream *);
+#else
 static inline void PsWriteExtension(struct SBRInfo *sbr, const struct SbrFrameData *fd, struct BitStream *bs)
 {
     (void)sbr; (void)fd; (void)bs;

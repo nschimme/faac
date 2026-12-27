@@ -3,7 +3,7 @@ quantize_simd_libs = []
 if config_h.get('HAVE_SSE2')
     sse2_flag = (cc.get_argument_syntax() == 'msvc') ? ['/arch:SSE2'] : ['-msse2']
     quantize_sse = static_library('quantize_sse', 'quantize_sse.c',
-        include_directories: ['..', '../include'],
+        include_directories: ['..', '../include', common_inc],
         c_args: c_args + sse2_flag,
         gnu_symbol_visibility: 'hidden',
         override_options: ['b_lto=false'],
@@ -50,12 +50,20 @@ libfaac_src = files(
     'util.h',
 )
 
-encoder_codec_dep = codec_lc_dep
+encoder_codec_dep = [codec_lc_dep]
 if encoder_sbr
     libfaac_src += files('sbr.c', 'sbr_analysis.c', 'sbr_bitstream.c', 'sbr_huff_tables.c', 'resample.c')
-    encoder_codec_dep = codec_dep
-    if encoder_ps
+    encoder_codec_dep = [codec_dep]
+    if encoder_ps or (encoder_usac and get_option('max-channels') >= 2)
         libfaac_src += files('ps.c', 'ps_huff_tables.c', 'ps_huff_tables.h')
+    endif
+endif
+
+if encoder_usac
+    libfaac_src += files('usac.c', 'usac.h', 'usac_ac.h', 'usac_ac_enc.c', 'usac_mps.c')
+    encoder_codec_dep += codec_usac_dep
+    if get_option('max-channels') >= 2
+        libfaac_src += files('usac_stereo.c')
     endif
 endif
 
@@ -68,8 +76,9 @@ libfaac = disabler()
 # The encoder has no DAB+ frames, which take transforms and tables of their own.
 common_args = {
     'include_directories' : ['..', '../include', common_inc],
-    'c_args' : c_args + ['-DCOMMON_PREFIX=faac_', '-DFAAD_DISABLE_DAB'],
-    'dependencies' : [libm, encoder_codec_dep],
+    'c_args' : c_args + ['-DCOMMON_PREFIX=faac_', '-DFAAD_DISABLE_DAB']
+              + (encoder_usac ? [] : ['-DFAAD_DISABLE_USAC']),
+    'dependencies' : [libm] + encoder_codec_dep,
     'link_with' : quantize_simd_libs,
     'install' : true,
     'gnu_symbol_visibility' : 'hidden',
@@ -77,13 +86,16 @@ common_args = {
 
 default_lib = get_option('default_library')
 
-# LTO on the static archive ships unportable compiler bytecode, so keep it off.
+# LTO on an installed archive ships unportable compiler bytecode, so keep it off.
+# With shared libraries the archive is only for frontend-static, which LTO shrinks.
+static_options = default_lib == 'shared' ? [] : ['b_lto=false']
 if default_lib == 'static' or default_lib == 'both' or (get_option('frontend') and get_option('frontend-static'))
     libfaac_static = static_library(
         'faac',
         libfaac_src,
         kwargs : common_args + {
-          'override_options' : ['b_lto=false'],
+          'install' : default_lib != 'shared',
+          'override_options' : static_options,
         },
     )
 endif

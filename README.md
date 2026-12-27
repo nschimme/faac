@@ -4,7 +4,7 @@ FAAC is an LGPL-licensed, dependency-free AAC encoder and decoder suite with a r
 
 ## Key Features
 
-- **Codecs:** MPEG-4 AAC-LC, HE-AAC v1 (SBR), and HE-AAC v2 (PS) encoding and decoding, and xHE-AAC (USAC) decoding.
+- **Codecs:** MPEG-4 AAC-LC, HE-AAC v1 (SBR), HE-AAC v2 (PS), and xHE-AAC (USAC) encoding and decoding. xHE-AAC encoding is a build option.
 - **Formats:** 8 kHz to 96 kHz sample rates, mono up to 7.1 and 5.1.2 surround.
 - **Rate control:** VBR, ABR, and CBR.
 - **Embedded-ready:** No external dependencies; compile-time feature gating keeps binaries small.
@@ -59,7 +59,8 @@ How the tests are organised, and how to run them on other architectures, is in
 | `encoder` | true | Build `libfaac` and the `faac` frontend |
 | `encoder-drc` | true | Dynamic range control metadata generation in `libfaac` (`--drc`) |
 | `encoder-ps` | false | Enable HE-AAC v2 Parametric Stereo encoding; needs `encoder-sbr` |
-| `encoder-sbr` | true | Spectral Band Replication (HE-AAC v1) support in `libfaac`; false builds an LC-only encoder |
+| `encoder-sbr` | true | Spectral Band Replication (HE-AAC v1) support in `libfaac`; false builds an encoder without HE-AAC |
+| `encoder-usac` | false | Enable xHE-AAC (USAC) encoding |
 | `frontend` | true | Build the command-line tools |
 | `frontend-static` | false | Link the frontend executables to the static libraries |
 | `max-channels` | 8 | Maximum number of channels (1-8). A lower limit saves RAM; `libfaad` can still mix wider streams down to it, see `decoder-downmix` |

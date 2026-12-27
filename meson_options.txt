@@ -77,6 +77,11 @@ option('encoder-ps',
     type: 'boolean',
     value: false)
 
+option('encoder-usac',
+    description: 'Enable USAC (xHE-AAC) encoding',
+    type: 'boolean',
+    value: false)
+
 # SBR spectral analysis density: analyze every Nth slot per frame.
 # 1 = full quality (every slot); higher values trade MOS for faster encode.
 # Max 8: above that, both halves of the frame are sampled but the gain is negligible.
@@ -130,7 +135,7 @@ option('fuzzing-engine',
     value: '')
 
 option('encoder-drc', type: 'boolean', value: true,
-    description: 'Enable dynamic range control metadata generation in libfaac')
+    description: 'Enable dynamic range control metadata for AAC in libfaac')
 
 # Test time limits are tuned for a current x86-64/arm64 machine. Emulated,
 # FPU-less and 1990s-era targets (m68k, hppa, alpha, sh4, GNU/Hurd VMs, ...)
