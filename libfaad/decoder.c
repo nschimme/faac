@@ -99,11 +99,6 @@ static const uint8_t config_elements[CFG_COUNT][6] = {
                   EL(EL_TOP, 1) },
 };
 
-/* A configuration 0 stream whose PCE has not arrived yet comes from a writer
- * that signals layouts by PCE, whose 7.1 is front, side, back. */
-static const uint8_t pce_side_back_7_1[5] = {
-    EL(ASC_PCE_FRONT, 0), EL(ASC_PCE_FRONT, 1), EL(ASC_PCE_SIDE, 1), EL(ASC_PCE_BACK, 1), EL(ASC_PCE_LFE, 0) };
-
 /* Gives each element its speakers (a WAVE mask bit per channel) and orders
  * the output by position. A layout whose elements cannot be placed, or two of
  * which would share a speaker, stays in element order with no mask. Two back
@@ -185,7 +180,8 @@ void faad_layout_infer(struct faad_decoder *dec, uint32_t seq)
             want = want << 2 | ((e >> 5) == ASC_PCE_LFE ? ID_LFE : (e >> 4) & 1 ? ID_CPE : ID_SCE);
         }
         if (want == seq) {
-            layout_build(dec, cfg == CFG_7_1 ? pce_side_back_7_1 : config_elements[cfg], n, false);
+            /* A writer that signals layouts by PCE means front, side, back by 7.1. */
+            layout_build(dec, config_elements[cfg == CFG_7_1 ? CFG_7_1_SIDE_BACK : cfg], n, false);
             return;
         }
     }
@@ -288,16 +284,13 @@ static uint32_t downmix_pcm(enum faad_downmix_mode mode, const float *src[], uin
             dm_add(w, tm, c, pair & (pair - 1), 0.5f * DM_K);
             break;
         }
-        case POS_BL: case POS_BR: case POS_SL: case POS_SR: {
-            bool right = p == POS_BR || p == POS_SR, back = p == POS_BL || p == POS_BR;
-            uint32_t alt = back ? (right ? SPK_SR : SPK_SL) : (right ? SPK_BR : SPK_BL);
+        case POS_BL: case POS_BR: case POS_SL: case POS_SR: case POS_TFL: case POS_TFR: {
+            uint32_t alt = p == POS_BL ? SPK_SL : p == POS_BR ? SPK_SR
+                         : p == POS_SL ? SPK_BL : p == POS_SR ? SPK_BR : 0;
             if (tm & alt) dm_add(w, tm, c, alt, 1.0f);
-            else dm_add(w, tm, c, right ? SPK_FR : SPK_FL, DM_K);
+            else dm_add(w, tm, c, p == POS_BR || p == POS_SR || p == POS_TFR ? SPK_FR : SPK_FL, DM_K);
             break;
         }
-        case POS_TFL: case POS_TFR:
-            dm_add(w, tm, c, p == POS_TFL ? SPK_FL : SPK_FR, DM_K);
-            break;
         default:
             break;
         }

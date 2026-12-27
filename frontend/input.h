@@ -20,6 +20,7 @@
 #include <stdlib.h>
 #include <stdint.h>
 #include <stdbool.h>
+#include <faac.h>
 
 #ifdef __cplusplus
 extern "C"
@@ -55,9 +56,9 @@ pcmfile_t *wav_open_read_ex(const char *path, bool rawchans, wav_open_error_t *e
 /* The input order FAAC encodes for a channel count, as WAVE speaker names, or
    NULL for a count it has no layout for. */
 const char *wav_layout_name(uint16_t channels);
-/* True when a WAVE speaker mask lists the speakers of that layout in the
-   order FAAC reads them. A zero mask says nothing and always matches. */
-bool wav_mask_matches_layout(uint16_t channels, uint32_t mask);
+/* Finds the layout whose speakers a WAVE mask lists. False, leaving layout
+   alone, when FAAC has none with that mask and channel count. */
+bool wav_find_layout(uint16_t channels, uint32_t mask, enum faac_channel_layout *layout);
 size_t wav_read_float32(pcmfile_t *sndf, float *buf, size_t num, int *map);
 int wav_close(pcmfile_t *file);
 

@@ -338,25 +338,9 @@ FAACAPI faac_status faac_encoder_open(const faac_params *caller, faac_encoder **
      * faacEncOpen installed. */
 #if MAX_CHANNELS >= 3
     if (config->channel_layout != FAAC_LAYOUT_AAC && config->channels >= 3) {
-        /* The named layouts come first and keep the order of their element
-         * plan: centre first and, but for 5.1.2, LFE last. The rest are by
-         * count. */
+        /* A row per channel count from three up, then one per named layout,
+         * which keeps the order of its element plan. */
         static const uint8_t wav_to_aac[][8] = {
-#if MAX_CHANNELS >= 4
-            {0, 1, 2, 3},                /* quad */
-#endif
-#if MAX_CHANNELS >= 6
-            {2, 0, 1, 3, 4, 5},          /* hexagonal */
-            {2, 0, 1, 4, 5, 3},          /* 6.0: back centre after the sides */
-#endif
-#if MAX_CHANNELS >= 7
-            {2, 0, 1, 4, 5, 6, 3},       /* 6.1 back */
-            {2, 0, 1, 5, 6, 4, 3},       /* 6.1 */
-            {2, 0, 1, 5, 6, 3, 4},       /* 7.0: sides before backs */
-#endif
-#if MAX_CHANNELS >= 8
-            {2, 0, 1, 4, 5, 3, 6, 7},    /* 5.1.2: tops after the LFE */
-#endif
             {2, 0, 1},                   /* 3 channels */
 #if MAX_CHANNELS >= 4
             {2, 0, 1, 3},                /* 4 */
@@ -373,13 +357,25 @@ FAACAPI faac_status faac_encoder_open(const faac_params *caller, faac_encoder **
 #if MAX_CHANNELS >= 8
             {2, 0, 1, 6, 7, 4, 5, 3},    /* 8 */
 #endif
-        };
-        /* The by-count rows follow the named layouts this build has. */
-        const uint8_t *row = wav_to_aac[
 #if MAX_CHANNELS >= 4
-            cfg->layout >= LAYOUT_QUAD ? cfg->layout - LAYOUT_QUAD :
+            {0, 1, 2, 3},                /* quad */
 #endif
-            (MAX_CHANNELS >= 8 ? 7 : MAX_CHANNELS >= 7 ? 6 : MAX_CHANNELS >= 6 ? 3 : MAX_CHANNELS >= 4 ? 1 : 0) + config->channels - 3];
+#if MAX_CHANNELS >= 6
+            {2, 0, 1, 3, 4, 5},          /* hexagonal */
+            {2, 0, 1, 4, 5, 3},          /* 6.0: back centre after the sides */
+#endif
+#if MAX_CHANNELS >= 7
+            {2, 0, 1, 4, 5, 6, 3},       /* 6.1 back */
+            {2, 0, 1, 5, 6, 4, 3},       /* 6.1 */
+            {2, 0, 1, 5, 6, 3, 4},       /* 7.0: sides before backs */
+#endif
+#if MAX_CHANNELS >= 8
+            {2, 0, 1, 4, 5, 3, 6, 7},    /* 5.1.2: tops after the LFE */
+#endif
+        };
+        const uint8_t *row = wav_to_aac[cfg->layout >= LAYOUT_QUAD
+                                        ? MAX_CHANNELS - 2 + cfg->layout - LAYOUT_QUAD
+                                        : config->channels - 3];
         uint32_t i;
         for (i = 0; i < config->channels; i++)
             cfg->channel_map[i] = row[i];

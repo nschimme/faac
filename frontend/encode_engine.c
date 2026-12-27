@@ -495,21 +495,6 @@ static faac_status resolve_object_type(const faac_params *params,
     return st;
 }
 
-/* WAVE layouts that the channel count does not imply. The library signals each
-   so that no speaker is read as another. */
-static enum faac_channel_layout named_layout_for(uint16_t channels, uint32_t mask)
-{
-    /* Side and back spellings share their channel order. */
-    if (channels == 4 && (mask == 0x33 || mask == 0x603)) return FAAC_LAYOUT_WAV_QUAD;
-    if (channels == 6 && mask == 0x137) return FAAC_LAYOUT_WAV_HEXAGONAL;
-    if (channels == 6 && mask == 0x707) return FAAC_LAYOUT_WAV_6_0;
-    if (channels == 7 && mask == 0x13F) return FAAC_LAYOUT_WAV_6_1_BACK;
-    if (channels == 7 && mask == 0x70F) return FAAC_LAYOUT_WAV_6_1;
-    if (channels == 7 && mask == 0x637) return FAAC_LAYOUT_WAV_7_0;
-    if (channels == 8 && (mask == 0x560F || mask == 0x503F)) return FAAC_LAYOUT_WAV_5_1_2;
-    return FAAC_LAYOUT_WAV;
-}
-
 int run_encoding_session_ext(const encode_options_t *opts,
                               const encode_callbacks_t *callbacks)
 {
@@ -616,10 +601,10 @@ int run_encoding_session_ext(const encode_options_t *opts,
                 chanmap = order;
     }
 
-    enum faac_channel_layout named_layout = named_layout_for(num_channels, infile->channel_mask);
-    bool named = named_layout != FAAC_LAYOUT_WAV;
+    enum faac_channel_layout layout = FAAC_LAYOUT_WAV;
+    bool known = wav_find_layout(num_channels, infile->channel_mask, &layout);
 
-    if (num_channels == 7 && !named)
+    if (num_channels == 7 && !known)
         FAIL("Input file %s has 7 channels but no 6.1, 6.1-back or 7.0 mask; name its layout with --channels.\n",
              opts->input_filename);
 
@@ -628,7 +613,7 @@ int run_encoding_session_ext(const encode_options_t *opts,
     params.sample_rate = sample_rate;
     params.channels = num_channels;
     /* Set before anything opens a probe encoder, which validates the layout. */
-    params.channel_layout = named_layout;
+    params.channel_layout = layout;
     params.object_type = opts->object_type;
     params.stereo_mode = opts->joint_mode;
     params.flags = (opts->use_tns ? FAAC_FLAG_TNS : 0) | (opts->use_pns ? FAAC_FLAG_PNS : 0);
@@ -660,7 +645,7 @@ int run_encoding_session_ext(const encode_options_t *opts,
 
     params.bandwidth = opts->bandwidth;
     params.stream_format = opts->container_mp4 ? FAAC_STREAM_RAW : opts->stream_format;
-    if (named_layout == FAAC_LAYOUT_WAV_5_1_2 && params.stream_format != FAAC_STREAM_RAW)
+    if (layout == FAAC_LAYOUT_WAV_5_1_2 && params.stream_format != FAAC_STREAM_RAW)
         FAIL("ADTS cannot signal 5.1.2; write an MP4 file (.m4a) instead.\n");
     if (!opts->container_mp4 && opts->mpeg_version == 2) {
         if (params.stream_format == FAAC_STREAM_ADTS)
@@ -745,7 +730,7 @@ int run_encoding_session_ext(const encode_options_t *opts,
        layout; a --channels list in another order is permuted here, in float. */
     /* A mask that differs is coded by position, which can put a channel on the
        wrong speaker or low-pass it as the LFE, so say so. */
-    if (!named && !wav_mask_matches_layout(num_channels, infile->channel_mask))
+    if (!known && infile->channel_mask && wav_layout_name(num_channels))
         log_msgf(log_cb, user_data, 1,
                  "Warning: the WAVE channel mask 0x%X does not match the %s order FAAC reads for %u channels.%s\n",
                  (unsigned)infile->channel_mask, wav_layout_name(num_channels), (unsigned)num_channels,

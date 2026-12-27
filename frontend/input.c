@@ -26,6 +26,7 @@
 #include "cli_io.h"
 #include "charset.h"
 #include "faac_endian.h"
+#include "bits.h"
 
 #define PCM_32BIT_FLOAT_SCALE 2147483648.0f
 #define INPUT_IO_BUFSIZE 65536
@@ -386,24 +387,6 @@ const char *wav_layout_name(uint16_t channels)
   }
 }
 
-/* Both 5.1 and 5.0 spellings are common: side surrounds (0x60F, 0x607) are
-   what FFmpeg writes, back surrounds (0x3F, 0x37) what most other tools do. */
-bool wav_mask_matches_layout(uint16_t channels, uint32_t mask)
-{
-  if (!mask)
-    return true;
-
-  switch (channels)
-  {
-    case 3: return mask == 0x7;
-    case 4: return mask == 0x107;
-    case 5: return mask == 0x37 || mask == 0x607;
-    case 6: return mask == 0x3F || mask == 0x60F;
-    case 8: return mask == 0x63F;
-    default: return true;
-  }
-}
-
 /* WAVE speaker positions, lowest mask bit first: the order a WAVE file holds
    them in, and so the order the channels are handed to libfaac. */
 static const struct { char name[4]; uint32_t mask; } speakers[] = {
@@ -412,22 +395,28 @@ static const struct { char name[4]; uint32_t mask; } speakers[] = {
     { "TFL", 0x1000 }, { "TFR", 0x4000 }
 };
 
-static const struct { char name[10]; uint32_t mask; } layouts[] = {
-    { "mono", 0x4 }, { "stereo", 0x3 }, { "3.0", 0x7 }, { "4.0", 0x107 },
-    { "quad", 0x33 }, { "5.0", 0x37 }, { "5.1", 0x3F }, { "hexagonal", 0x137 },
-    { "6.0", 0x707 }, { "6.1-back", 0x13F }, { "6.1", 0x70F }, { "7.0", 0x637 },
-    { "7.1", 0x63F }, { "5.1.2", 0x560F }
+/* The layouts FAAC encodes. Some have two spellings, with the surrounds at the
+   side or at the back: for 5.1 and 5.0, FFmpeg writes the side one and most
+   other tools the back one. */
+static const struct { char name[10]; uint16_t mask, alt_mask; uint8_t layout; } layouts[] = {
+    { "mono", 0x4, 0, FAAC_LAYOUT_WAV }, { "stereo", 0x3, 0, FAAC_LAYOUT_WAV },
+    { "3.0", 0x7, 0, FAAC_LAYOUT_WAV }, { "4.0", 0x107, 0, FAAC_LAYOUT_WAV },
+    { "quad", 0x33, 0x603, FAAC_LAYOUT_WAV_QUAD }, { "5.0", 0x37, 0x607, FAAC_LAYOUT_WAV },
+    { "5.1", 0x3F, 0x60F, FAAC_LAYOUT_WAV }, { "hexagonal", 0x137, 0, FAAC_LAYOUT_WAV_HEXAGONAL },
+    { "6.0", 0x707, 0, FAAC_LAYOUT_WAV_6_0 }, { "6.1-back", 0x13F, 0, FAAC_LAYOUT_WAV_6_1_BACK },
+    { "6.1", 0x70F, 0, FAAC_LAYOUT_WAV_6_1 }, { "7.0", 0x637, 0, FAAC_LAYOUT_WAV_7_0 },
+    { "7.1", 0x63F, 0, FAAC_LAYOUT_WAV }, { "5.1.2", 0x560F, 0x503F, FAAC_LAYOUT_WAV_5_1_2 }
 };
 
-/* The side spellings of quad, 5.0 and 5.1, and the back one of 5.1.2, name the
-   same layouts. */
-static bool known_mask(uint32_t mask)
+bool wav_find_layout(uint16_t channels, uint32_t mask, enum faac_channel_layout *layout)
 {
-    if (mask == 0x603 || mask == 0x607 || mask == 0x60F || mask == 0x503F)
-        return true;
+    if (!mask || faac_popcount32(mask) != channels)
+        return false;
     for (size_t i = 0; i < sizeof(layouts) / sizeof(layouts[0]); i++)
-        if (layouts[i].mask == mask)
+        if (layouts[i].mask == mask || layouts[i].alt_mask == mask) {
+            *layout = (enum faac_channel_layout)layouts[i].layout;
             return true;
+        }
     return false;
 }
 
@@ -439,11 +428,9 @@ bool wav_parse_channels(const char *list, uint16_t channels, uint32_t *mask, int
     for (size_t i = 0; i < sizeof(layouts) / sizeof(layouts[0]); i++) {
         if (strcmp(list, layouts[i].name))
             continue;
-        for (uint32_t bits = layouts[i].mask; bits; bits &= bits - 1)
-            count++;
-        if (count != channels)
+        if (faac_popcount32(layouts[i].mask) != channels)
             return false;
-        for (uint32_t c = 0; c < count; c++)
+        for (uint32_t c = 0; c < channels; c++)
             map[c] = (int)c;
         *mask = layouts[i].mask;
         return true;
@@ -463,7 +450,8 @@ bool wav_parse_channels(const char *list, uint16_t channels, uint32_t *mask, int
         if (!*p)
             break;
     }
-    if (count != channels || !known_mask(found))
+    enum faac_channel_layout layout;
+    if (count != channels || !wav_find_layout(channels, found, &layout))
         return false;
 
     count = 0;

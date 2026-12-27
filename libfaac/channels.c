@@ -25,6 +25,16 @@ _Static_assert(TNS_MAX_FILTERS <= (1 << LEN_TNS_NFILTL) - 1,
 _Static_assert(TNS_MAX_ORDER <= (1 << LEN_TNS_ORDERL) - 1,
                "TnsFilterData order exceeds what LEN_TNS_ORDERL bits can encode");
 
+/* Appends an element fed by the next one or two channels; returns the channel after them. */
+static int AddElement(AACElement *elem, ElementID type, uint8_t tag, int ch)
+{
+    elem->type = type;
+    elem->tag = tag;
+    elem->channels[0] = ch++;
+    elem->channels[1] = type == ID_CPE ? ch++ : -1;
+    return ch;
+}
+
 /**
  * Maps input channels to AAC elements (SCE, CPE, LFE), per ISO/IEC 14496-3's
  * channel configuration table: one SCE up front unless exactly 2 channels
@@ -62,54 +72,26 @@ int InitElements(AACElement * __restrict elements, int *numElements, int numChan
         && layout != LAYOUT_QUAD
 #endif
         ) {
-        elements[currentElem].type = ID_SCE;
-        elements[currentElem].tag = sceTag++;
-        elements[currentElem].channels[0] = currentCh++;
-        elements[currentElem].channels[1] = -1;
-
-        currentElem++;
+        currentCh = AddElement(&elements[currentElem++], ID_SCE, sceTag++, currentCh);
         channelsRemaining--;
     }
 
     // CPE groups
-    while (channelsRemaining > 1) {
-        elements[currentElem].type = ID_CPE;
-        elements[currentElem].tag = cpeTag++;
-        elements[currentElem].channels[0] = currentCh++;
-        elements[currentElem].channels[1] = currentCh++;
-
-        currentElem++;
-        channelsRemaining -= 2;
+    for (; channelsRemaining > 1; channelsRemaining -= 2) {
+#if MAX_CHANNELS >= 8
+        if (layout == LAYOUT_5_1_2 && channelsRemaining == 2)
+            currentCh = AddElement(&elements[currentElem++], ID_LFE, 0, currentCh);
+#endif
+        currentCh = AddElement(&elements[currentElem++], ID_CPE, cpeTag++, currentCh);
     }
 
     // Residual SCE
-    if (channelsRemaining == 1) {
-        elements[currentElem].type = ID_SCE;
-        elements[currentElem].tag = sceTag++;
-        elements[currentElem].channels[0] = currentCh++;
-        elements[currentElem].channels[1] = -1;
-
-        currentElem++;
-    }
+    if (channelsRemaining == 1)
+        currentCh = AddElement(&elements[currentElem++], ID_SCE, sceTag++, currentCh);
 
 #if MAX_CHANNELS >= 6
-    if (useLfe) {
-        elements[currentElem].type = ID_LFE;
-        elements[currentElem].tag = 0;
-        elements[currentElem].channels[0] = currentCh++;
-        elements[currentElem].channels[1] = -1;
-        currentElem++;
-    }
-#endif
-#if MAX_CHANNELS >= 8
-    if (layout == LAYOUT_5_1_2) {
-        AACElement lfe = elements[4];
-        elements[4] = elements[3];
-        elements[4].channels[0] = 6;
-        elements[4].channels[1] = 7;
-        elements[3] = lfe;
-        elements[3].channels[0] = 5;
-    }
+    if (useLfe && currentCh < numChannels)
+        AddElement(&elements[currentElem++], ID_LFE, 0, currentCh);
 #endif
 
     *numElements = currentElem;
