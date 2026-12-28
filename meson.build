@@ -15,7 +15,7 @@ project('faac', 'c',
 # SONAMEs 0-2 with other interfaces; the other libraries start at 0.
 library_abi_versions = {
     'FAAC': '3.2.0',
-    'FAAD': '0.0.0',
+    'FAAD': '0.1.0',
     'FAAM': '0.0.0',
     'FAAR': '0.0.0',
 }
