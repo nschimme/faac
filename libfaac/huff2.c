@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <limits.h>
+#include "bits.h"
 #include "coder.h"
 #include "huffdata.h"
 #include "huff2.h"
@@ -32,7 +33,7 @@ static int escape(int x, int *code)
         return 0;
     }
 
-    int preflen = 31 - CountLeadingZeros(x) - 4;
+    int preflen = 31 - faac_clz32((uint32_t)x) - 4;
     int base = 1 << (preflen + 4);
 
     if (code) {

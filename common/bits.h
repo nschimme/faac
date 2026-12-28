@@ -17,6 +17,9 @@
 #define FAAC_BITS_H
 
 #include <stdint.h>
+#ifdef _MSC_VER
+#include <intrin.h>
+#endif
 
 /* Number of set bits. A clear-lowest-bit loop measures smaller than the
  * compiler builtins and their portable fallbacks, and the masks are short. */
@@ -25,6 +28,26 @@ static inline uint32_t faac_popcount32(uint32_t v)
     uint32_t n = 0;
     for (; v; v &= v - 1) n++;
     return n;
+}
+
+/* Zero bits above the highest set bit of v, which must not be 0. */
+static inline int faac_clz32(uint32_t v)
+{
+#if defined(__GNUC__) || defined(__clang__)
+    return __builtin_clz(v);
+#elif defined(_MSC_VER)
+    unsigned long top;
+    _BitScanReverse(&top, v);
+    return 31 - (int)top;
+#else
+    int n = 0;
+    if (v <= 0x0000FFFF) { n += 16; v <<= 16; }
+    if (v <= 0x00FFFFFF) { n += 8; v <<= 8; }
+    if (v <= 0x0FFFFFFF) { n += 4; v <<= 4; }
+    if (v <= 0x3FFFFFFF) { n += 2; v <<= 2; }
+    if (v <= 0x7FFFFFFF) n += 1;
+    return n;
+#endif
 }
 
 #endif

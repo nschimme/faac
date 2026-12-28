@@ -21,6 +21,7 @@
 extern "C" {
 #endif /* __cplusplus */
 
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -36,6 +37,14 @@ static inline int clamp_int(int x, int lo, int hi)
     if (x < lo) return lo;
     if (x > hi) return hi;
     return x;
+}
+
+/* log2 to about 0.01 for x >= 0, for energies on their way to levels. */
+static inline float fast_log2(float x)
+{
+    union { float f; int32_t i; } v = { x };
+    float m = (float)(v.i & 0x7fffff) * (1.0f / (1 << 23));
+    return (float)((v.i >> 23) - 127) + m * (1.3424f - 0.3427f * m);
 }
 
 #ifndef M_PI
@@ -60,7 +69,6 @@ static inline int clamp_int(int x, int lo, int hi)
 
 int GetSRIndex(unsigned int sampleRate);
 unsigned int MaxBitrate(unsigned long sampleRate);
-int CountLeadingZeros(unsigned int x);
 
 #ifdef __cplusplus
 }
