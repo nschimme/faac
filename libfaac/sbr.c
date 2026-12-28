@@ -367,20 +367,6 @@ int SbrContextIsPresent(SBRContext *sCtx)
     return (sCtx && sCtx->sbrInfo) ? 1 : 0;
 }
 
-/* Optimized log2 approximation for energy-to-decibel conversion.
- * Precision is sufficient for the 1.5/3.0 dB envelope quantizer. */
-#define FAST_LOG2_A         1.3424f
-#define FAST_LOG2_B         0.3427f
-#define FAST_LOG2_MANT_NORM (1.0f / (1 << 23))  /* 23-bit mantissa → [0, 1) */
-static inline float fast_log2(float x)
-{
-    union { float f; int32_t i; } vx;
-    vx.f = (float)x;
-    int32_t exp = (vx.i >> 23) & 0xFF;
-    float m = (float)(vx.i & 0x7FFFFF) * FAST_LOG2_MANT_NORM;
-    return (float)(exp - 127) + (float)(m * (FAST_LOG2_A - FAST_LOG2_B * m));
-}
-
 /* 64-band subband analysis using a 64-point complex FFT.
  * Leverages conjugate symmetry to extract two 64-point real-subsequence
  * DFTs from one complex transform, reducing FLOPs by ~50% compared to
