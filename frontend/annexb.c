@@ -203,6 +203,45 @@ const char *annexb_build_config(annexb_codec codec, const uint8_t *data, size_t 
                                 : build_avcc(&sps, &pps, out, out_cap, out_len);
 }
 
+uint32_t annexb_from_config(annexb_codec codec, const uint8_t *config, uint32_t len, uint8_t *out)
+{
+    static const uint8_t start_code[4] = { 0, 0, 0, 1 };
+    /* avcC has a list of SPS and one of PPS, each behind a count. hvcC says how many lists it
+     * has, and each count follows the NAL type; its high byte is 0, as the record is small. */
+    bool hevc = codec == ANNEXB_H265;
+    uint32_t pos = hevc ? 23 : 5, count_end = hevc ? 3 : 1, written = 0;
+    if (len < pos) return 0;
+
+    for (uint32_t lists = hevc ? config[22] : 2; lists; lists--) {
+        if (len - pos < count_end) return 0;
+        pos += count_end;
+        for (uint32_t count = config[pos - 1] & (pos == 6 ? 0x1F : 0xFF); count; count--) {
+            if (len - pos < 2) return 0;
+            uint32_t nal_len = (uint32_t)config[pos] << 8 | config[pos + 1];
+            pos += 2;
+            if (nal_len > len - pos) return 0;
+            memcpy(out + written, start_code, 4);
+            memcpy(out + written + 4, config + pos, nal_len);
+            written += 4 + nal_len;
+            pos += nal_len;
+        }
+    }
+    return written;
+}
+
+bool annexb_sample_has_sps(annexb_codec codec, const uint8_t *sample, uint32_t len)
+{
+    uint8_t mask = codec == ANNEXB_H265 ? 0x7E : 0x1F, sps = codec == ANNEXB_H265 ? 33 << 1 : 7;
+    while (len > 4) {
+        uint32_t nal_len = read_u32_be(sample);
+        if (nal_len > len - 4) break;
+        if (nal_len && (sample[4] & mask) == sps) return true;
+        sample += 4 + nal_len;
+        len -= 4 + nal_len;
+    }
+    return false;
+}
+
 typedef struct {
     bool vcl;
     bool first_slice; /* the slice that opens a picture */

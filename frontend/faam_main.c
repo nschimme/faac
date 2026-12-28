@@ -1088,11 +1088,18 @@ typedef struct {
     adts_params adts;
     uint8_t pce[512]; /* with channel configuration 0, the element the frames must open with */
     uint32_t pce_len;
+    const uint8_t *param_sets; /* of the MP4 header, for samples that do not bring their own */
+    uint32_t param_sets_len;
     bool write_failed;
     bool frame_too_large;
     uint32_t frames;
     uint64_t bytes;
 } demux_output_context;
+
+static annexb_codec video_codec(const faam_track_info *ti)
+{
+    return ti->codec_id == FAAM_CODEC_H265 ? ANNEXB_H265 : ANNEXB_H264;
+}
 
 static bool demux_write_sample(void *user, const faam_frame_loc *loc,
                                const uint8_t *frame, uint32_t frame_bytes)
@@ -1101,6 +1108,8 @@ static bool demux_write_sample(void *user, const faam_frame_loc *loc,
     static const uint8_t annexb_sc[4] = { 0x00, 0x00, 0x00, 0x01 };
 
     if (ctx->track.track_type == FAAM_TRACK_VIDEO) {
+        if (!ctx->frames && ctx->param_sets_len && !annexb_sample_has_sps(video_codec(&ctx->track), frame, frame_bytes))
+            ctx->write_failed |= fwrite(ctx->param_sets, 1, ctx->param_sets_len, ctx->output) != ctx->param_sets_len;
         uint32_t pos = 0;
         while (pos + 4 <= frame_bytes) {
             uint32_t nal_len = ((uint32_t)frame[pos] << 24) | ((uint32_t)frame[pos + 1] << 16) |
@@ -1770,14 +1779,14 @@ static int cmd_demux(int argc, char **argv)
 
     bool is_adts_out = output_format == 2 ||
         (output_format == 0 && (strstr(output_file, ".aac") != NULL || strstr(output_file, ".adts") != NULL));
+    uint8_t cdata[FAAM_CODEC_DATA_MAX];
+    uint32_t cdata_len = 0;
+    faam_status cdata_st = faam_demuxer_get_codec_data(d, ti.track_id, cdata, sizeof(cdata), &cdata_len);
     adts_params adts_p = {0};
     uint8_t adts_pce[512];
     uint32_t adts_pce_len = 0;
     if (is_adts_out && ti.track_type == FAAM_TRACK_AUDIO && ti.codec_id == FAAM_CODEC_AAC) {
-        uint8_t cdata[FAAM_CODEC_DATA_MAX];
-        uint32_t cdata_len = 0;
-        st = faam_demuxer_get_codec_data(d, ti.track_id, cdata, sizeof(cdata), &cdata_len);
-        if (st != FAAM_OK || cdata_len < 2) {
+        if (cdata_st != FAAM_OK || cdata_len < 2) {
             fprintf(stderr, "Error: track %u has no AudioSpecificConfig to build ADTS headers from\n", ti.track_id);
             goto done;
         }
@@ -1798,11 +1807,8 @@ static int cmd_demux(int argc, char **argv)
     }
 
     if (export_asc) {
-        uint8_t cdata[FAAM_CODEC_DATA_MAX];
-        uint32_t cdata_len = 0;
-        st = faam_demuxer_get_codec_data(d, ti.track_id, cdata, sizeof(cdata), &cdata_len);
-        if (st != FAAM_OK) {
-            fprintf(stderr, "Error reading codec data of track %u: %s\n", ti.track_id, faam_strerror(st));
+        if (cdata_st != FAAM_OK) {
+            fprintf(stderr, "Error reading codec data of track %u: %s\n", ti.track_id, faam_strerror(cdata_st));
             goto done;
         }
         FILE *fasc = cli_fopen(export_asc, "wb");
@@ -1835,6 +1841,11 @@ static int cmd_demux(int argc, char **argv)
     demux_output_context output_ctx = { .track = ti, .output = fout,
                                         .adts_output = is_adts_out, .adts = adts_p, .pce_len = adts_pce_len };
     memcpy(output_ctx.pce, adts_pce, adts_pce_len);
+    uint8_t param_sets[2 * FAAM_CODEC_DATA_MAX];
+    if (ti.track_type == FAAM_TRACK_VIDEO && cdata_st == FAAM_OK) {
+        output_ctx.param_sets = param_sets;
+        output_ctx.param_sets_len = annexb_from_config(video_codec(&ti), cdata, cdata_len, param_sets);
+    }
     mux_progress_context progress = {0};
     progress_throttle_reset(&progress.throttle);
     st = faam_engine_demux_track(d, &ti, demux_write_sample, &output_ctx,

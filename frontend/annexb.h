@@ -37,6 +37,13 @@ typedef enum {
 const char *annexb_build_config(annexb_codec codec, const uint8_t *data, size_t len,
                                 uint8_t *out, uint32_t out_cap, uint32_t *out_len);
 
+/* The parameter sets of an avcC or hvcC record, each behind a start code. out has room for
+   2 * len bytes. Returns the bytes written, 0 for a record that is damaged. */
+uint32_t annexb_from_config(annexb_codec codec, const uint8_t *config, uint32_t len, uint8_t *out);
+
+/* Whether a sample, its NAL units behind 4-byte lengths, brings an SPS of its own. */
+bool annexb_sample_has_sps(annexb_codec codec, const uint8_t *sample, uint32_t len);
+
 /* One access unit as the MP4 stores it: every NAL prefixed by its 4-byte big-endian length.
    sample is only valid during the call. Return false to stop. */
 typedef bool (*annexb_sample_fn)(void *user, const uint8_t *sample, uint32_t len, bool key);

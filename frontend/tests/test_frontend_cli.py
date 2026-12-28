@@ -1047,6 +1047,15 @@ def run_all(t, d):
         open(os.path.join(d, "empty.264"), "wb").close()
         r = t.faam_run(["-i", "empty.264", "-o", "vid4.mp4", "--width", "320", "--height", "240"], d)
         check(r.returncode == 1 and no_output(d, "vid4.mp4"), "empty video input is an error")
+        # avc1 samples leave the parameter sets to the header: hide those of the sample behind another type
+        mp4 = read(os.path.join(d, "vid.mp4"))
+        media = mp4.index(b"mdat")
+        open(os.path.join(d, "avc1.mp4"), "wb").write(mp4[:media] + mp4[media:].replace(b"\x67\x42\x00", b"\x6c\x42\x00", 1))
+        t.faam_run(["demux", "avc1.mp4", "-o", "avc1.264"], d)
+        t.faam_run(["demux", "vid.mp4", "-o", "vid.264"], d)
+        sets = sc + b"\x67\x42\x00\x1e\xda\x05\x07\xe8\x40" + sc + b"\x68\xce\x3c\x80"
+        check(read(os.path.join(d, "avc1.264")).startswith(sets + sc + b"\x6c"), "demux writes the parameter sets of the header")
+        check(read(os.path.join(d, "vid.264")).count(b"\x67\x42\x00") == 1, "demux does not repeat parameter sets")
     else:
         print("note: video checks skipped (faam built without muxer-video)")
 
