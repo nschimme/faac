@@ -88,11 +88,14 @@ static void test_same_file(const char *dir)
     assert(!cli_same_file(source, other));
     assert(!cli_same_file(source, missing));
 
-    assert(make_hard_link(source, hard_alias));
-    assert(cli_same_file(source, hard_alias));
-    remove(hard_alias);
+    /* Some filesystems, such as exFAT, have no hard links or symlinks. */
+    if (make_hard_link(source, hard_alias)) {
+        assert(cli_same_file(source, hard_alias));
+        remove(hard_alias);
+    } else {
+        printf("skipped hard link check\n");
+    }
 #ifndef _WIN32
-    /* Symlink creation may be unavailable in restricted or unusual CI filesystems. */
     if (symlink(source, soft_alias) == 0) {
         assert(cli_same_file(source, soft_alias));
         remove(soft_alias);
