@@ -20,6 +20,8 @@
 #include "util.h"
 #include <string.h>
 
+#if FAAC_ENCODER_SBR
+
 /* Envelope border in QMF slots, for binning the per-slot energies. The first
  * envelope also takes slots before tEnv[0] and the last the ones after its
  * end, so no slot's energy is dropped. Computed on demand: an array of them
@@ -203,3 +205,5 @@ void SbrAnalyze(SignalAnalysis *sa, float *fullPtrs[], int nch, const bool *isLf
         }
     }
 }
+
+#endif

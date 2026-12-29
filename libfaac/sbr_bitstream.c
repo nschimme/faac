@@ -27,6 +27,8 @@
 #include "faac_internal.h"
 #include "stats.h"
 
+#if FAAC_ENCODER_SBR
+
 static void put_header(const SBRInfo *sbr, BitStream *bs)
 {
     /* sbr_header(), with extra_1 present: 21 bits, or 27 with extra_2 for the
@@ -301,3 +303,5 @@ int SbrContextGetBits(SBRContext *sCtx, BitStream *bs, const AACElement *elem, i
     }
     return 0;
 }
+
+#endif

@@ -28,6 +28,8 @@
 #include "util.h"
 #include "fft.h"
 
+#if FAAC_ENCODER_PS
+
 /* Energy-weighted coherence-minus-real-ICC above which a frame sends IPD/OPD. */
 #define PS_PHASE_GAP 0.15f
 
@@ -799,4 +801,6 @@ void PsStatsPrint(void)
                 100.0 * g_faacStats.psHeaderFrames / psf);
     }
 }
+#endif
+
 #endif
