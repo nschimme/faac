@@ -30,6 +30,8 @@
 #include "channels.h"
 #include "stats.h"
 
+#if FAAC_ENCODER_SBR
+
 /* SBR master frequency band table (ISO/IEC 14496-3:2005 §4.6.18.3.2). kx/k2 are
  * spec-mandatory: the decoder reconstructs them from the sample rate alone, so
  * these must match its table exactly or the envelope band count desyncs. The
@@ -545,3 +547,5 @@ void SbrEncode(SBRInfo *sbr, float *timeDomain[MAX_CHANNELS], int numChannels, c
 /* SBR bitstream writer. Emits the SBR fill element payload into the bitstream.
  * Replays the write sequence into a counting sink during rate control to
  * ensure accurate bit budget allocation. */
+
+#endif
