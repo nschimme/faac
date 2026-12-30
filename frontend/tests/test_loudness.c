@@ -94,5 +94,17 @@ int main(void)
     CHECK(fabsf(lufs - one) <= 0.2f);
     CHECK(fabsf(peak + 6.0f) <= 0.05f);
     loudness_close(m);
+
+    /* A NaN or an absurd sample counts as silence. */
+    m = loudness_open(48000, 1, 0x4);
+    CHECK(m != NULL);
+    tone(m, 48000, 1, 1, -6.0f, 1);
+    const float bad[] = { NAN, INFINITY, -INFINITY, 1e30f };
+    loudness_add(m, bad, sizeof(bad) / sizeof(bad[0]));
+    tone(m, 48000, 1, 1, -6.0f, 1);
+    CHECK(loudness_result(m, &lufs, &peak));
+    CHECK(fabsf(lufs - one) <= 0.1f);
+    CHECK(fabsf(peak + 6.0f) <= 0.05f);
+    loudness_close(m);
     return 0;
 }

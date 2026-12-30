@@ -346,6 +346,9 @@ def test_drc_warnings(t, d):
 
 def test_xhe_aac(t, d):
     make_wav(os.path.join(d, "xhe.wav"), secs=1.3, sine=True)
+    r = t.run(t.faac, ["--profile", "xhe", "-o", "unknown.m4a", "xhe.wav"], d)
+    check(r.returncode != 0 and b"Unrecognized profile" in r.stderr and no_output(d, "unknown.m4a"),
+          "an unknown profile is refused")
     if not ENCODER_USAC:
         r = t.run(t.faac, ["--profile", "xhe-aac", "-o", "xhe.m4a", "xhe.wav"], d)
         check(r.returncode != 0 and b"-Dencoder-usac=true" in r.stderr, "xHE-AAC names the build option")

@@ -40,6 +40,7 @@ enum { MERGE_WAIT = 20, MERGE_PAUSE = 4 };
 
 /* Coefficients are tenths; past 2 the mid is a poor predictor. */
 enum { ALPHA_LIMIT = 20 };
+_Static_assert(2 * ALPHA_LIMIT <= SF_DELTA, "a step between two alphas must have a code");
 
 /* In nearly mono sound, what the mid cannot predict is left out of bands where
  * it is less than a tenth: at low rates its bits do more for the mid. */
