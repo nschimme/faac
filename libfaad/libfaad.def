@@ -1,0 +1,12 @@
+EXPORTS
+;
+; libfaad public API (faad3.h)
+;
+faad_get_library_info            @1
+faad_config_init                 @2
+faad_decoder_open                @3
+faad_decoder_close               @4
+faad_decoder_get_info            @5
+faad_decoder_flush               @6
+faad_decode_frame                @7
+faad_strerror                    @8

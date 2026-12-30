@@ -59,6 +59,7 @@ if default_lib == 'shared' or default_lib == 'both'
       'version': library_abi_versions['FAAD'],
       'soversion': library_abi_versions['FAAD'].split('.')[0],
       'c_args' : common_args['c_args'] + ['-DFAAD_BUILDING'],
+      'vs_module_defs' : 'libfaad.def',
     }
     # GNU ld version script (ELF only). PE and Mach-O have no symbol versions, so skip them and probe the rest.
     faad_map = meson.current_source_dir() / 'libfaad.map'
