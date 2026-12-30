@@ -374,6 +374,25 @@ codec's priming.
   track. iTunSMPB wins on the first audio track; otherwise each track uses its own
   edit list. Missing data reads as zeros.
 
+### Loudness
+
+`faam_loudness_info` says how loud a whole track is, so players can play every track
+equally loud. The audio stays as it is. It is the `ludt` box, which Apple's tools also
+write and read.
+
+| Field | Flag | Meaning |
+|---|---|---|
+| `program` | `FAAM_LOUDNESS_PROGRAM`, needed | Integrated loudness in LUFS (ITU-R BS.1770), in 0.25 steps |
+| `sample_peak` | `FAAM_LOUDNESS_SAMPLE_PEAK` | Highest sample in dBFS |
+
+- **You measure it.** libfaam only stores the numbers. Leave out what you do not know,
+  as a wrong value makes players turn the track up or down by the error.
+- **Writing:** point `loudness` in the track config at one. It is borrowed until
+  finalize, so you can fill it in after the last frame. A fragmented file needs the
+  values at open.
+- **Reading:** `loudness` and `sample_peak` in `faam_track_info`, when `flags` has
+  `FAAM_TRACK_INFO_LOUDNESS` and `FAAM_TRACK_INFO_SAMPLE_PEAK`.
+
 ### Metadata entries
 
 Metadata is a pointer and count of `faam_metadata_entry`: a 4-byte `key`, 24-bit
@@ -1041,7 +1060,7 @@ and the structs are not a serialization format.
   `faam_muxer_config`, `faam_demuxer_config`, `faam_track_config` and `faam_io` with
   `faam_muxer_config_init()`, `faam_demuxer_config_init()`,
   `faam_track_config_init()` and `faam_io_init()` (pass `sizeof` the struct).
-- `faam_chapter`, `faam_metadata_entry`, `faam_gapless_info` and
+- `faam_chapter`, `faam_metadata_entry`, `faam_gapless_info`, `faam_loudness_info` and
   `faam_muxer_update_params` have no init function: use `{ .struct_size = sizeof(x) }`.
   Set `.struct_size` on every output struct and on nothing else.
 - Initialization stores `min(caller size, library size)` in `struct_size`. That

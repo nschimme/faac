@@ -221,6 +221,24 @@ typedef struct faam_gapless_info {
 } faam_gapless_info;
 #define FAAM_GAPLESS_INFO_BASELINE FAAM_STRUCT_END(faam_gapless_info, total_samples)
 
+/* faam_loudness_info.flags: the fields that hold a value */
+enum faam_loudness_flag {
+    FAAM_LOUDNESS_PROGRAM = 0x1,     /* without it, nothing is written */
+    FAAM_LOUDNESS_SAMPLE_PEAK = 0x2,
+    FAAM_LOUDNESS_FLAG_MAX = 0x7fffffff
+};
+
+/* How loud a track is as a whole, measured per ITU-R BS.1770 (the 'ludt' box). Players
+ * use it to play tracks equally loud; the audio itself is unchanged. Do not guess: a wrong
+ * value is worse than none. A value out of range is stored as the nearest one. */
+typedef struct faam_loudness_info {
+    uint32_t struct_size;
+    uint32_t flags;            /* FAAM_LOUDNESS_* bits */
+    float    program;          /* Integrated loudness in LUFS, -57.75 to 6, stored in 0.25 steps */
+    float    sample_peak;      /* Highest sample in dBFS, -107.96875 to 19.96875, in 1/32 dB steps */
+} faam_loudness_info;
+#define FAAM_LOUDNESS_INFO_BASELINE FAAM_STRUCT_END(faam_loudness_info, sample_peak)
+
 /* Most chapters a file holds: the Nero chpl count is one byte. More is FAAM_ERR_INVALID_ARGUMENT. */
 #define FAAM_MAX_CHAPTERS ((uint32_t)255)
 
@@ -265,6 +283,8 @@ typedef struct faam_track_config {
                                        * non-letter makes it und */
     const uint8_t  *codec_data;       /* Decoder config (AAC ASC / avcC / hvcC payload) */
     const struct faam_gapless_info *gapless; /* Per-track priming/padding for this track's edit list; NULL: the muxer's */
+    const struct faam_loudness_info *loudness; /* Audio tracks; NULL: none. Borrowed until finalize, so
+                                       * a progressive file can get the values after the last frame */
 } faam_track_config;
 #define FAAM_TRACK_CONFIG_BASELINE FAAM_STRUCT_END(faam_track_config, gapless)
 #define FAAM_CODEC_DATA_MAX 1024
@@ -284,6 +304,8 @@ FAAMAPI faam_status faam_track_config_init(faam_track_config *track, uint32_t ca
 /* faam_track_info.flags */
 enum faam_track_info_flag {
     FAAM_TRACK_INFO_INBAND_PARAMS = 0x1, /* avc3/hev1 sample entry */
+    FAAM_TRACK_INFO_LOUDNESS = 0x2,      /* loudness holds a value */
+    FAAM_TRACK_INFO_SAMPLE_PEAK = 0x4,   /* sample_peak holds a value */
     FAAM_TRACK_INFO_FLAG_MAX = 0x7fffffff
 };
 
@@ -306,6 +328,8 @@ typedef struct faam_track_info {
     uint16_t        height;           /* Video height in pixels */
     uint16_t        rotation_degrees; /* tkhd matrix rotation: 0, 90, 180 or 270 clockwise; other matrices read 0 */
     char            language[4];
+    float           loudness;         /* Integrated loudness in LUFS, from the 'ludt' box */
+    float           sample_peak;      /* Highest sample in dBFS, from the same box */
 } faam_track_info;
 #define FAAM_TRACK_INFO_BASELINE FAAM_STRUCT_END(faam_track_info, language)
 

@@ -16,7 +16,7 @@ project('faac', 'c',
 library_abi_versions = {
     'FAAC': '3.2.0',
     'FAAD': '0.1.0',
-    'FAAM': '0.0.0',
+    'FAAM': '0.1.0',
     'FAAR': '0.0.0',
 }
 shared_library_args = {}

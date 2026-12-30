@@ -3,6 +3,8 @@ Unreleased
 	[ Nils Schimmelmann ]
 	* faac and libfaac encode 5.1.2, with two top front speakers, to MP4.
 	  libfaad decodes it, where it refused such files
+	* libfaam writes and reads how loud a track is, so players can play every
+	  track equally loud. faam info shows it
 	* libfaac needs under 3 KiB of stack on an ESP32-S3, where it took up to
 	  10 KiB. That overflowed small tasks, such as the main one of ESP-IDF,
 	  and corrupted the heap. HE-AAC encodes faster, too

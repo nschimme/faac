@@ -139,7 +139,11 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             abort();
         if (ti.struct_size < sizeof(ti))
             abort();
-        if (ti.flags & ~FAAM_TRACK_INFO_INBAND_PARAMS)
+        if (ti.flags & ~(FAAM_TRACK_INFO_INBAND_PARAMS | FAAM_TRACK_INFO_LOUDNESS | FAAM_TRACK_INFO_SAMPLE_PEAK))
+            abort();
+        if ((ti.flags & FAAM_TRACK_INFO_LOUDNESS) && !(ti.loudness >= -57.75f && ti.loudness <= 6.0f))
+            abort();
+        if ((ti.flags & FAAM_TRACK_INFO_SAMPLE_PEAK) && !(ti.sample_peak >= -108.0f && ti.sample_peak < 20.0f))
             abort();
 
         faam_gapless_info track_gap;

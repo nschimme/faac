@@ -754,6 +754,8 @@ static int cmd_info(int argc, char **argv)
         } else if (ti.track_type == FAAM_TRACK_AUDIO) {
             printf("  Sample Rate: %u Hz\n", ti.sample_rate);
             printf("  Channels: %u\n", ti.channels);
+            if (ti.flags & FAAM_TRACK_INFO_LOUDNESS) printf("  Loudness: %.2f LUFS\n", ti.loudness);
+            if (ti.flags & FAAM_TRACK_INFO_SAMPLE_PEAK) printf("  Sample Peak: %.2f dBFS\n", ti.sample_peak);
 
             if (ti.codec_id == FAAM_CODEC_AAC) {
                 uint8_t cdata[FAAM_CODEC_DATA_MAX];
@@ -849,7 +851,7 @@ static void dump_atoms(const uint8_t *buf, uint64_t base, size_t offset, size_t 
         if (memcmp(type, "moov", 4) == 0 || memcmp(type, "trak", 4) == 0 ||
             memcmp(type, "mdia", 4) == 0 || memcmp(type, "minf", 4) == 0 ||
             memcmp(type, "stbl", 4) == 0 || memcmp(type, "udta", 4) == 0 ||
-            memcmp(type, "meta", 4) == 0 || memcmp(type, "ilst", 4) == 0 ||
+            memcmp(type, "meta", 4) == 0 || memcmp(type, "ilst", 4) == 0 || memcmp(type, "ludt", 4) == 0 ||
             memcmp(type, "stsd", 4) == 0 || memcmp(type, "avc1", 4) == 0 ||
             memcmp(type, "hvc1", 4) == 0 || memcmp(type, "mp4a", 4) == 0) {
             size_t sub_off = cur + 8;

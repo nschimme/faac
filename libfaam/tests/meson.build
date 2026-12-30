@@ -42,6 +42,12 @@ test_faam_duplicate_moov = executable('test_faam_duplicate_moov', 'test_faam_dup
   c_args: faam_args + ['-DFAAM_STATIC'])
 test('test_unit_faam_duplicate_moov', test_faam_duplicate_moov)
 
+test_faam_loudness = executable('test_faam_loudness', 'test_faam_loudness.c',
+  include_directories: [libfaam_inc, '..'],
+  link_with: libfaam_static,
+  c_args: faam_args + ['-DFAAM_STATIC'])
+test('test_unit_faam_loudness', test_faam_loudness)
+
 test_faam_nested_containers = executable('test_faam_nested_containers', 'test_faam_nested_containers.c',
   include_directories: [libfaam_inc, '..'],
   link_with: libfaam_static,

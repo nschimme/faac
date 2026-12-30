@@ -226,6 +226,33 @@ static void drop_chapter_trak(faam_demuxer *d, faam_trak_tables *tb, int t)
     d->total_tracks--;
 }
 
+/* A 'tlou' box. Entries for a downmix or with DRC applied are skipped, as are the
+ * methods other than integrated loudness. */
+static void parse_loudness(const uint8_t *p, const uint8_t *end, faam_track_info *ti)
+{
+    if (end - p < 5) return;
+    bool extended = p[0] >= 1;
+    unsigned entries = extended ? p[4] & 0x3f : 1;
+    p += extended ? 5 : 4;
+    while (entries--) {
+        if (end - p < 7 + extended) return;
+        p += extended; /* equalizer set */
+        const uint8_t *m = p + 7, *next = m + 3 * p[6];
+        if (end - m < 3 * p[6]) return;
+        if (!(read_u16_be(p) & 0x1fff)) {
+            uint32_t peak = read_u16_be(p + 2) >> 4;
+            if (peak) { ti->flags |= FAAM_TRACK_INFO_SAMPLE_PEAK; ti->sample_peak = 20.0f - (float)peak / 32.0f; }
+            while (m < next && m[0] != FAAM_TLOU_PROGRAM) m += 3;
+            if (m < next) {
+                ti->flags |= FAAM_TRACK_INFO_LOUDNESS;
+                ti->loudness = (float)m[1] / 4.0f - 57.75f;
+            }
+            return;
+        }
+        p = next;
+    }
+}
+
 static void parse_boxes_recursive(const uint8_t *buf, long offset, long end, struct faam_demuxer *d,
                                   faam_trak_tables *tb)
 {
@@ -285,7 +312,7 @@ static void parse_boxes_recursive(const uint8_t *buf, long offset, long end, str
         if (box == FAAM_FOURCC('m', 'o', 'o', 'v') || box == FAAM_FOURCC('t', 'r', 'a', 'k') ||
             box == FAAM_FOURCC('m', 'd', 'i', 'a') || box == FAAM_FOURCC('m', 'i', 'n', 'f') ||
             box == FAAM_FOURCC('s', 't', 'b', 'l') || box == FAAM_FOURCC('u', 'd', 't', 'a') ||
-            box == FAAM_FOURCC('m', 'e', 't', 'a') ||
+            box == FAAM_FOURCC('m', 'e', 't', 'a') || box == FAAM_FOURCC('l', 'u', 'd', 't') ||
             box == FAAM_FOURCC('s', 't', 's', 'd') || box == FAAM_FOURCC('e', 'd', 't', 's')) {
             long sub_offset = payload_offset;
             if (box == FAAM_FOURCC('m', 'e', 't', 'a')) sub_offset += 4;
@@ -298,6 +325,8 @@ static void parse_boxes_recursive(const uint8_t *buf, long offset, long end, str
             parse_children(buf, sub_offset, payload_end, d, current_trak_idx, tb, depth + 1);
             if (depth == 1 && box == FAAM_FOURCC('t', 'r', 'a', 'k'))
                 drop_chapter_trak(d, tb, current_trak_idx);
+        } else if (box == FAAM_FOURCC('t', 'l', 'o', 'u') && current_trak_idx >= 0) {
+            parse_loudness(buf + payload_offset, buf + payload_end, &d->tracks[current_trak_idx].info);
         } else if (box == FAAM_FOURCC('i', 'l', 's', 't')) {
             /* Tag children ("\xa9nam", "trkn", "----", ...) aren't containers
              * the generic walk above recognizes, so parse them directly

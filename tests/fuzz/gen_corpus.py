@@ -118,6 +118,14 @@ aac0 = aac.replace(tkhd, box(b'tkhd', words(0, 0, 0, 0), bytes(68)))
 put('faad_mp4', 'ossfuzz_594166942', box(b'moov', aac0, aac0))
 put('faad_mp4', 'ossfuzz_594166942_mixed', box(b'moov', aac0, aac))
 
+# The loudness of a downmix, then of the track: with equalizer sets, a peak, and
+# a method other than integrated loudness in front.
+tlou = box(b'tlou', b'\x01\x00\x00\x00\x02', b'\x00\x00\x01\x28\x00\x00\x23\x01\x01\xa0\x23',
+           b'\x00\x00\x00\x28\x00\x00\x23\x02\x02\xb0\x23\x01\xa7\x23')
+loud = box(b'moov', box(b'trak', aac[8:], box(b'udta', box(b'ludt', tlou))))
+put('faad_mp4', 'loudness', loud)
+put('faam_demux', 'loudness', loud)
+
 # OSS-Fuzz 591884486: an mvex ahead of eight audio traks, so a chapter edit
 # puts its text trak first.
 soun = [box(b'trak', box(b'tkhd', words(0, 0, 0, i), bytes(68)),

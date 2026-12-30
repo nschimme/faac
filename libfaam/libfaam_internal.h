@@ -68,6 +68,7 @@ static inline void *faam_grow_memory(void *block, size_t used, size_t bytes)
 }
 
 #define FAAM_MAX_TRACKS 8
+#define FAAM_TLOU_PROGRAM 1 /* the measurement method for integrated loudness in a tlou box */
 #define FAAM_CODEC_INLINE 256 /* codec config bytes a muxer track holds inline */
 
 typedef struct {

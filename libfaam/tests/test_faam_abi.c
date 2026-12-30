@@ -29,6 +29,7 @@
 _Static_assert(sizeof(enum faam_library_flag) == 4, "feature enum width");
 _Static_assert(sizeof(enum faam_track_flag) == 4, "track_flag enum width");
 _Static_assert(sizeof(enum faam_track_info_flag) == 4, "track_info_flag enum width");
+_Static_assert(sizeof(enum faam_loudness_flag) == 4, "loudness_flag enum width");
 _Static_assert(sizeof(enum faam_metadata_data_type) == 4, "metadata_data_type enum width");
 _Static_assert(sizeof(enum faam_metadata_entry_flag) == 4, "metadata_entry_flag enum width");
 _Static_assert(sizeof(enum faam_muxer_flag) == 4, "muxer_flag enum width");

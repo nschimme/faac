@@ -50,6 +50,7 @@ BASELINE(faar_library_info, FAAR_LIBRARY_INFO_BASELINE);
 BASELINE(faar_resampler_info, FAAR_RESAMPLER_INFO_BASELINE);
 BASELINE(faam_io, FAAM_IO_BASELINE);
 BASELINE(faam_gapless_info, FAAM_GAPLESS_INFO_BASELINE);
+BASELINE(faam_loudness_info, FAAM_LOUDNESS_INFO_BASELINE);
 BASELINE(faam_chapter, FAAM_CHAPTER_BASELINE);
 BASELINE(faam_track_config, FAAM_TRACK_CONFIG_BASELINE);
 BASELINE(faam_track_info, FAAM_TRACK_INFO_BASELINE);
@@ -70,6 +71,7 @@ BASELINE_IS(FAAD_STREAM_INFO_BASELINE, 36);
 BASELINE_IS(FAAR_CONFIG_BASELINE, 32);
 BASELINE_IS(FAAR_RESAMPLER_INFO_BASELINE, 12);
 BASELINE_IS(FAAM_DEMUXER_CONFIG_BASELINE, 8);
+BASELINE_IS(FAAM_LOUDNESS_INFO_BASELINE, 16);
 _Static_assert(offsetof(faac_params, sample_rate) == 4 && offsetof(faac_params, rate_control) == 56,
                "faac_params layout");
 _Static_assert(offsetof(faac_params, drc_profile) == 60, "faac_params DRC layout");

@@ -112,6 +112,9 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     gap.total_samples = 240000;
     cfg.gapless = &gap;
 
+    faam_loudness_info loud = { .struct_size = sizeof(loud), .flags = mode & 3,
+                                .program = -14.25f, .sample_peak = -0.5f };
+
     char title_str[16];
     snprintf(title_str, sizeof(title_str), "Title_%u", mode);
     faam_metadata_entry meta_entry = {
@@ -136,6 +139,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     trk.channels = 2;
     trk.codec_data = asc_sample;
     trk.codec_data_len = sizeof(asc_sample);
+    trk.loudness = &loud;
 
     uint32_t track_id = 0;
     cfg.tracks = &trk;
@@ -226,6 +230,11 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             abort();
         }
     }
+
+    faam_track_info loud_track = { .struct_size = sizeof(loud_track) };
+    if (faam_demuxer_get_track_info(d, 0, &loud_track) != FAAM_OK ||
+        !(loud_track.flags & FAAM_TRACK_INFO_LOUDNESS) != !(loud.flags & FAAM_LOUDNESS_PROGRAM) ||
+        ((loud.flags & FAAM_LOUDNESS_PROGRAM) && loud_track.loudness != loud.program)) abort();
 
     uint32_t demux_meta_count = 0;
     if (faam_demuxer_get_num_metadata(d, &demux_meta_count) == FAAM_OK) {

@@ -348,6 +348,7 @@ faam_status faam_muxer_open(const faam_muxer_config *config, const faam_io *io, 
         faam_status ts = check_track(&tc);
         if (ts != FAAM_OK) return ts;
         if (tc.gapless && tc.gapless->struct_size < FAAM_GAPLESS_INFO_BASELINE) return FAAM_ERR_INVALID_ARGUMENT;
+        if (tc.loudness && tc.loudness->struct_size < FAAM_LOUDNESS_INFO_BASELINE) return FAAM_ERR_INVALID_ARGUMENT;
         /* Track ids number the tracks in order unless the caller names them. */
         if (!tc.track_id) tc.track_id = t + 1;
         /* The moov precedes every frame, so a fragmented file cannot wait for an avcC. */
@@ -1010,6 +1011,24 @@ static void derive_total_samples(faam_muxer *m)
     }
 }
 
+/* The nearest code a field can hold; its lowest for a NaN. */
+static uint32_t loudness_code(float code, float low, float high)
+{
+    return (uint32_t)((code > low ? code < high ? code : high : low) + 0.5f);
+}
+
+/* The loudness of the whole track as it is, without a downmix or DRC. */
+static void put_loudness(faam_muxer *m, const faam_loudness_info *l)
+{
+    uint8_t box[] = { 0, 0, 0, 38, 'u', 'd', 't', 'a', 0, 0, 0, 30, 'l', 'u', 'd', 't',
+                      0, 0, 0, 22, 't', 'l', 'o', 'u', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+                      FAAM_TLOU_PROGRAM, 0, 0x23 /* BS.1770, measured accurately */ };
+    if (l->flags & FAAM_LOUDNESS_SAMPLE_PEAK)
+        write_u16_be(box + 30, (uint16_t)(loudness_code((20.0f - l->sample_peak) * 32.0f, 1.0f, 4095.0f) << 4));
+    box[36] = (uint8_t)loudness_code((l->program + 57.75f) * 4.0f, 0.0f, 255.0f);
+    put_data(m, box, sizeof(box));
+}
+
 /* Progressive files write moov once the sample tables are complete; fragmented
  * ones write it up front with empty tables and mvex, so durations stay 0 there. */
 static void write_moov(faam_muxer *m, bool frag)
@@ -1291,6 +1310,8 @@ static void write_moov(faam_muxer *m, bool frag)
         end_atom(m, stbl);
         end_atom(m, minf);
         end_atom(m, mdia);
+        if (tr->cfg.track_type == FAAM_TRACK_AUDIO && tr->cfg.loudness && (tr->cfg.loudness->flags & FAAM_LOUDNESS_PROGRAM))
+            put_loudness(m, tr->cfg.loudness);
         end_atom(m, trak);
     }
 
