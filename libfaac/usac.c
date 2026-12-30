@@ -502,7 +502,7 @@ static int plan_bands(faacEncStruct *h, CoderInfo *ci, const float *xr, NoisePla
         for (int b = 0; b < n; b++) {
             if (want[b] == INT_MIN)
                 continue;
-            if (QuantizeBand(ci, gxr, g, b, want[b], be[b].peak_energy, lastSf,
+            if (QuantizeBand(ci, gxr, g, b, want[b], &be[b], lastSf,
                              q + groupStart * BLOCK_LEN_SHORT, &ci->sf[base + b])) {
                 ci->book[base + b] = BAND_CODED;
                 lastSf = ci->sf[base + b];

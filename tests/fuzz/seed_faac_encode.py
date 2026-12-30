@@ -80,6 +80,27 @@ def main():
                     shared * common + (1 - shared) * noise.uniform(-12000, 12000)))) for _ in range(channels))))
         target.write_bytes(header + drc() + chunks)
 
+    # AAC on the same kind of input: coarse bands in long blocks and around clicks,
+    # joint stereo, TNS. Object selector 2 is HE-AAC, 1 is LC.
+    for name, selector, rate, size in (
+        ("lc-music", 1, 96000, 1024), ("lc-music-low", 1, 48000, 1024), ("he-music", 2, 32000, 2048),
+    ):
+        target = corpus / name
+        if target.exists():
+            continue
+        flags = (selector << 2) | (1 << 12) | (1 << 8) | (3 << 4) | (2 << 17)
+        header = struct.pack(">IBBHHH", flags, 8, 1, rate // 4, 0, 0)
+        noise = random.Random(1)
+        chunks = bytearray()
+        for frame in range(16384 // size):
+            chunks.extend(struct.pack(">H", 2 * size))
+            for i in range(frame * size, (frame + 1) * size):
+                click = 20000 if i % 5000 < 8 else 0
+                common = sum(math.sin(2 * math.pi * f * i / 48000) for f in (150, 440, 1870)) * 3000 + click
+                chunks.extend(struct.pack("<hh", *(int(max(-32000, min(32000,
+                    0.6 * common + 0.4 * noise.uniform(-12000, 12000)))) for _ in range(2))))
+        target.write_bytes(header + drc() + chunks)
+
     # USAC with gains: a tone that turns quiet and loud again, in every core mode
     # and, for the reservoir, at a constant rate.
     for name, rate_index, channels, rate, cbr, profile in (

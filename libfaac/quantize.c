@@ -17,6 +17,7 @@
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
+#include <float.h>
 #include <stdlib.h>
 #include <string.h>
 #include "blockswitch.h"
@@ -248,9 +249,7 @@ static float measure_band_energy(const CoderInfo * __restrict ci, const float * 
         }
         peak /= (float)gsize;
 
-#if FAAC_ENCODER_USAC
         out[sfb].own = sum;
-#endif
         /* An M/S band is coded against half its weaker channel's L/R level;
          * its own level would code the side as finely as the mid. A half
          * that is silent on its own stays silent. */
@@ -554,10 +553,72 @@ static void nudge_scalefactors(const CoderInfo *ci, int *sel, int n, int base, i
     }
 }
 
+/* The highest level a band may hold to be matched: finer bands round close
+ * enough to their energy. */
+enum { MATCH_MAX_Q = LAV_2 };
+
+/* Rounding leaves a coarsely quantized band louder or quieter than its source.
+ * Step the lines that rounded with little to spare, by one level each, until
+ * the decoded energy is as close as it gets. own is the energy of the source.
+ * The windows of xi are stride lines apart. */
+static int match_band_energy(const CoderInfo * __restrict ci, const float * __restrict xr, int * __restrict xi,
+                             int stride, int gsize, int width, float own, float gain, int maxq)
+{
+    /* q^(8/3) */
+    static const float level_energy[MATCH_MAX_Q + 2] = { 0.0f, 1.0f, 6.3496042f, 18.7207544f };
+    /* Lower a line below 0.55 of the sum of its decoded level and the next one
+     * down, raise it above 0.45 of the sum with the next one up; 0.5 is halfway.
+     * Nothing lies below level 0. Lowering compares negated magnitudes. */
+    static const float limits[2][MATCH_MAX_Q + 1] = {
+        { 0.0f, -0.55000000f, -1.93591315f }, { 0.45000000f, 1.58392894f, 3.08096586f } };
+    float energy = own * gain * gain;
+    int win, i;
+
+    for (win = 0; win < gsize; win++)
+    {
+        const int *level = xi + win * stride;
+        for (i = 0; i < width; i++)
+            energy -= level_energy[abs(level[i])];
+    }
+
+    const int up = energy > 0.0f;
+    /* Near an attack a raised line is pre-echo. */
+    if (up && (ci->block_type == ONLY_SHORT_WINDOW || ci->block_type == LONG_SHORT_WINDOW))
+        return maxq;
+
+    const float *limit = limits[up];
+    const int dir = up ? 1 : -1;
+    gain *= (float)dir;
+
+    /* No step changes the energy by less than one. */
+    for (win = 0; win < gsize && fabsf(energy) > 0.5f; win++)
+    {
+        const float *line = xr + win * BLOCK_LEN_SHORT;
+        int *level = xi + win * stride;
+        for (i = 0; i < width; i++)
+        {
+            int q = abs(level[i]), to = q + dir;
+            float step;
+
+            if (fabsf(line[i]) * gain <= limit[q])
+                continue;
+            step = level_energy[to] - level_energy[q];
+            if (fabsf(energy - step) >= fabsf(energy))
+                continue;
+            energy -= step;
+            level[i] = line[i] < 0.0f ? -to : to;
+            if (to > maxq)
+                maxq = to;
+        }
+    }
+    return maxq;
+}
+
 static void assign_band_codebooks(CoderInfo * __restrict ci, const float * __restrict xr0,
                                    const float * __restrict target,
                                    const BandEnergy * __restrict be, int gnum, int pnslevel,
-                                   int * __restrict p_last_abs, int * __restrict qs, int * __restrict p_qlen, int sf_nudge)
+                                   int * __restrict p_last_abs, int * __restrict qs, int * __restrict p_qlen, int sf_nudge,
+                                   int match_energy)
 {
     int gsize = ci->groups.len[gnum];
     float silence = silence_energy(ci);
@@ -676,6 +737,8 @@ static void assign_band_codebooks(CoderInfo * __restrict ci, const float * __res
             int qm = qfunc(xr0 + win * BLOCK_LEN_SHORT + lo, xi + win * width, width >> 2, gain);
             if (qm > maxq) maxq = qm;
         }
+        if (match_energy && maxq <= MATCH_MAX_Q)
+            maxq = match_band_energy(ci, xr0 + lo, xi, width, gsize, width, be[sb].own, gain, maxq);
         /* huffbook picks the final book; record the lowest that covers maxq */
         ci->book[band] = !maxq ? HCB_ZERO : maxq <= LAV_1 ? HCB_1 : maxq <= LAV_2 ? HCB_3
                        : maxq <= LAV_4 ? HCB_5 : maxq <= LAV_7 ? HCB_7 : maxq <= LAV_12 ? HCB_9 : HCB_ESC;
@@ -756,7 +819,8 @@ int BlocQuant(CoderInfo * __restrict coder, float * __restrict xr, AACQuantCfg *
             group_total = coder->refTotal[i];
 
         derive_masking_targets(coder, i, group_start, (float)aacquantCfg->quality / DEFQUAL, aacquantCfg, be, group_total, target);
-        assign_band_codebooks(coder, gxr, target, be, i, aacquantCfg->pnslevel, &lastsf, qs, &qlen, aacquantCfg->sf_nudge);
+        assign_band_codebooks(coder, gxr, target, be, i, aacquantCfg->pnslevel, &lastsf, qs, &qlen, aacquantCfg->sf_nudge,
+                              aacquantCfg->match_energy);
         gxr += coder->groups.len[i] * BLOCK_LEN_SHORT;
         group_start += coder->groups.len[i];
     }
@@ -847,12 +911,12 @@ void QuantizeSettleGains(const CoderInfo *coder, int *sel, int n, int base, int 
     nudge_scalefactors(coder, sel, n, base, coder->block_type != ONLY_SHORT_WINDOW, last_sf, nudge);
 }
 
-int QuantizeBand(const CoderInfo *coder, const float *xr, int gnum, int sfb, int sfac, float peak_energy,
+int QuantizeBand(const CoderInfo *coder, const float *xr, int gnum, int sfb, int sfac, const BandEnergy *be,
                  int last_sf, int *out, int *sf)
 {
     int lo = coder->sfb_offset[sfb], width = coder->sfb_offset[sfb + 1] - lo;
     int sf_rel, win, maxq = 0;
-    float gain = resolve_band_gain(sfac, 0, sqrtf(peak_energy), last_sf, &sf_rel, sf);
+    float gain = resolve_band_gain(sfac, 0, sqrtf(be->peak_energy), last_sf, &sf_rel, sf);
 
     for (win = 0; win < coder->groups.len[gnum]; win++)
     {
@@ -860,6 +924,10 @@ int QuantizeBand(const CoderInfo *coder, const float *xr, int gnum, int sfb, int
         int qm = qfunc(xr + at, out + at, width >> 2, gain);
         if (qm > maxq) maxq = qm;
     }
+    /* Noise fills a band without lines. */
+    if (maxq && maxq <= MATCH_MAX_Q)
+        maxq = match_band_energy(coder, xr + lo, out + lo, BLOCK_LEN_SHORT, coder->groups.len[gnum], width,
+                                 be->own, gain, maxq);
     return maxq;
 }
 #endif

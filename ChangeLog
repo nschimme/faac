@@ -7,6 +7,10 @@ Unreleased
 	  mixed down. A crafted file could make it read out of bounds
 
 	[ Nils Schimmelmann ]
+	* AAC-LC sounds better at the same bitrate, most of all at 64 to 96 kbit/s
+	  stereo. libfaac keeps the loudness of coarsely coded bands, which
+	  rounding made louder or quieter. xHE-AAC gains as well, and HE-AAC a
+	  little
 	* faac and libfaac encode 5.1.2, with two top front speakers, to MP4.
 	  libfaad decodes it, where it refused such files
 	* libfaac writes the DRC data after the audio of a frame. The Ittiam

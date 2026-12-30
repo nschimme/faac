@@ -43,7 +43,12 @@ typedef struct
     /* HE below the tuned profile's reach, at a set rate, takes the onset gain
      * to the power 3/4. */
     int onset_soften;
+    /* Bring coarse bands to their source's energy. HE-AAC v2 and AAC below
+     * MATCH_MIN_RATE sound no better for it; xHE-AAC always does. */
+    int match_energy;
 } AACQuantCfg;
+
+enum { MATCH_MIN_RATE = 10000 }; /* bits/s per channel; VBR has no rate */
 
 /* Rounding bias for the x^(3/4) quantization: 0.4054f minimizes average
  * quantization error for a uniform distribution (ISO 14496-3 §8.3.5). */
@@ -64,9 +69,7 @@ typedef struct
 {
     float sum;      /* energy summed across group windows */
     float peak_energy; /* mean of the per-window peak energies */
-#if FAAC_ENCODER_USAC
     float own;      /* sum before a joint band's masking reference replaces it */
-#endif
 } BandEnergy;
 
 void ResetCoderSections(CoderInfo *coderInfo);
@@ -96,7 +99,7 @@ int QuantizeWantedGain(float target, float energy_per_window, int width);
 void QuantizeSettleGains(const CoderInfo *coder, int *sel, int n, int base, int last_sf, int nudge);
 /* Quantizes one group's band into out, laid out like xr. Returns the largest
  * magnitude; *sf receives the absolute scalefactor. */
-int QuantizeBand(const CoderInfo *coder, const float *xr, int gnum, int sfb, int sfac, float peak_energy,
+int QuantizeBand(const CoderInfo *coder, const float *xr, int gnum, int sfb, int sfac, const BandEnergy *be,
                  int last_sf, int *out, int *sf);
 /* last_sf before the first coded band. */
 #define SF_CHAIN_UNSET INT_MIN

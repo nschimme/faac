@@ -17,11 +17,63 @@
  * dispatch it on, both must return the same indices and the same maximum. The inputs sit
  * on and either side of each rounding boundary, where a different operation order shows.
  * Exact equality needs SSE-precision arithmetic in the scalar path, so builds that
- * evaluate floats wider (x87) skip. */
+ * evaluate floats wider (x87) leave it out. */
 #include <float.h>
 #include <stdio.h>
 #include "quantize.c"
 #include "../../tests/ftest.h"
+
+/* Matching a band brings its decoded energy no further from the source's, keeps every
+ * sign, leaves the lines between two windows alone and reports a maximum that covers the
+ * band. Near an attack no line goes up. */
+static void check_match(void)
+{
+    enum { WIDTH = 16, WINDOWS = 3, STRIDE = WIDTH + 4, LINES = WINDOWS * STRIDE, UNTOUCHED = 99 };
+    static const int types[] = { ONLY_LONG_WINDOW, LONG_SHORT_WINDOW, ONLY_SHORT_WINDOW, SHORT_LONG_WINDOW };
+    static float xr[WINDOWS * BLOCK_LEN_SHORT];
+    static CoderInfo ci;
+    uint32_t rng = 0x7654321u;
+    int raised[4] = { 0 };
+
+    for (int rep = 0; rep < 4000; rep++) {
+        float peak = 0.2f + (float)(rep % 32) * 0.5f, energy = 0.0f, before = 0.0f, after = 0.0f;
+        int xi[LINES], was[LINES], maxq = 0;
+        ci.block_type = types[rep / 32 % 4];
+        for (int i = 0; i < LINES; i++) {
+            uint32_t r = ft_rand(&rng);
+            float x = (float)(r & 0xFFFF) / 65536.0f * peak;
+            int q = (int)(powf(x, 0.75f) + MAGIC_NUMBER);
+            if (i % STRIDE >= WIDTH) {
+                was[i] = xi[i] = UNTOUCHED;
+                continue;
+            }
+            if (r >> 31) x = -x;
+            xr[i / STRIDE * BLOCK_LEN_SHORT + i % STRIDE] = x;
+            was[i] = xi[i] = x < 0.0f ? -q : q;
+            if (q > maxq) maxq = q;
+            energy += x * x;
+            before += powf((float)q, 8.0f / 3.0f);
+        }
+        if (maxq > MATCH_MAX_Q) continue;
+        maxq = match_band_energy(&ci, xr, xi, STRIDE, WINDOWS, WIDTH, energy, 1.0f, maxq);
+        for (int i = 0; i < LINES; i++) {
+            if (i % STRIDE >= WIDTH) {
+                FT_CHECK_INT(xi[i], UNTOUCHED);
+                continue;
+            }
+            FT_CHECK(abs(xi[i]) <= maxq);
+            FT_CHECK((float)xi[i] * xr[i / STRIDE * BLOCK_LEN_SHORT + i % STRIDE] >= 0.0f);
+            if (abs(xi[i]) > abs(was[i])) raised[rep / 32 % 4]++;
+            after += powf((float)abs(xi[i]), 8.0f / 3.0f);
+        }
+        FT_CHECK(maxq <= MATCH_MAX_Q + 1);
+        FT_CHECK(fabsf(after - energy) <= fabsf(before - energy) + 1e-2f);
+    }
+    FT_CHECK(raised[0] > 0);
+    FT_CHECK_INT(raised[1], 0);
+    FT_CHECK_INT(raised[2], 0);
+    FT_CHECK(raised[3] > 0);
+}
 
 #if defined(HAVE_SSE2) && FLT_EVAL_METHOD == 0
 
@@ -45,7 +97,8 @@ int main(void)
     uint32_t rng = 0x1234567u;
     float xr[N];
 
-    if (!(get_cpu_caps() & CPU_CAP_SSE2)) return 77;
+    check_match();
+    if (!(get_cpu_caps() & CPU_CAP_SSE2)) return ft_done();
 
     /* sfac steps are quarter-dB: gain = 2^(sfac/4) over the scalefactor range. */
     for (int sfac = -64; sfac <= 96; sfac += 8) {
@@ -78,8 +131,8 @@ int main(void)
 
 int main(void)
 {
-    fprintf(stderr, "scalar/SSE2 equality needs SSE2 and FLT_EVAL_METHOD == 0\n");
-    return 77;
+    check_match();
+    return ft_done();
 }
 
 #endif

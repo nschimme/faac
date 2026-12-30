@@ -409,6 +409,8 @@ int faacEncApplyConfig(faacEncStruct* hEncoder)
         QuantizeConfigureMask(&hEncoder->aacquantCfg, hEncoder->sampleRate,
                               hEncoder->config.bitRate, hEncoder->numChannels,
                               IsSBR(hEncoder->config.aacObjectType));
+        hEncoder->aacquantCfg.match_energy = !IsPS(hEncoder->config.aacObjectType)
+            && (!hEncoder->config.bitRate || hEncoder->config.bitRate >= MATCH_MIN_RATE);
         StereoConfigure(&hEncoder->stereoCfg, (JointMode)hEncoder->config.jointmode, hEncoder->sampleRate,
                         hEncoder->config.bitRate,
                         CoreChannels(hEncoder->config.aacObjectType, hEncoder->numChannels),
