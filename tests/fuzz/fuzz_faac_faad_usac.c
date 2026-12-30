@@ -46,13 +46,18 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         || faad_config_init(&cfg, sizeof(cfg)) != FAAD_OK)
         abort();
 
-    /* Bits 0-1 rate, 3 stereo, 4 repeat the input, 6-7 rate control. */
+    /* Bits 0-1 rate, 2 loudness and peak, 3 stereo, 4 repeat the input, 5 DRC, 6-7 rate control. */
     uint8_t mode = data[0];
     p.object_type = FAAC_OBJ_XHE_AAC;
     p.stream_format = FAAC_STREAM_RAW;
     p.input_format = FAAC_INPUT_16BIT;
     p.sample_rate = rates[mode & 3];
     p.channels = mode & 8 ? 2 : 1;
+    p.drc_profile = mode & 32 ? FAAC_DRC_SPEECH : FAAC_DRC_OFF;
+    if (mode & 4) {
+        p.drc_ref_level = -57.75f + 0.25f * data[1];
+        p.sample_peak = 0.5f * data[1] - 100.0f;
+    }
     p.rate_control = (mode >> 6) % 3 == 0 ? FAAC_RC_CBR : (mode >> 6) % 3 == 1 ? FAAC_RC_ABR : FAAC_RC_VBR;
     if (p.rate_control == FAAC_RC_VBR)
         p.quality = 10u + 4u * data[1];
@@ -74,6 +79,12 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         return 0;
     }
     if (faad_decoder_get_info(dec, &stream) != FAAD_OK)
+        abort();
+    faad_library_info decoder = { .struct_size = sizeof(decoder) };
+    if (faad_get_library_info(&decoder) != FAAD_OK)
+        abort();
+    if (info.drc_profile != FAAC_DRC_OFF && (decoder.flags & FAAD_LIB_UNIDRC)
+        && (!(stream.flags & FAAD_STREAM_DRC_REF_LEVEL) || stream.drc_ref_level != p.drc_ref_level))
         abort();
 
     uint32_t frame = info.frame_samples * p.channels;

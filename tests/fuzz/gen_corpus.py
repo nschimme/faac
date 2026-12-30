@@ -214,10 +214,10 @@ def bits(*fields):
     return int(text, 2).to_bytes(len(text) // 8, 'big')
 
 
-def usac(selector, config, *frames):
-    # 48 kHz, no extensions of the configuration
-    asc = bits((31, 5), (10, 6), (3, 4), (1, 4), (3, 5), *config, (0, 1))
-    return bytes([0x80 | selector, len(asc)]) + asc + b''.join(
+def usac(selector, config, *frames, extensions=((0, 1),), settings=b''):
+    # 48 kHz
+    asc = bits((31, 5), (10, 6), (3, 4), (1, 4), (3, 5), *config, *extensions)
+    return bytes([0x80 | selector, len(asc)]) + asc + settings + b''.join(
         len(f).to_bytes(2, 'little') + f for f in frames)
 
 
@@ -273,6 +273,69 @@ pre_roll = bits((0, 4), (0, 2), (2, 2), *2 * [(len(usac_frame), 16), *((b, 8) fo
 put('faad_raw960', 'usac_pre_roll', usac(
     0, [(1, 3), (1, 5), (1, 4), (3, 2), (3, 4), (0, 6), (0, 2), (1, 2)],
     bits((1, 1), (1, 1), (0, 1), (len(pre_roll), 8), *((b, 8) for b in pre_roll), (0, 2), *usac_noise)))
+
+# MPEG-D DRC. A gain set with five curves: linear, spline, clipping with aligned nodes,
+# constant, fading; a set for general use that needs one against clipping, one for the
+# night, one that ducks. Then version 1 coefficients and a set with other characteristics.
+def drc_set(number, effect, gain_set, depends, *uses):
+    peak = [] if effect & 0xc00 else [(1, 1), (16, 8)]
+    scaling = [(1, 1), (2, 3), (1, 1)] if effect & 0xc00 else []
+    return [(number, 6), (1, 4), (0, 7), (0, 1), (effect, 16), *peak, (1, 1), (50, 6), (1, 1), (20, 6),
+            *([(1, 1), (depends, 6)] if depends else [(0, 2)]), (gain_set + 1, 6), *scaling, (0, 1), *uses]
+
+
+drc_use = [(1, 1), (4, 4), (12, 4), (1, 1), (0, 1), (3, 5)]
+curve = [(1, 4), (5, 7)]
+drc_v1 = [(0, 1), (1, 1), (1, 3), (2, 4), (0, 1),
+          *2 * [(1, 1), (2, 4), (0, 1), (30, 6), (4, 4), (5, 4), (0, 1), (1, 1), (1, 2), (4, 5), (148, 8), (9, 5), (110, 8)],
+          (0, 1), (1, 6), (1, 6), (0, 2), (1, 1), (0, 3), (1, 4), (1, 1), (0, 6), (1, 1), (0, 1), (0x11, 8),
+          (0, 6), (0, 2)]
+drc_config = bits(
+    (0, 1), (0, 7), (0, 1), (1, 3), (4, 6), (1, 7), (0, 1),
+    (1, 4), (0, 1), (5, 6),
+    (0, 2), (1, 1), (0, 3), *curve, (0, 2), (0, 4), *curve, (2, 2), (1, 1), (0, 1), (1, 1), (0, 1), *curve,
+    (3, 2), (1, 1), (0, 3), (1, 2), (1, 1), (0, 3), *curve,
+    *drc_set(1, 0x20, 0, 2, *drc_use), *drc_set(2, 0x100, 2, 0, *drc_use), *drc_set(3, 1, 1, 0, *drc_use),
+    *drc_set(4, 0x400, 4, 0),
+    (1, 1), (2, 4), (4, 4), (sum(w for _, w in drc_v1) - 1, 8), *drc_v1, (0, 4))
+drc_loudness = bits((0, 6), (1, 6), (0, 6), (0, 7), (1, 1), (640, 12), (1, 1), (650, 12), (1, 4), (3, 2),
+                    (2, 4), (1, 4), (150, 8), (5, 4), (3, 2), (2, 4), (140, 8), (4, 4), (3, 2), (0, 1))
+# Several nodes, one of them late for the frame before; then a single node each; then nothing.
+drc_gains = [
+    bits((1, 1), (1, 2), (1, 1), (0, 2), (0, 1), (40, 8), (3, 2),
+         (1, 1), (1, 3), (0x18, 6), (1, 1), (0x33, 7), (1, 1), (0, 2), (3, 2), (22, 6), (0, 1), (40, 8), (3, 2), (2, 2),
+         (0, 1), (1, 1), (30, 8), (0, 1), (1, 1), (100, 10), (0, 1)),
+    bits((0, 1), (1, 1), (60, 8), (0, 1), (0, 9), (0, 1), (0, 1), (0, 1), (0, 1), (0, 1)), b'']
+drc_frames = [bits((1, 1), (0, 2), *usac_noise, (1, 1), (0, 1), (len(g), 8), *((b, 8) for b in g)) if g
+              else bits((1, 1), (0, 2), *usac_noise, (0, 1)) for g in drc_gains]
+
+
+def sized(data):
+    return [(len(data), 4)] if len(data) < 15 else [(15, 4), (len(data) - 15, 8)]
+
+
+drc_extension = [(1, 1), (0, 2), (2, 4), *sized(drc_loudness), *((b, 8) for b in drc_loudness)]
+for name, settings in (('general', b'\x7f\x7f\x5c'), ('night', b'\xff\x40\x40'), ('level', b'\x00\x00\x2c')):
+    put('faad_raw960', 'usac_drc_' + name, usac(
+        0x40, [(1, 3), (1, 5), (1, 4), (0, 2), (1, 2), (3, 2), (4, 4), *sized(drc_config), (0, 2),
+               *((b, 8) for b in drc_config)], *2 * drc_frames, settings=settings,
+        extensions=drc_extension))
+
+# Gains made with a standard curve and applied with others: a sigmoid up, nodes down.
+curves = bits(
+    (0, 1), (1, 1), (1, 3), (1, 4), (0, 1),
+    (1, 1), (1, 4), (0, 1), (20, 6), (4, 4), (2, 4), (0, 1),
+    (1, 1), (1, 4), (1, 1), (1, 2), (9, 5), (100, 8), (9, 5), (60, 8), (0, 1),
+    (1, 6), (1, 6), (0, 2), (1, 1), (0, 3), (1, 4), (0, 1), (1, 1), (1, 1), (5, 7),
+    (1, 6), (1, 6), (0, 4), (1, 4), (0, 1), (0x20, 16), (1, 1), (16, 8), (0, 1), (0, 2), (0, 1), (1, 6), (0, 1),
+    (1, 1), (1, 4), (1, 1), (1, 4), (0, 3))
+curve_config = bits((0, 1), (0, 7), (0, 1), (0, 3), (0, 6), (1, 7), (0, 1),
+                    (1, 1), (2, 4), (4, 4), (8 * len(curves) - 1, 8), *((b, 8) for b in curves), (0, 4))
+curve_frames = [bits((1, 1), (0, 2), *usac_noise, (1, 1), (0, 1), (2, 8), (sign, 2), (60, 7), (0, 7)) for sign in (0, 1)]
+put('faad_raw960', 'usac_drc_curves', usac(
+    0x40, [(1, 3), (1, 5), (1, 4), (0, 2), (1, 2), (3, 2), (4, 4), *sized(curve_config), (0, 2),
+           *((b, 8) for b in curve_config)], *2 * curve_frames,
+    settings=b'\x7f\x7f\x5c', extensions=drc_extension))
 
 # A tone with SBR, then with parametric stereo in each order of the two tools, then the
 # harmonic transposer and predicted envelopes: the configuration and two frames, as

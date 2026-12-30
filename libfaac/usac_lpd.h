@@ -25,8 +25,15 @@ struct faacEncStruct;
 
 enum { USAC_SPEECH_SLOPE = 256 }; /* what a normal frame overlaps speech by */
 
+/* A frame's compression gain, behind two flags. */
+enum { USAC_GAIN_BYTES = 2 };
+
 /* What the access unit adds to a speech frame, at most. */
-enum { USAC_SPEECH_FRAME_BITS = 24 };
+#if FAAC_ENCODER_UNIDRC
+#define USAC_SPEECH_FRAME_BITS(h) ((h)->config.drcProfile != DRC_OFF ? 24 + 2 + 8 * USAC_GAIN_BYTES : 24)
+#else
+#define USAC_SPEECH_FRAME_BITS(h) 24
+#endif
 
 /* Above the pulse rate speech frames have transform blocks as well: pulses are too
  * few for all of a wider band. */

@@ -58,7 +58,7 @@ int DrcGetBits(const DRCInfo *drc, BitStream *bs)
 }
 #endif
 
-#if FAAC_ENCODER_DRC
+#if FAAC_DRC_GAINS
 
 int DrcInit(faacEncStruct *hEncoder)
 {

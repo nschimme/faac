@@ -52,14 +52,16 @@ How the tests are organised, and how to run them on other architectures, is in
 | `decoder` | true | Build `libfaad` and the `faad` frontend |
 | `decoder-dab` | true | Digital Audio Broadcasting (960/120 frame length) support in `libfaad` |
 | `decoder-downmix` | true | Downmixing in `libfaad` (`--downmix`), also of streams with more channels than `max-channels` |
-| `decoder-drc` | true | Dynamic range control support in `libfaad` |
+| `decoder-drc` | true | Dynamic range control for AAC in `libfaad` |
 | `decoder-ps` | true | Parametric Stereo (HE-AAC v2) support in `libfaad`; needs `decoder-sbr` |
 | `decoder-sbr` | true | Spectral Band Replication (HE-AAC v1) support in `libfaad` |
+| `decoder-unidrc` | true | Dynamic range control (MPEG-D DRC) for xHE-AAC in `libfaad`; needs `decoder-usac` |
 | `decoder-usac` | true | xHE-AAC (USAC) support in `libfaad` |
 | `encoder` | true | Build `libfaac` and the `faac` frontend |
-| `encoder-drc` | true | Dynamic range control metadata generation in `libfaac` (`--drc`) |
+| `encoder-drc` | true | Dynamic range control metadata for AAC in `libfaac` (`--drc`) |
 | `encoder-ps` | false | Enable HE-AAC v2 Parametric Stereo encoding; needs `encoder-sbr` |
 | `encoder-sbr` | true | Spectral Band Replication (HE-AAC v1) support in `libfaac`; false builds an encoder without HE-AAC |
+| `encoder-unidrc` | true | Dynamic range control metadata for xHE-AAC in `libfaac` (`--drc`); needs `encoder-usac` |
 | `encoder-usac` | false | Enable xHE-AAC (USAC) encoding |
 | `frontend` | true | Build the command-line tools |
 | `frontend-static` | false | Link the frontend executables to the static libraries |

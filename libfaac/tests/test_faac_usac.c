@@ -34,7 +34,9 @@
 enum { FRAME_BYTES = 8192 };
 
 typedef struct {
-    int channels, sbr, ps, cbr;
+    int channels, sbr, ps, cbr, drc;
+    int peak;       /* as written */
+    int gain;       /* the last one sent */
     UsacAcRow row[MAX_CHANNELS];
     int alpha[USAC_MAX_PAIRS];
     uint32_t codeEnd; /* of the last arithmetic code */
@@ -70,7 +72,51 @@ static int get_step(BitReader *br)
     return 0;
 }
 
-static void check_config(BitReader *br, Parser *p, int rate)
+/* One regular spline gain curve for all channels, offered for any target loudness. */
+static void check_drc_config(BitReader *br, const Parser *p)
+{
+    FT_CHECK_INT(get(br, 2), 3);
+    FT_CHECK_INT(get_escaped(br, 4, 8, 16), 4);
+    int bytes = get_escaped(br, 4, 8, 16);
+    FT_CHECK_INT(get(br, 1), 1);
+    FT_CHECK_INT(get_escaped(br, 8, 16, 0) + 1, 2);
+    FT_CHECK_INT(get(br, 1), 0);
+    uint32_t end = bits_get_consumed(br) + (uint32_t)bytes * 8;
+    /* sample rate, downmixes, basic parts; coefficients, instructions; layout */
+    FT_CHECK_INT(get(br, 9), 0);
+    FT_CHECK_INT(get(br, 3), 1);
+    FT_CHECK_INT(get(br, 6), 1);
+    FT_CHECK_INT(get(br, 7), p->channels);
+    FT_CHECK_INT(get(br, 1), 0);
+    /* location, frame size, gain sets; its kind, bands, characteristic */
+    FT_CHECK_INT(get(br, 4), 1);
+    FT_CHECK_INT(get(br, 1), 0);
+    FT_CHECK_INT(get(br, 6), 1);
+    FT_CHECK_INT(get(br, 6), 0);
+    FT_CHECK_INT(get(br, 4), 1);
+    FT_CHECK_INT(get(br, 7), 0);
+    /* set, location, downmixes, effects, peak, target range, dependence */
+    FT_CHECK_INT(get(br, 6), 1);
+    FT_CHECK_INT(get(br, 4), 1);
+    FT_CHECK_INT(get(br, 8), 0);
+    FT_CHECK_INT(get(br, 16), 0x2f);
+    FT_CHECK_INT(get(br, 1), 0);
+    FT_CHECK_INT(get(br, 1), 1);
+    FT_CHECK_INT(get(br, 6), 63);
+    FT_CHECK_INT(get(br, 1), 0);
+    FT_CHECK_INT(get(br, 2), 0);
+    /* channels; modifications, extensions */
+    FT_CHECK_INT(get(br, 6), 1);
+    FT_CHECK_INT(get(br, 1), p->channels > 1);
+    if (p->channels > 1)
+        FT_CHECK_INT(get(br, 5), p->channels - 2);
+    FT_CHECK_INT(get(br, 3), 0);
+    /* mono needs one byte less */
+    FT_CHECK(end - bits_get_consumed(br) < 16);
+    FT_CHECK_INT(get(br, (int)(end - bits_get_consumed(br))), 0);
+}
+
+static void check_config(BitReader *br, Parser *p, int rate, int loudness)
 {
     FT_CHECK_INT(srInfo[get(br, 5)].sampling_rate, rate);
     FT_CHECK_INT(get(br, 3), p->sbr ? 3 : 1);
@@ -78,8 +124,10 @@ static void check_config(BitReader *br, Parser *p, int rate)
     int elements = get_escaped(br, 4, 8, 16) + 1;
     /* fill comes last, but before audio that ends with SBR data */
     int audio = p->sbr && p->cbr ? 2 : 1;
-    FT_CHECK_INT(elements, p->sbr && !p->cbr ? 2 : 3);
-    for (int e = 0; e < elements; e++) {
+    FT_CHECK_INT(elements, (p->sbr && !p->cbr ? 2 : 3) + p->drc);
+    for (int e = 0; e < elements - p->drc; e++) {
+        if (e == 1 && p->drc)
+            check_drc_config(br, p);
         if (e < audio || e > audio) {
             FT_CHECK_INT(get(br, 2), 3);
             FT_CHECK_INT(get_escaped(br, 4, 8, 16), e ? 0 : 3);
@@ -111,8 +159,20 @@ static void check_config(BitReader *br, Parser *p, int rate)
     FT_CHECK_INT(get(br, 1), 1);
     FT_CHECK_INT(get_escaped(br, 2, 4, 8), 0);
     FT_CHECK_INT(get_escaped(br, 4, 8, 16), 2);
-    FT_CHECK_INT(get_escaped(br, 4, 8, 16), 2);
-    FT_CHECK_INT(get(br, 16), 0);
+    FT_CHECK_INT(get_escaped(br, 4, 8, 16), loudness >= 0 ? 8 : 2);
+    if (loudness >= 0) {
+        FT_CHECK_INT(get(br, 12), 1);
+        FT_CHECK_INT(get(br, 13), 0);
+        int peak = get(br, 1);
+        FT_CHECK_INT(peak ? get(br, 12) : 0, p->peak);
+        FT_CHECK_INT(get(br, 1), 0);
+        FT_CHECK_INT(get(br, 8), 0x11);
+        FT_CHECK_INT(get(br, 8), loudness);
+        FT_CHECK_INT(get(br, 6), 2 << 2 | 1);
+        FT_CHECK_INT(get(br, peak ? 3 : 15), 0);
+    } else {
+        FT_CHECK_INT(get(br, 16), 0);
+    }
     FT_CHECK(!br->overread);
 }
 
@@ -464,6 +524,26 @@ static void check_fill(BitReader *br)
         FT_CHECK_INT(get(br, 8), 0);
 }
 
+/* The analyzer's gain, in two bytes behind flags; without one the last gain fades out. */
+static void check_gain(Parser *p, BitReader *br, const faacEncStruct *h, bool independent)
+{
+#if FAAC_ENCODER_UNIDRC
+    int gain = p->sbr ? h->drcInfo.gain_code : h->drcInfo.next_code, last = p->gain;
+
+    p->gain = gain;
+    FT_CHECK_INT(get(br, 1), gain || last || independent);
+    if (!(gain || last || independent))
+        return;
+    FT_CHECK_INT(get(br, 1), 1);
+    FT_CHECK_INT(get(br, 1), 0);
+    FT_CHECK_INT(get(br, 1), gain < 0);
+    FT_CHECK_INT(get(br, 8), 2 * abs(gain));
+    FT_CHECK_INT(get(br, 6), 0);
+#else
+    (void)p, (void)br, (void)h, (void)independent;
+#endif
+}
+
 static void check_frame(Parser *p, const faacEncStruct *h, const uint8_t *data, uint32_t len)
 {
     const UsacEncoder *u = h->usac;
@@ -485,6 +565,8 @@ static void check_frame(Parser *p, const faacEncStruct *h, const uint8_t *data, 
         FT_CHECK(end - bits_get_consumed(&br) < 8);
         FT_CHECK_INT(get(&br, (int)(end - bits_get_consumed(&br))), 0);
     }
+    if (p->drc)
+        check_gain(p, &br, h, independent);
     if (p->sbr && p->cbr)
         check_fill(&br);
     bool speech = u->speech && u->speech->now;
@@ -522,7 +604,7 @@ static void check_frame(Parser *p, const faacEncStruct *h, const uint8_t *data, 
 
 /* Writes the sent frame once more, after one at another quality. */
 static int rewrites;
-static void check_rewrite(faacEncStruct *h, const RateControl *rc, float quality, const uint8_t *sent, uint32_t len)
+static void check_rewrite(faacEncStruct *h, const RateControl *rc, float quality, int gain, const uint8_t *sent, uint32_t len)
 {
     static uint8_t again[FRAME_BYTES];
     RateControl after = h->rc;
@@ -531,6 +613,11 @@ static void check_rewrite(faacEncStruct *h, const RateControl *rc, float quality
     BitStream bs;
 
     h->usac->frame--;
+#if FAAC_ENCODER_UNIDRC
+    h->usac->gain = (int8_t)gain;
+#else
+    (void)gain;
+#endif
     for (int pass = 0; pass < 2; pass++) {
         h->rc = *rc;
         h->rc.resMinBits = after.resMinBits;
@@ -559,6 +646,7 @@ typedef struct {
     enum faac_rate_control rc;
     int peak;
     enum faac_drc_profile drc;
+    float loudness, sample_peak;    /* 0: the default */
 } Mode;
 
 static void encode_checked(const Mode *m, const int16_t *pcm, uint32_t frames, bool rewrite)
@@ -586,6 +674,10 @@ static void encode_checked(const Mode *m, const int16_t *pcm, uint32_t frames, b
     par.stream_format = FAAC_STREAM_RAW;
     par.input_format = FAAC_INPUT_16BIT;
     par.drc_profile = m->drc;
+    if (m->loudness != 0.0f) {
+        par.drc_ref_level = m->loudness;
+        par.sample_peak = m->sample_peak;
+    }
     FT_REQUIRE(faac_encoder_open(&par, &enc) == FAAC_OK);
     FT_REQUIRE(faac_encoder_get_info(enc, &info) == FAAC_OK);
     FT_CHECK_INT(info.object_type, FAAC_OBJ_XHE_AAC);
@@ -594,6 +686,7 @@ static void encode_checked(const Mode *m, const int16_t *pcm, uint32_t frames, b
     p.sbr = IsSBR(h->config.aacObjectType);
     p.ps = IsPS(h->config.aacObjectType);
     p.cbr = m->rc == FAAC_RC_CBR;
+    p.drc = info.drc_profile != FAAC_DRC_OFF;
 
     FT_REQUIRE(faac_encoder_asc(enc, &asc, &asc_len) == FAAC_OK);
     BitReader br;
@@ -601,8 +694,10 @@ static void encode_checked(const Mode *m, const int16_t *pcm, uint32_t frames, b
     FT_CHECK_INT(get(&br, 11), 31 << 6 | (42 - 32));
     FT_CHECK_INT(srInfo[get(&br, 4)].sampling_rate, m->rate);
     FT_CHECK_INT(get(&br, 4), m->channels);
-    FT_CHECK_INT(info.drc_profile, FAAC_DRC_OFF);
-    check_config(&br, &p, m->rate);
+    int loudness = p.drc ? (int)lrintf(4.0f * (par.drc_ref_level + 57.75f)) : -1;
+    p.peak = m->sample_peak != 0.0f ? (int)floorf(32.0f * (20.0f - m->sample_peak)) : 0;
+    FT_CHECK_INT(info.drc_profile, FAAC_ENCODER_UNIDRC ? m->drc : FAAC_DRC_OFF);
+    check_config(&br, &p, m->rate, loudness);
     FT_CHECK_INT((bits_get_consumed(&br) + 7) / 8, asc_len);
     FT_CHECK_INT(info.asc_size, asc_len <= sizeof(info.asc) ? asc_len : 0);
 
@@ -619,10 +714,11 @@ static void encode_checked(const Mode *m, const int16_t *pcm, uint32_t frames, b
             break;
         if (!got)
             continue;
+        int last = p.gain;
         check_frame(&p, h, out, got);
         /* a reservoir makes the encoder itself write some again, smaller */
         if (rewrite && m->rc != FAAC_RC_CBR && h->usac->frame % 7 < 2)
-            check_rewrite(h, &rc, quality, out, got);
+            check_rewrite(h, &rc, quality, last, out, got);
         if (ft_failures)
             break;
     }
@@ -656,6 +752,7 @@ static uint32_t noise_bytes(int steps)
     for (int frame = 0; frame < 50; frame++) {
         for (uint32_t k = 0; k < info.frame_samples; k++)
             pcm[k] = (int16_t)(steps * ((int)(ft_rand(&rng) % 8 == 0) - (int)(ft_rand(&rng) % 8 == 0)));
+        // cppcheck-suppress uninitvar
         FT_REQUIRE(faac_encoder_encode(enc, pcm, info.frame_samples, out, sizeof(out), &got) == FAAC_OK);
         if (frame >= 10)
             bytes += got;
@@ -813,16 +910,16 @@ static void test_speech_onset(void)
 }
 
 static const Mode modes[] = {
-    {48000, 2, 12, FAAC_RC_ABR, 0, FAAC_DRC_OFF},  {48000, 2, 16, FAAC_RC_ABR, 0, FAAC_DRC_OFF},
-    {48000, 2, 24, FAAC_RC_ABR, 0, FAAC_DRC_OFF},  {44100, 2, 32, FAAC_RC_ABR, 0, FAAC_DRC_OFF},
-    {48000, 2, 48, FAAC_RC_ABR, 0, FAAC_DRC_OFF},  {48000, 2, 128, FAAC_RC_ABR, 0, FAAC_DRC_OFF},
-    {48000, 2, 160, FAAC_RC_ABR, 0, FAAC_DRC_OFF}, {48000, 1, 12, FAAC_RC_ABR, 0, FAAC_DRC_OFF},
-    {44100, 1, 32, FAAC_RC_ABR, 0, FAAC_DRC_OFF},  {48000, 1, 96, FAAC_RC_ABR, 0, FAAC_DRC_OFF},
-    {16000, 1, 16, FAAC_RC_ABR, 0, FAAC_DRC_OFF},  {8000, 1, 12, FAAC_RC_ABR, 0, FAAC_DRC_OFF},
-    {96000, 2, 128, FAAC_RC_ABR, 0, FAAC_DRC_OFF}, {48000, 2, 128, FAAC_RC_CBR, 0, FAAC_DRC_OFF},
-    {48000, 2, 32, FAAC_RC_CBR, 0, FAAC_DRC_OFF},  {48000, 2, 16, FAAC_RC_CBR, 0, FAAC_DRC_OFF},
-    {16000, 1, 16, FAAC_RC_CBR, 0, FAAC_DRC_OFF},  {16000, 1, 28, FAAC_RC_CBR, 0, FAAC_DRC_OFF},
-    {32000, 2, 80, FAAC_RC_CBR, 0, FAAC_DRC_OFF},  {24000, 2, 32, FAAC_RC_ABR, 0, FAAC_DRC_OFF},
+    {48000, 2, 12, FAAC_RC_ABR, 0, FAAC_DRC_OFF, 0, 0},  {48000, 2, 16, FAAC_RC_ABR, 0, FAAC_DRC_OFF, 0, 0},
+    {48000, 2, 24, FAAC_RC_ABR, 0, FAAC_DRC_OFF, 0, 0},  {44100, 2, 32, FAAC_RC_ABR, 0, FAAC_DRC_OFF, 0, 0},
+    {48000, 2, 48, FAAC_RC_ABR, 0, FAAC_DRC_OFF, 0, 0},  {48000, 2, 128, FAAC_RC_ABR, 0, FAAC_DRC_OFF, 0, 0},
+    {48000, 2, 160, FAAC_RC_ABR, 0, FAAC_DRC_OFF, 0, 0}, {48000, 1, 12, FAAC_RC_ABR, 0, FAAC_DRC_OFF, 0, 0},
+    {44100, 1, 32, FAAC_RC_ABR, 0, FAAC_DRC_OFF, 0, 0},  {48000, 1, 96, FAAC_RC_ABR, 0, FAAC_DRC_OFF, 0, 0},
+    {16000, 1, 16, FAAC_RC_ABR, 0, FAAC_DRC_OFF, 0, 0},  {8000, 1, 12, FAAC_RC_ABR, 0, FAAC_DRC_OFF, 0, 0},
+    {96000, 2, 128, FAAC_RC_ABR, 0, FAAC_DRC_OFF, 0, 0}, {48000, 2, 128, FAAC_RC_CBR, 0, FAAC_DRC_OFF, 0, 0},
+    {48000, 2, 32, FAAC_RC_CBR, 0, FAAC_DRC_OFF, 0, 0},  {48000, 2, 16, FAAC_RC_CBR, 0, FAAC_DRC_OFF, 0, 0},
+    {16000, 1, 16, FAAC_RC_CBR, 0, FAAC_DRC_OFF, 0, 0},  {16000, 1, 28, FAAC_RC_CBR, 0, FAAC_DRC_OFF, 0, 0},
+    {32000, 2, 80, FAAC_RC_CBR, 0, FAAC_DRC_OFF, 0, 0},  {24000, 2, 32, FAAC_RC_ABR, 0, FAAC_DRC_OFF, 0, 0},
 };
 
 static void test_signal(const int16_t *pcm, uint32_t frames)
@@ -1095,22 +1192,25 @@ int main(void)
             encode_checked(&modes[i], pcm, 4 * FRAMES, true);
     }
     /* a peak limit forces frames to be written again */
-    encode_checked(&(Mode){48000, 2, 64, FAAC_RC_ABR, 70, FAAC_DRC_OFF}, pcm, 2 * FRAMES, false);
-    encode_checked(&(Mode){48000, 2, 24, FAAC_RC_ABR, 26, FAAC_DRC_OFF}, pcm, 2 * FRAMES, false);
-    encode_checked(&(Mode){48000, 2, 50, FAAC_RC_VBR, 0, FAAC_DRC_OFF}, pcm, 2 * FRAMES, true);
-    encode_checked(&(Mode){48000, 2, 100, FAAC_RC_VBR, 0, FAAC_DRC_OFF}, pcm, 2 * FRAMES, true);
+    encode_checked(&(Mode){48000, 2, 64, FAAC_RC_ABR, 70, FAAC_DRC_OFF, 0, 0}, pcm, 2 * FRAMES, false);
+    encode_checked(&(Mode){48000, 2, 24, FAAC_RC_ABR, 26, FAAC_DRC_OFF, 0, 0}, pcm, 2 * FRAMES, false);
+    encode_checked(&(Mode){48000, 2, 50, FAAC_RC_VBR, 0, FAAC_DRC_OFF, 0, 0}, pcm, 2 * FRAMES, true);
+    encode_checked(&(Mode){48000, 2, 100, FAAC_RC_VBR, 0, FAAC_DRC_OFF, 0, 0}, pcm, 2 * FRAMES, true);
     static const Mode compressed[] = {
-        {48000, 2, 128, FAAC_RC_ABR, 0, FAAC_DRC_MUSIC},     {48000, 2, 16, FAAC_RC_ABR, 0, FAAC_DRC_SPEECH},
-        {48000, 2, 16, FAAC_RC_CBR, 0, FAAC_DRC_SPEECH}, /* the largest configuration */
-        {48000, 1, 24, FAAC_RC_CBR, 0, FAAC_DRC_FILM_LIGHT}, {48000, 2, 128, FAAC_RC_CBR, 0, FAAC_DRC_FILM},
-        {16000, 1, 16, FAAC_RC_CBR, 0, FAAC_DRC_SPEECH},     {32000, 1, 64, FAAC_RC_ABR, 0, FAAC_DRC_MUSIC_LIGHT},
-        {48000, 2, 64, FAAC_RC_ABR, 70, FAAC_DRC_FILM},
+        {48000, 2, 128, FAAC_RC_ABR, 0, FAAC_DRC_MUSIC, 0, 0},     {48000, 2, 16, FAAC_RC_ABR, 0, FAAC_DRC_SPEECH, 0, 0},
+        {48000, 2, 16, FAAC_RC_CBR, 0, FAAC_DRC_SPEECH, -14.1f, -1.3f}, /* the largest configuration */
+        {48000, 1, 24, FAAC_RC_CBR, 0, FAAC_DRC_FILM_LIGHT, 0, 0}, {48000, 2, 128, FAAC_RC_CBR, 0, FAAC_DRC_FILM, 0, 0},
+        {16000, 1, 16, FAAC_RC_CBR, 0, FAAC_DRC_SPEECH, 0, 0},     {32000, 1, 64, FAAC_RC_ABR, 0, FAAC_DRC_MUSIC_LIGHT, 0, 0},
+        {48000, 2, 64, FAAC_RC_ABR, 70, FAAC_DRC_FILM, 0, 0},
+        /* the limits, and no gains, which leaves the loudness out as well */
+        {48000, 2, 16, FAAC_RC_CBR, 0, FAAC_DRC_MUSIC, 6.0f, 19.0f}, {48000, 1, 96, FAAC_RC_ABR, 0, FAAC_DRC_MUSIC, -57.75f, -100.0f},
+        {48000, 2, 64, FAAC_RC_ABR, 0, FAAC_DRC_OFF, -20.0f, -3.0f},
     };
     for (size_t i = 0; i < sizeof(compressed) / sizeof(compressed[0]); i++)
         encode_checked(&compressed[i], pcm, FRAMES, !compressed[i].peak);
 
     test_signal(edge, FRAMES);                      /* silence */
-    encode_checked(&(Mode){48000, 2, 128, FAAC_RC_ABR, 0, FAAC_DRC_FILM}, edge, FRAMES, true);
+    encode_checked(&(Mode){48000, 2, 128, FAAC_RC_ABR, 0, FAAC_DRC_FILM, 0, 0}, edge, FRAMES, true);
     edge[FRAMES] = edge[FRAMES + 1] = 32767;
     test_signal(edge, FRAMES);                      /* a click */
     for (uint32_t k = 0; k < FRAMES; k++) {
@@ -1131,7 +1231,7 @@ int main(void)
     for (uint32_t k = 0; k < FRAMES; k++)
         edge[k] = (int16_t)lrintf((2000.0f + 0.2f * (float)k) * sinf(0.05f * (float)k));
     for (int kbps = 90; kbps <= 99; kbps++)
-        encode_checked(&(Mode){48000, 1, kbps, FAAC_RC_CBR, 0, FAAC_DRC_OFF}, edge, FRAMES, false);
+        encode_checked(&(Mode){48000, 1, kbps, FAAC_RC_CBR, 0, FAAC_DRC_OFF, 0, 0}, edge, FRAMES, false);
 
 #if FAAC_ENCODER_SBR && MAX_CHANNELS >= 2
     /* Bursts, more than the rate can carry, for 8 s, then next to nothing. */
@@ -1142,7 +1242,7 @@ int main(void)
     for (uint32_t k = 8 * FRAMES; k < 20 * FRAMES; k++)
         swing[2 * k] = swing[2 * k + 1] = (int16_t)lrintf(8000.0f * sinf(0.05f * (float)(k % FRAMES)));
     static const Mode swinging[] = {
-        {48000, 2, 24, FAAC_RC_CBR, 0, FAAC_DRC_OFF}, {44100, 2, 32, FAAC_RC_ABR, 0, FAAC_DRC_OFF}, {32000, 2, 24, FAAC_RC_ABR, 0, FAAC_DRC_OFF},
+        {48000, 2, 24, FAAC_RC_CBR, 0, FAAC_DRC_OFF, 0, 0}, {44100, 2, 32, FAAC_RC_ABR, 0, FAAC_DRC_OFF, 0, 0}, {32000, 2, 24, FAAC_RC_ABR, 0, FAAC_DRC_OFF, 0, 0},
     };
     for (size_t i = 0; i < sizeof(swinging) / sizeof(swinging[0]); i++) {
         layouts = 0;

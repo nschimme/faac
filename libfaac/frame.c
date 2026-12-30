@@ -1117,7 +1117,7 @@ static int encodeFrame(faacEncStruct *hEncoder, int flushing, unsigned char *out
 #if FAAC_ENCODER_USAC
         /* A speech frame that follows is written already. */
         if (resAvail && hEncoder->usac && hEncoder->usac->speech && hEncoder->usac->speech->next)
-            resAvail -= max(hEncoder->usac->speech->nextBits + USAC_SPEECH_FRAME_BITS - hEncoder->rc.frameBudget, 0);
+            resAvail -= max(hEncoder->usac->speech->nextBits + USAC_SPEECH_FRAME_BITS(hEncoder) - hEncoder->rc.frameBudget, 0);
 #endif
         if (resAvail && (unsigned long long)resAvail < peakBits)
         {

@@ -161,9 +161,9 @@ static const help_t help_io[] = {
      NULL},
     {"--drc <profile>",
      "Let players even out loud and quiet parts, at night or on a small speaker: off (default), music, music-light, film, film-light or speech",
-     "Writes dynamic range control (DRC) data; the audio stays as it is until a player is asked to use it (faad --drc-cut and --drc-boost). Measures the loudness first, so a file is read twice. Needs an encoder built with encoder-drc; no effect with USAC."},
+     "Writes dynamic range control (DRC) data; the audio stays as it is until a player is asked to use it (faad --drc-effect night). Measures the loudness first, so a file is read twice. Needs an encoder built with encoder-drc, or encoder-unidrc for xHE-AAC."},
     {"--drc-ref-level <LUFS>",
-     "How loud the input is, instead of measuring it (range: -31.75 to 0.0). Requires --drc, and is needed for input from a pipe.", NULL},
+     "How loud the input is, instead of measuring it (range: -31.75 to 0.0, for xHE-AAC -57.75 to 6.0). Requires --drc, and is needed for input from a pipe.", NULL},
     {NULL, NULL, NULL}
 };
 
@@ -840,8 +840,8 @@ int main(int argc, char *argv[])
             {
                 char *endptr = NULL;
                 float val = strtof(optarg, &endptr);
-                if (!optarg || *optarg == '\0' || *endptr != '\0' || !(val >= -31.75f && val <= 0.0f)) {
-                    fprintf(stderr, "Invalid --drc-ref-level '%s' (expected LUFS value in range -31.75 to 0.0)\n", optarg);
+                if (!optarg || *optarg == '\0' || *endptr != '\0' || !(val >= -57.75f && val <= 6.0f)) {
+                    fprintf(stderr, "Invalid --drc-ref-level '%s' (expected LUFS value in range -31.75 to 0.0, for xHE-AAC -57.75 to 6.0)\n", optarg);
                     return 1;
                 }
                 opts.drc_ref_level = val;
@@ -882,6 +882,9 @@ int main(int argc, char *argv[])
 
     if (!dieMessage && opts.has_drc_ref_level && !drc_given)
         dieMessage = "--drc-ref-level requires --drc\n";
+    if (!dieMessage && opts.has_drc_ref_level && opts.object_type != FAAC_OBJ_XHE_AAC &&
+        !(opts.drc_ref_level >= -31.75f && opts.drc_ref_level <= 0.0f))
+        dieMessage = "Invalid --drc-ref-level (expected LUFS value in range -31.75 to 0.0)\n";
 
     if (dieMessage)
     {

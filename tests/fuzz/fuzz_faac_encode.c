@@ -154,6 +154,9 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             p.drc_ref_level = NAN;
         else if (lv < 30)
             p.drc_ref_level = -31.75f + (float)lv * 1.1f;   /* tops out just over 0 */
+        /* 31 is out of range. */
+        if (p.drc_profile != FAAC_DRC_OFF)
+            p.sample_peak = lv == 30 ? NAN : 19.0f - 4.0f * (float)lv;
     }
 
     /* Bits 7, 28 and 31 select AAC, WAV or a PCE layout, and 14 in bits 24-27

@@ -119,7 +119,7 @@ jobs:
               os: ubuntu-latest,
               compiler: gcc,
               shell: bash,
-              options: -Ddecoder-drc=false,
+              options: -Ddecoder-drc=false -Ddecoder-unidrc=false,
             }
           - {
               name: Linux GCC (downmix disabled),
@@ -127,6 +127,13 @@ jobs:
               compiler: gcc,
               shell: bash,
               options: -Ddecoder-downmix=false,
+            }
+          - {
+              name: Linux GCC (MPEG-D DRC only),
+              os: ubuntu-latest,
+              compiler: gcc,
+              shell: bash,
+              options: -Dencoder-usac=true -Ddecoder-drc=false -Dencoder-drc=false,
             }
           - {
               name: Linux GCC (USAC decoding disabled),

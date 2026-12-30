@@ -186,6 +186,9 @@ endif
 
 if get_option('decoder-usac') and (default_lib == 'static' or default_lib == 'both')
     usac_tests = ['transform', 'core', 'lpd', 'streams']
+    if get_option('decoder-unidrc')
+        usac_tests += 'drc'
+    endif
     if get_option('decoder-sbr')
         usac_tests += 'sbr'
         if get_option('decoder-ps') and get_option('max-channels') >= 2

@@ -143,14 +143,17 @@ if get_option('muxer') and get_option('encoder') and get_option('decoder') and m
     # (see test-timeout-multiplier) covers it.
     test('test_e2e_frontend_cli', find_program('python3'),
         args: [files('test_frontend_cli.py'), faac, faam, faad, get_option('max-channels').to_string(),
-               encoder_sbr.to_string(), encoder_ps.to_string(), encoder_usac.to_string(), encoder_drc.to_string()], timeout: 300,
+               encoder_sbr.to_string(), encoder_ps.to_string(), encoder_usac.to_string(), encoder_drc.to_string(),
+               encoder_unidrc.to_string()], timeout: 300,
             priority: long_test_priority)
     # Spawn-heavy too, so it relies on the scaled limit as well.
     test('test_e2e_faad_frontend', find_program('python3'),
         args: [files('test_faad_frontend.py'), faac, faad, faam,
                get_option('max-channels').to_string(), get_option('decoder-sbr').to_string(),
                get_option('decoder-drc').to_string(), encoder_sbr.to_string(),
-               get_option('decoder-dab').to_string(), get_option('decoder-downmix').to_string()], timeout: 120,
+               get_option('decoder-dab').to_string(), get_option('decoder-downmix').to_string(),
+               (get_option('encoder-usac') and get_option('decoder-usac')).to_string(),
+               get_option('decoder-unidrc').to_string()], timeout: 120,
         priority: long_test_priority)
     subdir('faad')
 
@@ -158,9 +161,16 @@ if get_option('muxer') and get_option('encoder') and get_option('decoder') and m
         args: [files('test_faam_metadata_cli.py'), faam, test_faam_metadata])
 endif
 
-if encoder_drc and get_option('encoder') and get_option('decoder') and get_option('decoder-drc') and meson.can_run_host_binaries()
+drc_types = []
+if encoder_drc and get_option('decoder-drc')
+    drc_types += 'aac'
+endif
+if encoder_unidrc and get_option('decoder-usac') and get_option('decoder-unidrc')
+    drc_types += 'xhe-aac'
+endif
+if drc_types.length() > 0 and get_option('encoder') and get_option('decoder') and meson.can_run_host_binaries()
     test('test_e2e_faac_drc', find_program('python3'),
-        args: [files('test_faac_drc_cli.py'), faac, faad], timeout: 60)
+        args: [files('test_faac_drc_cli.py'), faac, faad, drc_types], timeout: 60)
 endif
 
 if get_option('resampler') and meson.can_run_host_binaries()

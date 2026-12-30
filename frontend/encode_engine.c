@@ -488,7 +488,8 @@ int run_encoding_session(const encode_options_t *opts,
 
 /* Measures the whole file, then goes back to its start. False if reading fails;
    *found says whether there is a loudness. */
-static bool measure_loudness(pcmfile_t *infile, int *chanmap, bool ignore_length, float *lufs, bool *found)
+static bool measure_loudness(pcmfile_t *infile, int *chanmap, bool ignore_length,
+                             float *lufs, float *peak, bool *found)
 {
     enum { CHUNK = 4096 };
     const uint16_t channels = (uint16_t)infile->channels;
@@ -506,7 +507,7 @@ static bool measure_loudness(pcmfile_t *infile, int *chanmap, bool ignore_length
         loudness_add(meter, buf, frames * channels);
         left -= frames;
     }
-    *found = ok && loudness_result(meter, lufs);
+    *found = ok && loudness_result(meter, lufs, peak);
     loudness_close(meter);
     free(buf);
     return ok && wav_rewind(infile);
@@ -669,12 +670,12 @@ int run_encoding_session_ext(const encode_options_t *opts,
     {
         /* Its gains are centered on the loudness, and players trust it. */
         bool has_loudness = opts->has_drc_ref_level;
-        float loudness = opts->drc_ref_level;
+        float loudness = opts->drc_ref_level, peak = 0.0f;
         if (!has_loudness)
         {
             if (!wav_mark(infile))
                 FAIL("--drc cannot measure the loudness of a pipe. Give it with --drc-ref-level, or encode from a file.\n");
-            if (!measure_loudness(infile, chanmap, opts->ignore_wav_length, &loudness, &has_loudness))
+            if (!measure_loudness(infile, chanmap, opts->ignore_wav_length, &loudness, &peak, &has_loudness))
                 FAIL("Couldn't measure the loudness of %s\n", opts->input_filename);
             if (has_loudness)
                 log_msgf(log_cb, user_data, 1, "Loudness: %.1f LUFS\n", loudness);
@@ -684,7 +685,10 @@ int run_encoding_session_ext(const encode_options_t *opts,
         if (has_loudness)
         {
             params.drc_profile = opts->drc_profile;
-            params.drc_ref_level = loudness < -31.75f ? -31.75f : loudness > 0.0f ? 0.0f : loudness;
+            const bool xhe = opts->object_type == FAAC_OBJ_XHE_AAC;
+            const float low = xhe ? -57.75f : -31.75f, high = xhe ? 6.0f : 0.0f;
+            params.drc_ref_level = loudness < low ? low : loudness > high ? high : loudness;
+            params.sample_peak = peak < -100.0f ? -100.0f : peak > 19.0f ? 19.0f : peak;
         }
     }
 
@@ -829,7 +833,7 @@ int run_encoding_session_ext(const encode_options_t *opts,
     faac_encoder_get_info(hEncoder, &info);
 
     if (params.drc_profile != FAAC_DRC_OFF && info.drc_profile == FAAC_DRC_OFF)
-        log_msgf(log_cb, user_data, 1, "Warning: --drc has no effect with xHE-AAC\n");
+        log_msgf(log_cb, user_data, 1, "Warning: --drc has no effect with xHE-AAC in this build (needs -Dencoder-unidrc=true)\n");
 
     /* MPEG-2 AAC has no PNS. */
     bool mpeg2 = info.stream_format == FAAC_STREAM_ADTS_MPEG2 ||

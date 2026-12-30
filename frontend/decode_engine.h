@@ -39,6 +39,7 @@ typedef struct {
     uint8_t drc_cut;
     uint8_t drc_boost;
     float drc_target; /* dBFS, 0 off */
+    enum faad_drc_effect drc_effect;
     bool gapless;
     uint32_t want_track;
     uint8_t verbose; /* 0: quiet, 1: progress, 2: detailed summary */

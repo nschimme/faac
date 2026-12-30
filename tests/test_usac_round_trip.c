@@ -14,7 +14,8 @@
  */
 
 /* USAC through both libraries: speech frames come back as what was coded, and a
- * CBR stream keeps to the decoder's buffer. */
+ * CBR stream keeps to the decoder's buffer. With "drc" the stream has compression
+ * gains, and the decoder must apply the wanted ones where the level changes. */
 #include <math.h>
 #include <stdbool.h>
 #include <stdlib.h>
@@ -76,7 +77,7 @@ static int damage_from;     /* the units from here that arrive cut in half; 0: n
 enum { DAMAGED = 3 };
 
 /* Returns false if the decoder is built without a tool the stream needs. */
-static bool run(const float *pcm, int rate, int channels, enum faac_rate_control control, uint32_t bits, Result *r)
+static bool run(const float *pcm, int rate, int channels, enum faac_rate_control control, uint32_t bits, enum faac_drc_profile drc, bool compress, Result *r)
 {
     static uint8_t unit[UNIT_BYTES * 2];
     static float out[OUT_SAMPLES];
@@ -99,12 +100,15 @@ static bool run(const float *pcm, int rate, int channels, enum faac_rate_control
     par.peak_bit_rate = peak_rate;
     par.stream_format = FAAC_STREAM_RAW;
     par.input_format = FAAC_INPUT_FLOAT;
+    par.drc_profile = drc;
     FT_REQUIRE(faac_encoder_open(&par, &enc) == FAAC_OK);
     FT_REQUIRE(faac_encoder_get_info(enc, &info) == FAAC_OK);
     FT_REQUIRE(faac_encoder_asc(enc, &asc, &asc_len) == FAAC_OK);
     FT_REQUIRE(faad_config_init(&cfg, sizeof(cfg)) == FAAD_OK);
     cfg.stream_format = FAAD_STREAM_RAW;
     cfg.output_format = FAAD_OUTPUT_FLOAT;
+    if (compress)
+        cfg.drc_cut = cfg.drc_boost = 127;
     faad_status opened = faad_decoder_open(&cfg, asc, asc_len, &dec);
     if (opened == FAAD_ERR_UNSUPPORTED) {
         faad_library_info lib = { .struct_size = sizeof(lib) };
@@ -165,6 +169,104 @@ static void check_buffer(const Result *r, int rate, int channels, uint32_t bits)
     FT_CHECK(high - low <= room);
 }
 
+/* The decoder's gain in dB over the samples before a point of the input. */
+static double gain_before(const Result *on, const Result *off, int at)
+{
+    enum { SPAN = 128 };
+    double a = 1e-20, b = 1e-20;
+
+    FT_REQUIRE(at + off->delay >= SPAN && (size_t)(at + off->delay) <= off->samples && off->samples == on->samples);
+    for (int i = at + off->delay - SPAN; i < at + off->delay; i++) {
+        a += on->pcm[i] * on->pcm[i];
+        b += off->pcm[i] * off->pcm[i];
+    }
+    return 10.0 * log10(a / b);
+}
+
+/* A tone 10 dB above the reference level, 30 dB below it and back. */
+static void check_gains(int rate, int channels, uint32_t bits, bool applied)
+{
+    int total = rate * SECONDS, drop = rate * 2, rise = rate * 9 / 2 / 2048 * 2048;
+    float *pcm = malloc((size_t)total * (size_t)channels * sizeof(*pcm));
+    Result on, off;
+
+    FT_REQUIRE(pcm);
+    for (int i = 0; i < total * channels; i++) {
+        int t = i / channels;
+        double level = t >= drop && t < rise ? -50.0 : -10.0;
+        /* loudness adds up the channels */
+        pcm[i] = (float)(pow(10.0, (level - 10.0 * log10(channels)) / 20.0) * sin(2.0 * 3.14159265 * 997.0 * t / rate));
+    }
+    if (!run(pcm, rate, channels, FAAC_RC_CBR, bits, FAAC_DRC_SPEECH, true, &on)) {
+        free(pcm);
+        return;
+    }
+    run(pcm, rate, channels, FAAC_RC_CBR, bits, FAAC_DRC_SPEECH, false, &off);
+    check_buffer(&on, rate, channels, bits);
+    if (applied) {
+        /* The gain falls over one frame, which ends a frame ahead of the onset, or
+         * 736 to 992 samples ahead with SBR. A frame early or late misses one of these. */
+        double cut = gain_before(&on, &off, drop - 3 * on.frame_samples);
+        double boost = gain_before(&on, &off, rise - (on.frame_samples > 1024 ? 3200 : 2304));
+        double onset = gain_before(&on, &off, rise), end = gain_before(&on, &off, total - 2048);
+        fprintf(stderr, "%d Hz, %d channels, %u bit/s: %.2f %.2f %.2f %.2f dB\n", rate, channels, bits, cut, boost, onset, end);
+        FT_CHECK_NEAR(cut, -4.25, 0.3);
+        FT_CHECK_NEAR(end, -4.25, 0.3);
+        FT_CHECK_NEAR(boost, 14.0, 1.2);
+        FT_CHECK(onset < 8.0);
+    }
+    free(on.pcm);
+    free(off.pcm);
+    free(pcm);
+}
+
+typedef struct { int rate, channels; uint32_t bits; } Mode;
+
+static int check_drc(const Mode *modes, size_t count, uint32_t max_channels)
+{
+    static const Mode extremes[] = {
+        {48000, 1, 13000}, {48000, 2, 13000}, {8000, 1, 40000}, {48000, 1, 280000}, {48000, 2, 320000},
+    };
+    faac_params par;
+    faac_encoder *enc = NULL;
+    faac_encoder_info info = { .struct_size = sizeof(info) };
+    faac_library_info lib = { .struct_size = sizeof(lib) };
+    faad_library_info dec_lib = { .struct_size = sizeof(dec_lib) };
+
+    FT_REQUIRE(faac_get_library_info(&lib) == FAAC_OK);
+    FT_REQUIRE(faad_get_library_info(&dec_lib) == FAAD_OK);
+    FT_REQUIRE(faac_params_init(&par, sizeof(par)) == FAAC_OK);
+    par.sample_rate = 48000;
+    par.channels = 1;
+    par.drc_profile = FAAC_DRC_FILM;
+    /* gains for one kind of stream do not promise them for the other */
+    FT_CHECK_INT(faac_encoder_open(&par, &enc), lib.flags & FAAC_LIB_DRC ? FAAC_OK : FAAC_ERR_UNSUPPORTED);
+    faac_encoder_close(&enc);
+    par.object_type = FAAC_OBJ_XHE_AAC;
+    par.stream_format = FAAC_STREAM_RAW;
+    FT_REQUIRE(faac_encoder_open(&par, &enc) == FAAC_OK);
+    FT_REQUIRE(faac_encoder_get_info(enc, &info) == FAAC_OK);
+    faac_encoder_close(&enc);
+    if (info.drc_profile == FAAC_DRC_OFF)
+        return ft_failures ? 1 : 77;
+
+    for (size_t m = 0; m < count + sizeof(extremes) / sizeof(extremes[0]); m++) {
+        Mode mode = m < count ? modes[m] : extremes[m - count];
+        Result r;
+        if (mode.channels > (int)max_channels)
+            continue;
+        float *pcm = make_speech(mode.rate, mode.channels);
+        bool decoded = run(pcm, mode.rate, mode.channels, FAAC_RC_CBR, mode.bits, FAAC_DRC_MUSIC, true, &r);
+        if (decoded)
+            check_buffer(&r, mode.rate, mode.channels, mode.bits);
+        free(r.pcm);
+        free(pcm);
+        if (decoded && m < count)
+            check_gains(mode.rate, mode.channels, mode.bits, dec_lib.flags & FAAD_LIB_UNIDRC);
+    }
+    return dec_lib.flags & FAAD_LIB_UNIDRC || ft_failures ? ft_done() : 77;
+}
+
 /* Hiss that jumps up by 46 dB: what comes before must not get much louder. */
 static void check_attacks(int rate, uint32_t bits)
 {
@@ -180,7 +282,7 @@ static void check_attacks(int rate, uint32_t bits)
         y = 0.9 * y + x;
         pcm[i] = (float)(y * (i % period < period / 2 ? 0.005 : 1.0));
     }
-    FT_REQUIRE(run(pcm, rate, 1, FAAC_RC_CBR, bits, &r));
+    FT_REQUIRE(run(pcm, rate, 1, FAAC_RC_CBR, bits, FAAC_DRC_OFF, false, &r));
     for (size_t delay = 0; delay <= 4096; delay += 64) {
         double c = 0.0;
         for (size_t i = 0; i < n && i + delay < r.samples; i++)
@@ -210,11 +312,11 @@ static void check_loss(int rate, uint32_t bits)
     double off = 0.0, sum = 1e-9;
     Result whole, r;
 
-    FT_REQUIRE(run(pcm, rate, 1, FAAC_RC_CBR, bits, &whole));
+    FT_REQUIRE(run(pcm, rate, 1, FAAC_RC_CBR, bits, FAAC_DRC_OFF, false, &whole));
     for (damage_from = whole.units / 4; damage_from < whole.units && !whole.speech[damage_from - 1]; damage_from++)
         ;
     FT_REQUIRE(damage_from + DAMAGED + RECOVERY < whole.units);
-    FT_REQUIRE(run(pcm, rate, 1, FAAC_RC_CBR, bits, &r));
+    FT_REQUIRE(run(pcm, rate, 1, FAAC_RC_CBR, bits, FAAC_DRC_OFF, false, &r));
     FT_CHECK(r.samples == whole.samples);
     for (size_t i = 0; i < r.samples && i < whole.samples; i++) {
         FT_REQUIRE(isfinite(r.pcm[i]));
@@ -242,7 +344,7 @@ static void check_peak(int rate, uint32_t bits, uint32_t peak)
     Result r;
 
     peak_rate = peak;
-    FT_REQUIRE(run(pcm, rate, 1, FAAC_RC_ABR, bits, &r));
+    FT_REQUIRE(run(pcm, rate, 1, FAAC_RC_ABR, bits, FAAC_DRC_OFF, false, &r));
     peak_rate = 0;
     for (int i = 0; i < r.units; i++) {
         speech += r.speech[i];
@@ -267,7 +369,7 @@ static void check_unlike_channels(int rate, uint32_t bits)
         pcm[2 * i] = (float)(0.3 * sin(2.0 * M_PI * 440.0 * (double)i / rate));
         pcm[2 * i + 1] = i % 5003 < 20 ? 0.8f : 0.0f;
     }
-    if (run(pcm, rate, 2, FAAC_RC_CBR, bits, &r))
+    if (run(pcm, rate, 2, FAAC_RC_CBR, bits, FAAC_DRC_OFF, false, &r))
         check_buffer(&r, rate, 2, bits);
     free(r.pcm);
     free(pcm);
@@ -289,7 +391,7 @@ static void check_bells(int rate)
             x += 0.15 * exp(-6.0 * t) * sin(2.0 * M_PI * hz[k] * t);
         pcm[2 * i] = pcm[2 * i + 1] = (float)x;
     }
-    if (!run(pcm, rate, 2, FAAC_RC_ABR, 48000, &r)) {
+    if (!run(pcm, rate, 2, FAAC_RC_ABR, 48000, FAAC_DRC_OFF, false, &r)) {
         free(pcm);
         return;
     }
@@ -308,14 +410,16 @@ static void check_bells(int rate)
     free(pcm);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
-    static const struct { int rate, channels; uint32_t bits; } modes[] = {
+    static const Mode modes[] = {
         {16000, 1, 12000}, {16000, 1, 16000}, {16000, 1, 24000}, {24000, 1, 16000}, {24000, 1, 32000}, {48000, 1, 24000},
         {48000, 2, 16000}, {48000, 2, 24000}, {44100, 2, 32000}, {48000, 2, 48000}, {32000, 2, 128000},
     };
     faac_library_info lib = { .struct_size = sizeof(lib) };
     FT_REQUIRE(faac_get_library_info(&lib) == FAAC_OK);
+    if (argc > 1 && !strcmp(argv[1], "drc"))
+        return check_drc(modes, sizeof(modes) / sizeof(modes[0]), lib.max_channels);
 
     check_attacks(24000, 24000);
     check_loss(16000, 16000);
@@ -335,7 +439,7 @@ int main(void)
         if (channels > (int)lib.max_channels)
             continue;
         float *pcm = make_speech(rate, channels);
-        if (!run(pcm, rate, channels, FAAC_RC_CBR, modes[m].bits, &r)) {
+        if (!run(pcm, rate, channels, FAAC_RC_CBR, modes[m].bits, FAAC_DRC_OFF, false, &r)) {
             free(pcm);
             continue;
         }
@@ -377,7 +481,7 @@ int main(void)
                      : kind % 5 == 2 ? 256.0 * ((double)(ft_rand(&rng) % 2001) / 1000.0 - 1.0) : kind % 5 == 3 ? 1e-7 : (i & 1 ? 1.0 : -1.0);
             pcm[i] = (float)(loud ? v : 0.0);
         }
-        run(pcm, rate, 1, FAAC_RC_CBR, 16000, &r);
+        run(pcm, rate, 1, FAAC_RC_CBR, 16000, FAAC_DRC_OFF, false, &r);
         check_buffer(&r, rate, 1, 16000);
         for (size_t i = 0; i < r.samples; i++)
             FT_REQUIRE(isfinite(r.pcm[i]));
@@ -390,7 +494,7 @@ int main(void)
         float *pcm = make_speech(RATE, 1);
         Result r;
         memset(pcm, 0, 4 * RATE * sizeof(*pcm));
-        run(pcm, RATE, 1, FAAC_RC_ABR, 32000, &r);
+        run(pcm, RATE, 1, FAAC_RC_ABR, 32000, FAAC_DRC_OFF, false, &r);
         FT_CHECK(r.units > 0);
         free(r.pcm);
         free(pcm);

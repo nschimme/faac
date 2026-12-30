@@ -337,14 +337,14 @@ Overwrite existing output file
 .TP
 .BR --drc\ <\fIprofile\fP>
 Let players make loud passages quieter and quiet ones louder, at night or on a small speaker.
-This writes dynamic range control data (ISO/IEC 14496-3 dynamic_range_info); the audio stays as it is until a player is asked to use it, for example with \fBfaad --drc-cut 100 --drc-boost 100\fP.
+This writes dynamic range control data (ISO/IEC 14496-3 dynamic_range_info, or MPEG-D DRC for xHE-AAC); the audio stays as it is until a player is asked to use it, for example with \fBfaad --drc-effect night\fP.
 The default is \fBoff\fP. Take the profile that fits the content: \fBmusic\fP, \fBfilm\fP for movies, or \fBspeech\fP for talk, which lifts quiet voices most. \fBmusic-light\fP and \fBfilm-light\fP change less.
 The gains are centered on the loudness of the input (ITU-R BS.1770). A file is read twice to measure it.
 Some players also set the volume by it. Android does, and can play such a file much quieter on headphones.
-Requires an encoder built with \fBencoder-drc=true\fP (the default).
+Requires an encoder built with \fBencoder-drc=true\fP, or for xHE-AAC with \fBencoder-unidrc=true\fP; both are the default.
 .TP
 .BR --drc-ref-level\ <\fILUFS\fP>
-How loud the input is, instead of measuring it (range: \-31.75 to 0.0). Requires \fB--drc\fP.
+How loud the input is, instead of measuring it (range: \-31.75 to 0.0, for xHE-AAC \-57.75 to 6.0). Requires \fB--drc\fP.
 Input from a pipe needs it. For a live program, give the level it is kept at, such as \-23 in European broadcasting.
 Never guess it, as players turn the program up or down by the error.
 .SH MP4 SPECIFIC OPTIONS

@@ -40,11 +40,11 @@ static void tone(loudness_meter *m, uint32_t rate, uint16_t channels, unsigned a
 /* The filters bend a little where the rate is low. */
 static int expect(uint32_t rate, uint16_t channels, uint32_t mask, unsigned active, float want)
 {
-    float lufs = 0.0f;
+    float lufs = 0.0f, peak = 0.0f;
     loudness_meter *m = loudness_open(rate, channels, mask);
     CHECK(m != NULL);
     tone(m, rate, channels, active, -6.0f, 2);
-    bool found = loudness_result(m, &lufs);
+    bool found = loudness_result(m, &lufs, &peak);
     loudness_close(m);
     if (!found || fabsf(lufs - want) > (rate < 32000 ? 0.2f : 0.02f)) {
         fprintf(stderr, "%u Hz, mask 0x%x, channels 0x%x: %.3f LUFS, want %.3f\n",
@@ -58,7 +58,7 @@ int main(void)
 {
     const uint32_t rates[] = { 11025, 22050, 44100, 48000, 96000 };
     const float one = -9.01f, surround = one + 1.49f;
-    float lufs;
+    float lufs, peak;
 
     for (size_t i = 0; i < sizeof(rates) / sizeof(rates[0]); i++)
         CHECK(!expect(rates[i], 1, 0x4, 1, one));
@@ -75,7 +75,7 @@ int main(void)
     loudness_meter *m = loudness_open(48000, 6, 0x3F);
     CHECK(m != NULL);
     tone(m, 48000, 6, 1 << 3, -6.0f, 1);
-    CHECK(!loudness_result(m, &lufs));
+    CHECK(!loudness_result(m, &lufs, &peak));
     loudness_close(m);
 
     /* Pauses barely lower the loudness, by the blocks at their edges. 300 ms are
@@ -86,12 +86,13 @@ int main(void)
     loudness_add(m, quiet, 4800);
     loudness_add(m, quiet, 4800);
     loudness_add(m, quiet, 4800);
-    CHECK(!loudness_result(m, &lufs));
+    CHECK(!loudness_result(m, &lufs, &peak));
     tone(m, 48000, 1, 1, -6.0f, 10);
     for (int i = 0; i < 100; i++) loudness_add(m, quiet, 4800);
     tone(m, 48000, 1, 1, -36.0f, 10);
-    CHECK(loudness_result(m, &lufs));
+    CHECK(loudness_result(m, &lufs, &peak));
     CHECK(fabsf(lufs - one) <= 0.2f);
+    CHECK(fabsf(peak + 6.0f) <= 0.05f);
     loudness_close(m);
     return 0;
 }

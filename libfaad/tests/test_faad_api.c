@@ -241,7 +241,7 @@ static void test_raw_init(void)
 
 static void test_drc_config_validation(void)
 {
-#ifndef FAAD_DISABLE_DRC
+#if !defined(FAAD_DISABLE_DRC) || !defined(FAAD_DISABLE_UNIDRC)
     const float invalid[][3] = {
         { 128, 0, 0 }, { 0, 128, 0 }, { 0, 0, -0.25f },
         { 0, 0, -9.75f }, { 0, 0, -32.0f }, { 0, 0, 5.0f }, { 0, 0, NAN }
@@ -624,6 +624,11 @@ static void test_known_extensions(void)
     assert(library.flags & FAAD_LIB_DOWNMIX);
 #else
     assert(!(library.flags & FAAD_LIB_DOWNMIX));
+#endif
+#ifndef FAAD_DISABLE_UNIDRC
+    assert(library.flags & FAAD_LIB_UNIDRC);
+#else
+    assert(!(library.flags & FAAD_LIB_UNIDRC));
 #endif
     for (int parametric = 0; parametric < 2; parametric++) {
         faad_config cfg;

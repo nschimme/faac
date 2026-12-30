@@ -206,7 +206,7 @@ enum faac_flag {
 };
 
 enum faac_drc_profile {
-    FAAC_DRC_OFF         = 0,        /* no dynamic_range_info element (default)   */
+    FAAC_DRC_OFF         = 0,        /* no gains (default)                        */
     FAAC_DRC_FILM        = 1,        /* film standard: +6 dB boost, wide cut      */
     FAAC_DRC_FILM_LIGHT  = 2,        /* film light: wide null band, gentler cut   */
     FAAC_DRC_MUSIC       = 3,        /* music standard: +12 dB boost, slow release */
@@ -273,10 +273,15 @@ typedef struct faac_params {
     enum faac_rate_control  rate_control;  /* see enum; zero selects ABR */
 
     enum faac_drc_profile   drc_profile;   /* FAAC_DRC_OFF (default) or a line-mode profile */
-    float                   drc_ref_level; /* how loud the whole program is, in LUFS [-31.75, 0.0];
-                                              faac_params_init() sets -23.0. Written only with a
-                                              drc_profile, whose null band is centered on it.
-                                              Players trust it, so give the real loudness */
+    float                   drc_ref_level; /* how loud the whole program is, in LUFS [-31.75, 0.0], for
+                                              xHE-AAC [-57.75, 6.0]; faac_params_init() sets -23.0.
+                                              Written only with a drc_profile, whose null band is
+                                              centered on it. Players trust it, so give the real
+                                              loudness */
+    float                   sample_peak;   /* its largest sample in dBFS [-100.0, 19.0]; 0.0 is not
+                                              stated. Only xHE-AAC writes it, with a drc_profile.
+                                              Without it, players assume full scale and turn quiet
+                                              programs up less */
 } faac_params;
 
 /* Upper bound on faac_params.peak_bit_rate: far above any real stream rate, and
@@ -322,7 +327,8 @@ typedef struct faac_encoder_info {
 
     /* Appended after asc so the layout an older caller compiled against is
      * unchanged. */
-    enum faac_drc_profile   drc_profile;      /* DRC profile in effect; off for USAC          */
+    enum faac_drc_profile   drc_profile;      /* DRC profile in effect; off for USAC without
+                                                 * encoder-unidrc                                    */
     float                   drc_ref_level;    /* resolved program reference level in LUFS          */
 } faac_encoder_info;
 

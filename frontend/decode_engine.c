@@ -1035,6 +1035,7 @@ int run_decoding_session_ext(const decode_options_t *opts,
     cfg.drc_cut = drc_cut;
     cfg.drc_boost = drc_boost;
     cfg.drc_target_level = drc_target;
+    cfg.drc_effect = opts->drc_effect;
 
     st = faad_decoder_open(&cfg, is_mp4 ? track.asc_buf : NULL, is_mp4 ? track.asc_len : 0, &dec);
     if (st != FAAD_OK) {
@@ -1110,7 +1111,11 @@ int run_decoding_session_ext(const decode_options_t *opts,
             log_msgf(log_cb, user_data, 0, "Warning: this stream uses SBR, which this build lacks (needs -Ddecoder-sbr=true); decoding the core only, at half the sample rate\n");
         else if (obj_type == FAAD_OBJ_HE_AAC_V2 && !(dec_lib.flags & FAAD_LIB_PS))
             log_msgf(log_cb, user_data, 0, "Warning: this stream uses Parametric Stereo, which this build lacks (needs -Ddecoder-ps=true); decoding mono\n");
-        if ((drc_cut || drc_boost || drc_target != 0.0f) && !(dec_lib.flags & FAAD_LIB_DRC))
+        bool drc_wanted = drc_cut || drc_boost || drc_target != 0.0f;
+        if (obj_type == FAAD_OBJ_XHE_AAC) {
+            if (drc_wanted && !(dec_lib.flags & FAAD_LIB_UNIDRC))
+                log_msgf(log_cb, user_data, 0, "Warning: the DRC options have no effect on this xHE-AAC stream, this build lacks MPEG-D DRC (needs -Ddecoder-unidrc=true)\n");
+        } else if (drc_wanted && !(dec_lib.flags & FAAD_LIB_DRC))
             log_msgf(log_cb, user_data, 0, "Warning: the DRC options have no effect, this build lacks dynamic range control (needs -Ddecoder-drc=true)\n");
     }
 

@@ -64,7 +64,7 @@
 #define USAC_SPARSE_HIGH         1.6e-4f
 
 enum { ELEMENT_SINGLE = 0, ELEMENT_PAIR = 1, ELEMENT_EXTENSION = 3 };
-enum { EXTENSION_FILL = 0, EXTENSION_PREROLL = 3, CONFIG_EXTENSION_LOUDNESS = 2 };
+enum { EXTENSION_FILL = 0, EXTENSION_PREROLL = 3, EXTENSION_DRC = 4, CONFIG_EXTENSION_LOUDNESS = 2 };
 
 /* Noise at this scalefactor stays far below one step of 16-bit output; a lower
  * one only costs more bits to reach. */
@@ -144,14 +144,119 @@ static void put_extension_config(BitStream *bs, int type)
     PutBit(bs, 0, 1);   /* not fragmented */
 }
 
+#if FAAC_ENCODER_UNIDRC
+static bool has_gains(const faacEncStruct *h) { return h->config.drcProfile != DRC_OFF; }
+
+/* Good at night, in noisy places, for a limited range, at low levels and in general. */
+enum { DRC_CONFIG_BYTES = 15, DRC_EFFECTS = 0x2f };
+
+/* One gain curve for all channels. */
+static void put_drc_config(BitStream *bs, uint32_t channels)
+{
+    PutBit(bs, ELEMENT_EXTENSION, 2);
+    PutBit(bs, EXTENSION_DRC, 4);
+    PutBit(bs, 15, 4);                      /* configuration bytes, escaped */
+    PutBit(bs, DRC_CONFIG_BYTES - 15, 8);
+    PutBit(bs, 1, 1);                       /* default length */
+    PutBit(bs, USAC_GAIN_BYTES - 1, 8);
+    PutBit(bs, 0, 1);                       /* not fragmented */
+
+    uint32_t end = bs->currentBit + DRC_CONFIG_BYTES * 8;
+    PutBit(bs, 0, 1);           /* sample rate not repeated */
+    PutBit(bs, 0, 7);           /* downmixes */
+    PutBit(bs, 0, 1);           /* no basic sets */
+    PutBit(bs, 1, 3);           /* coefficients */
+    PutBit(bs, 1, 6);           /* DRC sets */
+    PutBit(bs, channels, 7);
+    PutBit(bs, 0, 1);           /* no layout */
+
+    PutBit(bs, 1, 4);           /* coefficients: in the stream */
+    PutBit(bs, 0, 1);           /* frame size not repeated */
+    PutBit(bs, 1, 6);           /* gain sets */
+    PutBit(bs, 0, 2);           /* regular profile */
+    PutBit(bs, 0, 1);           /* spline */
+    PutBit(bs, 0, 1);           /* nodes at any time */
+    PutBit(bs, 0, 1);           /* time alignment */
+    PutBit(bs, 0, 1);           /* default time step */
+    PutBit(bs, 1, 4);           /* bands */
+    PutBit(bs, 0, 7);           /* unknown characteristic */
+
+    PutBit(bs, 1, 6);           /* DRC set: id */
+    PutBit(bs, 1, 4);           /* in the stream */
+    PutBit(bs, 0, 7);           /* for the original layout */
+    PutBit(bs, 0, 1);           /* and no other */
+    PutBit(bs, DRC_EFFECTS, 16);
+    PutBit(bs, 0, 1);           /* unknown peak */
+    PutBit(bs, 1, 1);           /* target loudness: any up to 0 */
+    PutBit(bs, 63, 6);
+    PutBit(bs, 0, 1);           /* no lower limit */
+    PutBit(bs, 0, 1);           /* depends on no other set */
+    PutBit(bs, 0, 1);           /* usable alone */
+    PutBit(bs, 1, 6);           /* gain set of the first channel */
+    PutBit(bs, channels > 1, 1); /* repeated for the second */
+    bs->currentBit = end;
+}
+
+/* Decoders reach a gain at the end of the frame after the one that brings it.
+ * SBR's longer frames make the analyzer's lookahead long enough without that. */
+static int frame_gain(const faacEncStruct *h)
+{
+    return has_sbr(h) ? h->drcInfo.gain_code : h->drcInfo.next_code;
+}
+
+static void put_gain(const faacEncStruct *h, BitStream *bs)
+{
+    int gain = frame_gain(h);
+    if (!has_gains(h))
+        return;
+    /* A gain that is not repeated fades out, and some decoders give up unless
+     * the first unit they see has one. */
+    if (!(gain | h->usac->gain) && !UsacIndependent(h->usac)) {
+        PutBit(bs, 0, 1);
+        return;
+    }
+    PutBit(bs, 1, 1);   /* present */
+    PutBit(bs, 1, 1);   /* of the default length */
+    PutBit(bs, 0, 1);   /* one node */
+    PutBit(bs, gain < 0, 1);
+    PutBit(bs, (uint32_t)abs(gain) * 2, 8); /* eighths of a dB */
+    PutBit(bs, 0, 1);   /* no extension */
+    PutBit(bs, 0, 8 * USAC_GAIN_BYTES - 11);
+}
+#endif
 
 /* Always present: a common decoder renders stereo SBR wrongly without a
  * configuration extension. */
-static void put_loudness(BitStream *bs)
+static void put_loudness(const faacEncStruct *h, BitStream *bs)
 {
     PutBit(bs, 1, 1);   /* configuration extensions: */
     PutBit(bs, 0, 2);   /* one */
     PutBit(bs, CONFIG_EXTENSION_LOUDNESS, 4);
+#if FAAC_ENCODER_UNIDRC
+    if (has_gains(h)) {
+        int value = clamp_int((int)lrintf(4.0f * (h->config.drcRefLevel + 57.75f)), 0, 255);
+        bool peak = h->config.samplePeak != 0.0f;
+        PutBit(bs, 8, 4);       /* bytes */
+        PutBit(bs, 0, 6);       /* albums */
+        PutBit(bs, 1, 6);       /* programs */
+        PutBit(bs, 0, 6);       /* no DRC set */
+        PutBit(bs, 0, 7);       /* original layout */
+        PutBit(bs, peak, 1);    /* sample peak, rounded up */
+        if (peak)
+            PutBit(bs, (uint32_t)((20.0f - h->config.samplePeak) * 32.0f), 12);
+        PutBit(bs, 0, 1);       /* no true peak */
+        PutBit(bs, 1, 4);       /* measurements */
+        PutBit(bs, 1, 4);       /* program loudness */
+        PutBit(bs, (uint32_t)value, 8);
+        PutBit(bs, 2, 4);       /* BS.1770-4 */
+        PutBit(bs, 1, 2);       /* unverified */
+        PutBit(bs, 0, 1);       /* no extension */
+        PutBit(bs, 0, peak ? 2 : 14);
+        return;
+    }
+#else
+    (void)h;
+#endif
     PutBit(bs, 2, 4);   /* bytes */
     PutBit(bs, 0, 16);  /* nothing measured */
 }
@@ -188,8 +293,15 @@ void UsacConfigure(faacEncStruct *h)
     PutBit(&bs, sbr ? 3 : 1, 3);     /* 1024 lines, with or without 2:1 SBR */
     PutBit(&bs, h->numChannels, 5);
     int elements = fills_last(h) || fills_first(h) ? 3 : 2;
+#if FAAC_ENCODER_UNIDRC
+    elements += has_gains(h);
+#endif
     PutBit(&bs, (uint32_t)elements - 1, 4);
     put_extension_config(&bs, EXTENSION_PREROLL);
+#if FAAC_ENCODER_UNIDRC
+    if (has_gains(h))
+        put_drc_config(&bs, h->numChannels);
+#endif
     if (fills_first(h))
         put_extension_config(&bs, EXTENSION_FILL);
 #if FAAC_ENCODER_SBR
@@ -219,7 +331,7 @@ void UsacConfigure(faacEncStruct *h)
 #endif
     if (fills_last(h))
         put_extension_config(&bs, EXTENSION_FILL);
-    put_loudness(&bs);
+    put_loudness(h, &bs);
     u->configBits = (int)bs.currentBit;
 }
 
@@ -729,7 +841,8 @@ static void put_pair_info(UsacEncoder *u, BitStream *bs, const CoderInfo *coder,
 static void put_preroll(const UsacEncoder *u, BitStream *bs)
 {
     int configBytes = (u->configBits + 7) / 8;
-    int bits = 4 + (configBytes >= 15 ? 4 : 0) + configBytes * 8 + 4;
+    bool longest = FAAC_ENCODER_UNIDRC && configBytes >= 30;
+    int bits = 4 + (configBytes >= 15 ? 4 : 0) + (longest ? 8 : 0) + configBytes * 8 + 4;
     int bytes = (bits + 7) / 8;
 
     PutBit(bs, u->frame == 0, 1);
@@ -739,7 +852,9 @@ static void put_preroll(const UsacEncoder *u, BitStream *bs)
     PutBit(bs, (uint32_t)bytes, 8);
     PutBit(bs, (uint32_t)min(configBytes, 15), 4);
     if (configBytes >= 15)
-        PutBit(bs, (uint32_t)(configBytes - 15), 4);
+        PutBit(bs, (uint32_t)min(configBytes - 15, 15), 4);
+    if (longest)
+        PutBit(bs, (uint32_t)(configBytes - 30), 8);
     UsacCopyBits(bs, u->config, configBytes * 8);
     PutBit(bs, 0, 4 + bytes * 8 - bits); /* no crossfade, reserved, no frames */
 }
@@ -788,6 +903,9 @@ static int write_frame(faacEncStruct *h, CoderInfo *coder, int channels, BitStre
     to->wasShort = false;
     PutBit(bs, UsacIndependent(u), 1);
     put_preroll(u, bs);
+#if FAAC_ENCODER_UNIDRC
+    put_gain(h, bs);
+#endif
     if (u->padding)
         put_fill(bs, u->padding);
     else if (fills_first(h))
@@ -940,6 +1058,9 @@ static void move_crossover(faacEncStruct *h)
 
 void UsacCommit(faacEncStruct *h)
 {
+#if FAAC_ENCODER_UNIDRC
+    h->usac->gain = (int8_t)frame_gain(h);
+#endif
 #if FAAC_ENCODER_SBR
     if (may_be_sparse(h) || (h->numChannels == 2 && has_sbr(h) && h->config.bitRate >= USAC_STARVED_MIN_BITRATE
         && h->config.bitRate <= USAC_STARVED_MAX_BITRATE))

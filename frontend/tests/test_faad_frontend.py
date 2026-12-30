@@ -15,7 +15,7 @@
 """Round-trip the faad frontend through faac: ADTS and MP4 input, WAV to a
 file and to stdout.
 
-Usage: test_faad_frontend.py <faac> <faad> <faam> <max-channels> <decoder-sbr> <decoder-drc> <encoder-sbr> <decoder-dab> <decoder-downmix>
+Usage: test_faad_frontend.py <faac> <faad> <faam> <max-channels> <decoder-sbr> <decoder-drc> <encoder-sbr> <decoder-dab> <decoder-downmix> <usac> <decoder-unidrc>
 """
 
 import json
@@ -505,6 +505,33 @@ def main():
                 subprocess.run([faad, "-q", "--overwrite", "-f", "raw", "-b", bits,
                                 "-o", out, mp4_gapless], check=True)
                 assert open(out, "rb").read() == expected, "file format-change padding differs from explicit trim"
+
+        # xHE-AAC has DRC of its own.
+        result = subprocess.run([faad, '-q', '-w', '--drc-effect', 'loud', drc_path], capture_output=True)
+        assert result.returncode != 0 and b'--drc-effect' in result.stderr
+        if sys.argv[10] == 'true':
+            xhe = os.path.join(d, 'xhe.m4a')
+            subprocess.run([faac, '--profile', 'usac', '-b', '192', '-o', xhe, src], check=True, capture_output=True)
+            for options in (['--drc-cut', '50'], ['--drc-target-level', '-24'], ['--drc-effect', 'low-level'], []):
+                warned = subprocess.run([faad, *options, '-w', xhe], check=True, capture_output=True).stderr
+                assert (b'-Ddecoder-unidrc=true' in warned) == (bool(options) and sys.argv[11] != 'true'), warned
+                assert b'-Ddecoder-drc=true' not in warned, warned
+            # The largest frames: every channel with 4:1 SBR, as float. faac stops
+            # at stereo, so these repeat one mono element per channel.
+            if sbr:
+                def bits(*fields):
+                    text = "".join(format(value, "0%db" % width) for value, width in fields)
+                    return bytes(int(text[k:k + 8].ljust(8, "0"), 2) for k in range(0, len(text), 8))
+
+                most = int(sys.argv[4])
+                asc = bits((31, 5), (10, 6), (3, 4), (1, 4), (3, 5), (4, 3), (0, 5), (most, 5),
+                           *((k, 5) for k in range(most)), (most - 1, 4), *most * [(0x168, 17)], (0, 1))
+                unit = bits((1, 1), *most * [(0x2305600000000007db5e5a52dc042001c0000000000, 172)])
+                with open(xhe, "wb") as f:
+                    f.write(extraction_mp4(asc, 4 * [unit]))
+                out = os.path.join(d, 'xhe.wav')
+                subprocess.run([faad, '-q', '--strict', '-b', '4', '-o', out, xhe], check=True, capture_output=True)
+                assert os.path.getsize(out) > 4 * 4 * most * 4096, os.path.getsize(out)
 
         # Runtime SBR delay uses output samples; preserve gapless track length.
         # These fixtures are encoded as HE-AAC, so an LC-only encoder cannot make them.

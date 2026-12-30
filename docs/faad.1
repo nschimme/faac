@@ -106,26 +106,42 @@ otherwise applied to MP4 input.
 The output then keeps the extra priming and padding samples.
 
 .TP
-.BR --drc-cut\ <\fIpercent\fP> ,\  --drc-boost\ <\fIpercent\fP>
-Dynamic range control strength, 0 through 100 percent; the default 0 is off.
-.B --drc-cut
-attenuates loud passages and
-.B --drc-boost
-raises quiet ones, using the gain control the stream carries, such as one written by
+.BR --drc-effect\ <\fIeffect\fP>
+Even out loud and quiet parts for a purpose:
+.BR night ", " noisy ", " limited " (small speaker), " low-level ,
+.BR dialog " (clearer dialog) or " general .
+Off by default.
+This is dynamic range control (DRC), for files that carry its data, such as from
 .BR "faac --drc" .
-100 applies the full encoded gain.
-Streams without DRC data are unaffected.
+An xHE-AAC file can have its own gains for each purpose, and the nearest is used; AAC has one set for all.
+Works at full strength;
+.BR --drc-cut " and " --drc-boost
+set less.
+.TP
+.BR --drc-cut\ <\fIpercent\fP> ,\  --drc-boost\ <\fIpercent\fP>
+DRC strength for loud and for quiet parts, 0 through 100 percent.
+The default is 0, or 100 with
+.BR --drc-effect .
+.B --drc-cut
+turns loud parts down and
+.B --drc-boost
+turns quiet ones up.
+With only one of the two, the other is 0.
 Boosted integer output is soft-limited near full scale; float output is not.
 .TP
 .BR --drc-target-level\ <\fIdB\fP>
 Normalize loudness to a level in dBFS, \-31.75 through \-10; 0 is off (the default).
 The decoder moves the stream's program reference level (what
-.B faac --drc-ref-level
+.B faac --drc
 writes) to this level, so \-16 plays a stream with a reference of \-23 about 7 dB louder.
+An xHE-AAC program is turned up only as far as its peak allows.
 Streams without a program reference level are unaffected.
-All DRC options need a decoder built with
-.B decoder-drc=true
-(the default).
+.PP
+The DRC options need a decoder built with
+.BR decoder-drc=true ,
+or for xHE-AAC with
+.BR decoder-unidrc=true ;
+both are the default.
 
 .SH INFORMATION AND GENERAL OPTIONS
 .TP
@@ -265,9 +281,9 @@ Print stream information as JSON:
 .IP
 .B faad --json song.m4a
 .PP
-Apply half the stream's dynamic range control and normalize to \-16 dBFS:
+Even out a file for the night, and normalize it to \-16 dBFS:
 .IP
-.B faad --drc-cut 50 --drc-boost 50 --drc-target-level -16 song.m4a
+.B faad --drc-target-level -16 --drc-effect night song.m4a
 .PP
 Check a file for damage:
 .IP

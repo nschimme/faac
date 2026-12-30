@@ -30,6 +30,9 @@ static void free_state(faad_decoder *dec, UsacDecoder *u)
 #ifndef FAAD_DISABLE_SBR
     for (int c = 0; c < u->cfg.channels; c++) usac_sbr_close(dec, u->sbr[c]);
 #endif
+#ifndef FAAD_DISABLE_UNIDRC
+    usac_drc_close(dec, u->drc);
+#endif
 #ifndef FAAC_CONST_TABLES
     if (u->kbd) {
         FreeMemory((void *)u->kbd);
@@ -77,8 +80,8 @@ static faad_status open_tools(faad_decoder *dec, UsacDecoder *u, const UsacConfi
     return faad_grow_pcm(dec, samples);
 }
 
-/* Starts over with a configuration. On an error the one in force stays. */
-static faad_status configure(faad_decoder *dec, const UsacConfig *cfg)
+/* Starts over with a configuration, bs being behind it. On an error the one in force stays. */
+static faad_status configure(faad_decoder *dec, const UsacConfig *cfg, BitReader *bs)
 {
     static const uint8_t kinds[3] = { ID_SCE, ID_CPE, ID_LFE };
     UsacDecoder *u = NULL, *old = dec->usac;
@@ -100,6 +103,11 @@ static faad_status configure(faad_decoder *dec, const UsacConfig *cfg)
         return FAAD_ERR_NO_MEMORY;
     memcpy(&u->cfg, cfg, sizeof(*cfg));
     faad_status st = open_tools(dec, u, cfg);
+#ifndef FAAD_DISABLE_UNIDRC
+    if (st == FAAD_OK) st = usac_drc_open(dec, cfg, bs, !old ? 0.0f : old->drc ? old->drc->norm : 1.0f, &u->drc);
+#else
+    (void)bs;
+#endif
     if (st != FAAD_OK) {
         free_state(dec, u);
         return st;
@@ -130,7 +138,7 @@ faad_status usac_open(faad_decoder *dec, BitReader *bs)
 {
     UsacConfig cfg;
     faad_status st = read_config(bs, &cfg);
-    return st == FAAD_OK ? configure(dec, &cfg) : st;
+    return st == FAAD_OK ? configure(dec, &cfg, bs) : st;
 }
 
 void usac_flush(faad_decoder *dec)
@@ -151,6 +159,9 @@ void usac_flush(faad_decoder *dec)
         u->seed[c++] = 12345;
         if (u->cfg.elem[i].type == USAC_ELEM_PAIR) u->seed[c++] = 67890;
     }
+#ifndef FAAD_DISABLE_UNIDRC
+    if (u->drc) usac_drc_flush(u->drc);
+#endif
     u->started = false;
 }
 
@@ -220,7 +231,7 @@ static faad_status pre_roll(faad_decoder *dec, BitReader bs)
         BitReader in = part(&bs, bits);
         UsacConfig cfg;
         faad_status st = read_config(&in, &cfg);
-        if (st == FAAD_OK && memcmp(&cfg, &dec->usac->cfg, sizeof(cfg))) st = configure(dec, &cfg);
+        if (st == FAAD_OK && memcmp(&cfg, &dec->usac->cfg, sizeof(cfg))) st = configure(dec, &cfg, &in);
         if (st != FAAD_OK) return st == FAAD_ERR_INVALID_ARGUMENT ? FAAD_ERR_DECODE_FAILED : st;
         bits_skip(&bs, bits);
     }
@@ -259,6 +270,10 @@ static faad_status decode_unit(faad_decoder *dec, BitReader *bs, bool nested)
     bool independent = usac_flag(bs);
     const UsacWindow *win[MAX_CHANNELS] = { NULL };
     uint32_t ch = 0;
+#ifndef FAAD_DISABLE_UNIDRC
+    BitReader gains = *bs;
+    uint32_t gain_bits = 0;
+#endif
 
     if (!independent && !u->started) return FAAD_ERR_DECODE_FAILED;
     for (int i = 0; i < u->cfg.n_elements; i++) {
@@ -274,6 +289,12 @@ static faad_status decode_unit(faad_decoder *dec, BitReader *bs, bool nested)
                 el = &u->cfg.elem[0];
                 if (el->type != USAC_ELEM_EXT) return FAAD_ERR_DECODE_FAILED;
             }
+#ifndef FAAD_DISABLE_UNIDRC
+            else if (u->drc && el->ext_type == USAC_EXT_DRC && whole) {
+                gains = *bs;
+                gain_bits = bits;
+            }
+#endif
             bits_skip(bs, bits);
             continue;
         }
@@ -310,6 +331,9 @@ static faad_status decode_unit(faad_decoder *dec, BitReader *bs, bool nested)
 #ifndef FAAD_DISABLE_SBR
     if (u->sbr[0]) usac_sbr_synthesize(dec);
 #endif
+#ifndef FAAD_DISABLE_UNIDRC
+    if (u->drc) usac_drc_frame(u->drc, &gains, gain_bits);
+#endif
     dec->consecutive_errors = 0;
     u->started = true;
     return FAAD_OK;
@@ -342,6 +366,9 @@ static void conceal(faad_decoder *dec)
     }
     if (dec->usac->sbr[0]) usac_sbr_synthesize(dec);
 #endif
+#ifndef FAAD_DISABLE_UNIDRC
+    if (dec->usac->drc) usac_drc_frame(dec->usac->drc, NULL, 0);
+#endif
 }
 
 /* A pre-roll can bring another configuration, as streams of adaptive bitrate do
@@ -363,6 +390,10 @@ uint32_t usac_flags(const faad_decoder *dec)
     uint32_t flags = cfg->output_lines != cfg->core_lines ? FAAD_FRAME_SBR : 0;
     for (int i = 0; i < cfg->n_elements; i++)
         if (cfg->elem[i].stereo_mode) flags |= FAAD_FRAME_PS;
+#ifndef FAAD_DISABLE_UNIDRC
+    if (dec->usac->drc && dec->usac->drc->applied) flags |= FAAD_FRAME_DRC;
+    if (dec->usac->drc && dec->usac->drc->present) flags |= FAAD_FRAME_DRC_INFO;
+#endif
     return flags;
 }
 
@@ -375,6 +406,9 @@ faad_status usac_decode(faad_decoder *dec, BitReader *bs, bool *lost)
         dec->usac->started = false;
         return st;
     }
+#ifndef FAAD_DISABLE_UNIDRC
+    if (dec->usac->drc) usac_drc_apply(dec);
+#endif
     return FAAD_OK;
 }
 #endif

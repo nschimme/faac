@@ -84,8 +84,13 @@ Unreleased
 	* libfaac encodes HE-AAC v2 in about 30% less time on an ESP32-S3
 	* faac and libfaac encode xHE-AAC (USAC), mono and stereo, with
 	  --profile xhe-aac when built with -Dencoder-usac=true, off by default.
-	  Low-rate mono speech gets a speech mode.
+	  Low-rate mono speech gets a speech mode. --drc writes MPEG-D DRC gains
+	  with the loudness and the peak, which libfaac takes as sample_peak;
+	  -Dencoder-unidrc=false leaves them out
 	* libfaad decodes xHE-AAC (USAC); -Ddecoder-usac=false leaves it out
+	* libfaad normalizes the loudness of xHE-AAC streams and applies their
+	  DRC gains on request; faad --drc-effect turns compression on for a
+	  purpose, such as night, for AAC too. -Ddecoder-unidrc=false leaves it out
 
 3.1.2 (Dec 24, 2026)
 

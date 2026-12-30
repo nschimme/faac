@@ -39,10 +39,16 @@
 #ifndef FAAC_ENCODER_DRC
 #define FAAC_ENCODER_DRC 1
 #endif
+#ifndef FAAC_ENCODER_UNIDRC
+#define FAAC_ENCODER_UNIDRC 0
+#endif
 
 /* Two channels rebuilt from one core channel and cues: HE-AAC v2 and
  * low-rate USAC share the analysis and the downmix. */
 #define FAAC_PARAMETRIC (FAAC_ENCODER_PS || (FAAC_ENCODER_USAC && FAAC_ENCODER_SBR && MAX_CHANNELS >= 2))
+
+/* Both kinds of gains come from one analyzer. */
+#define FAAC_DRC_GAINS (FAAC_ENCODER_DRC || FAAC_ENCODER_UNIDRC)
 
 #define FAAC_CFG_VERSION 106
 
@@ -114,9 +120,12 @@ typedef struct faacEncConfiguration
     int shortctl;
     int channel_map[MAX_CHANNELS];   /* identity by default */
     unsigned int rateControl;        /* enum rate_control_mode; AUTO resolved by facade */
-#if FAAC_ENCODER_DRC
+#if FAAC_DRC_GAINS
     unsigned int drcProfile;         /* enum faac_drc_profile */
     float drcRefLevel;               /* LUFS program reference level */
+#if FAAC_ENCODER_UNIDRC
+    float samplePeak;                /* dBFS; 0.0: not stated */
+#endif
 #endif
 } faacEncConfiguration, *faacEncConfigurationPtr;
 

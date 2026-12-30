@@ -24,8 +24,8 @@
 extern "C" {
 #endif
 
-/* Integrated loudness of a whole program (ITU-R BS.1770-4),
-   in fixed memory. */
+/* Integrated loudness of a whole program (ITU-R BS.1770-4) and its largest
+   sample, in fixed memory. */
 typedef struct loudness_meter loudness_meter;
 
 /* mask: the WAVE speakers of the channels, in order. NULL without memory. */
@@ -36,7 +36,7 @@ void loudness_close(loudness_meter *m);
 void loudness_add(loudness_meter *m, const float *pcm, size_t num);
 
 /* False when the program is too short or too quiet to have a loudness. */
-bool loudness_result(const loudness_meter *m, float *lufs);
+bool loudness_result(const loudness_meter *m, float *lufs, float *peak_dbfs);
 
 #ifdef __cplusplus
 }

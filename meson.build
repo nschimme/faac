@@ -71,6 +71,8 @@ encoder_usac = get_option('encoder-usac')
 config_h.set10('FAAC_ENCODER_USAC', encoder_usac)
 encoder_drc = get_option('encoder-drc')
 config_h.set10('FAAC_ENCODER_DRC', encoder_drc)
+encoder_unidrc = get_option('encoder-unidrc') and encoder_usac
+config_h.set10('FAAC_ENCODER_UNIDRC', encoder_unidrc)
 
 config_h.set('FAAC_SBR_DECIMATION', get_option('sbr-decimation'))
 

@@ -68,7 +68,7 @@ if encoder_usac
     endif
 endif
 
-if encoder_drc
+if encoder_drc or encoder_unidrc
     libfaac_src += files('drc.c', 'drc_analyzer.c')
 endif
 

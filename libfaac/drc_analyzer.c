@@ -298,4 +298,7 @@ void DrcAnalyzerProcessFrame(DrcAnalyzer *da, float * const *input_pcm,
     out_drc->enabled = true;
     out_drc->ref_code = da->ref_code;
     out_drc->gain_code = da->hist[1];
+#if FAAC_ENCODER_UNIDRC
+    out_drc->next_code = da->hist[0];
+#endif
 }

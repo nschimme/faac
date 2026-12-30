@@ -97,6 +97,11 @@
 #define usac_config_parse faad_usac_config_parse
 #define usac_core_element faad_usac_core_element
 #define usac_decode faad_usac_decode
+#define usac_drc_apply faad_usac_drc_apply
+#define usac_drc_close faad_usac_drc_close
+#define usac_drc_flush faad_usac_drc_flush
+#define usac_drc_frame faad_usac_drc_frame
+#define usac_drc_open faad_usac_drc_open
 #define usac_escaped faad_usac_escaped
 #define usac_extension_bits faad_usac_extension_bits
 #define usac_flag faad_usac_flag

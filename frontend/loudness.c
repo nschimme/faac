@@ -30,6 +30,7 @@ struct loudness_meter {
     float step[STEPS];
     KWeighting weighting;
     struct { float weight; KWeightingState k; } ch[WAV_MAX_LAYOUT_CHANNELS];
+    float peak;
     uint32_t count[BINS];
     float energy[BINS];
 };
@@ -89,14 +90,17 @@ void loudness_add(loudness_meter *m, const float *pcm, size_t num)
         if (n > frames) n = (uint32_t)frames;
         for (uint16_t c = 0; c < m->channels; c++) {
             KWeightingState k = m->ch[c].k;
-            float sum = 0.0f;
+            float peak = m->peak, sum = 0.0f;
             for (uint32_t i = 0; i < n; i++) {
                 float v = pcm[(size_t)i * m->channels + c];
+                float magnitude = fabsf(v);
                 /* False for a NaN, which must not spoil the rest. */
-                if (!(fabsf(v) <= 1e6f)) v = 0.0f;
+                if (!(magnitude <= 1e6f)) { v = 0.0f; magnitude = 0.0f; }
+                if (magnitude > peak) peak = magnitude;
                 float y = k_weighting_filter(&weighting, &k, v);
                 sum += y * y;
             }
+            m->peak = peak;
             m->ch[c].k = k;
             m->step[m->steps % STEPS] += m->ch[c].weight * sum;
         }
@@ -115,12 +119,13 @@ static float mean_above(const loudness_meter *m, unsigned bin)
     return count ? energy / (float)count : 0.0f;
 }
 
-bool loudness_result(const loudness_meter *m, float *lufs)
+bool loudness_result(const loudness_meter *m, float *lufs, float *peak_dbfs)
 {
     float mean = mean_above(m, 0);
     if (mean <= 0.0f) return false;
     float gate = (to_lufs(mean) - 10.0f - GATE) * BINS_PER_LU;
     mean = mean_above(m, gate > 0.0f ? (unsigned)(gate + 0.5f) : 0);
     *lufs = to_lufs(mean);
+    *peak_dbfs = 20.0f * log10f(m->peak);
     return true;
 }

@@ -102,6 +102,7 @@ matches a default Meson build:
 | `FAAC_ENCODER_SBR` | `encoder-sbr` | 1 |
 | `FAAC_ENCODER_PS` | `encoder-ps` (needs SBR) | 0 |
 | `FAAC_ENCODER_DRC` | `encoder-drc` | 1 |
+| `FAAC_ENCODER_UNIDRC` | `encoder-unidrc` (needs USAC) | 0 |
 | `FAAC_ENCODER_USAC` | `encoder-usac` | 0 |
 | `FAAC_STATS` | `stats` | off |
 | `FAAC_CONST_TABLES` | `const-tables` | off |
@@ -109,7 +110,7 @@ matches a default Meson build:
 To turn a feature off, define its macro as 0 and leave its sources out:
 
 - SBR: `sbr*.c`, `resample.c` and `common/sbr_tables.c`
-- DRC: `drc.c` and `drc_analyzer.c`
+- DRC, with both macros 0: `drc.c` and `drc_analyzer.c`
 - USAC: `usac*.c` and `common/usac_*.c`
 
 To turn PS on, define `FAAC_ENCODER_PS=1` and add `ps.c` and `ps_huff_tables.c`.
@@ -128,7 +129,7 @@ Check the result with `faac_get_library_info()`.
 | RAW | One access unit per frame; the MPEG-4 ASC is available separately |
 | MP4/M4A | Mux outside the library from RAW frames and the ASC |
 | MPEG-2 | `FAAC_STREAM_ADTS_MPEG2`: AAC-LC only, no ASC. Explicit HE-AAC resolves to MPEG-4 and reports `FAAC_STREAM_ADTS`. RAW is always MPEG-4 |
-| Dynamic Range Control | `dynamic_range_info` fill elements from a single-pass K-weighted level analysis, selected by `drc_profile` (film, film-light, music, music-light, speech) and `drc_ref_level`; requires `encoder-drc=true` (the default) |
+| Dynamic Range Control | `dynamic_range_info` fill elements from a single-pass K-weighted level analysis, selected by `drc_profile` (film, film-light, music, music-light, speech) and `drc_ref_level`; requires `encoder-drc=true` (the default). xHE-AAC has [its own](#xhe-aac) |
 | Channels | 1-6 or 8, up to the compiled `max-channels`; 7 is unsupported |
 | PCM | Interleaved native-endian signed integer or float |
 
@@ -167,7 +168,10 @@ Open with `object_type = FAAC_OBJ_XHE_AAC`; AUTO never picks it.
   32 kbit/s.
 - **One sound in both channels:** at up to 32 kbit/s it is coded as one signal at two
   levels, which drops a delay between them. `stereo_mode` `MS` avoids that.
-- **DRC:** nothing is written, and `faac_encoder_get_info()` reports `FAAC_DRC_OFF`.
+- **DRC:** a `drc_profile` writes MPEG-D DRC (uniDRC) gains, the loudness and the peak.
+  Without one nothing about them is written. It needs the `encoder-unidrc` build option,
+  on by default, else `faac_encoder_get_info()` reports `FAAC_DRC_OFF`. The gains take
+  0.8 kbit/s at 48 kHz, half that with SBR.
 
 ## Using the API
 
@@ -238,8 +242,9 @@ passed unchanged (sample rate, rate control, peak rate) are not repeated.
 | `input_format` | `FAAC_INPUT_16BIT` | See [Defaults and PCM input](#defaults-and-pcm-input) |
 | `short_control` | `FAAC_SHORTCTL_NORMAL` | `NORMAL`, `NOSHORT` (long only) or `NOLONG` (short only) |
 | `channel_layout` | `FAAC_LAYOUT_AAC` | See [Channel order](#channel-order) |
-| `drc_profile` | `FAAC_DRC_OFF` | `FILM`, `FILM_LIGHT`, `MUSIC`, `MUSIC_LIGHT` or `SPEECH` write `dynamic_range_info`; any other nonzero value is `FAAC_ERR_INVALID_ARGUMENT`, and every nonzero value is `FAAC_ERR_UNSUPPORTED` when `FAAC_LIB_DRC` is clear. [xHE-AAC](#xhe-aac) differs. Decoders apply it only when asked (`faad --drc-cut`, `--drc-boost`, `--drc-target-level`) |
-| `drc_ref_level` | -23.0 | How loud the program is, in LUFS, -31.75 to 0.0; written as `prog_ref_level` in 0.25 dB steps with a `drc_profile`. libfaac does not measure it, as it never sees the whole program. Give the real loudness: players that normalize turn the program up or down by any error. Validated in DRC builds only |
+| `drc_profile` | `FAAC_DRC_OFF` | `FILM`, `FILM_LIGHT`, `MUSIC`, `MUSIC_LIGHT` or `SPEECH` write `dynamic_range_info`; any other nonzero value is `FAAC_ERR_INVALID_ARGUMENT`, and every nonzero value is `FAAC_ERR_UNSUPPORTED` when `FAAC_LIB_DRC` is clear. [xHE-AAC](#xhe-aac) differs. Decoders apply it only when asked (`faad --drc-effect`, `--drc-target-level`) |
+| `drc_ref_level` | -23.0 | How loud the program is, in LUFS, -31.75 to 0.0 (xHE-AAC: -57.75 to 6.0), in 0.25 dB steps. Written only with a `drc_profile`. libfaac does not measure it, as it never sees the whole program. Give the real loudness: players that normalize turn the program up or down by any error. Validated in DRC builds and for xHE-AAC only |
+| `sample_peak` | 0.0 | Its largest sample in dBFS, -100.0 to 19.0; 0.0 is not stated. Only xHE-AAC writes it, with a `drc_profile`. Players assume full scale without it and may leave quiet programs too quiet |
 
 ### Resolved info
 

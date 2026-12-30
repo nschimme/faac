@@ -59,7 +59,8 @@ Compile every `libfaad/*.c` plus `common/fft.c`, `common/sbr_tables.c`,
 
 An undefined `MAX_CHANNELS` is 8 (`-Dmax-channels`), and every feature is built unless
 you define `FAAD_DISABLE_SBR`, `FAAD_DISABLE_PS`, `FAAD_DISABLE_DAB`,
-`FAAD_DISABLE_USAC`, `FAAD_DISABLE_DRC` or `FAAD_DISABLE_DOWNMIX`, which is what the `decoder-*` options do. Check the
+`FAAD_DISABLE_USAC`, `FAAD_DISABLE_DRC`, `FAAD_DISABLE_UNIDRC` or
+`FAAD_DISABLE_DOWNMIX`, which is what the `decoder-*` options do. Check the
 result with `faad_get_library_info()`. Define `FAAC_CONST_TABLES` for the
 `const-tables` option, which changes where the
 [tables](#allocation-and-memory) are stored.
@@ -74,6 +75,7 @@ result with `faad_get_library_info()`. Define `FAAC_CONST_TABLES` for the
 | DAB+ (960/120-sample frames) | `decoder-dab` (true) | `flags & FAAD_LIB_DAB` | 960-sample streams fail to open with `FAAD_ERR_UNSUPPORTED`; 1024-sample streams are unaffected |
 | xHE-AAC (USAC), RAW only | `decoder-usac` (true); SBR and PS need their options | `flags & FAAD_LIB_USAC` | fails to open with `FAAD_ERR_UNSUPPORTED` |
 | Dynamic range control | `decoder-drc` (true) | `flags & FAAD_LIB_DRC` | DRC settings are accepted and ignored |
+| Dynamic range control of xHE-AAC | `decoder-unidrc` (true) | `flags & FAAD_LIB_UNIDRC` | DRC settings are accepted and ignored |
 | Downmix | `decoder-downmix` (true) | `flags & FAAD_LIB_DOWNMIX` | a `downmix_mode` other than `NONE` fails to open with `FAAD_ERR_UNSUPPORTED`, so streams above `max_channels` cannot be played |
 | ADTS | always built | select `FAAD_STREAM_ADTS` | one raw data block per ADTS frame |
 | RAW | always built | select `FAAD_STREAM_RAW` | needs a valid ASC at open and one complete access unit per call |
@@ -150,6 +152,7 @@ const char *faad_strerror(faad_status status);
 | `downmix_mode` | `FAAD_DOWNMIX_NONE` | `NONE` keeps the layout. Any other mode is the WAVE speaker mask of the target (`MONO` 0x4, `STEREO` 0x3, `3_0`, `4_0`, `5_0`, `5_1`, `5_0_SIDE`, `5_1_SIDE`) and mixes down to it. A stream above `max_channels` needs a mode that fits it. A stream with no more channels than the target is not mixed and keeps its own layout and `channel_mask`. A mask with an unknown speaker bit, or more than 8 speakers, is rejected at open |
 | `drc_cut`, `drc_boost` | 0 | DRC strength 0-127; 0 is off. See [Dynamic range control](#dynamic-range-control) |
 | `drc_target_level` | 0.0 | 0.0 is off, else -31.75 to -10.0 dBFS, snapped to 0.25 dB. See [Dynamic range control](#dynamic-range-control) |
+| `drc_effect` | `FAAD_DRC_EFFECT_GENERAL` | What the compression of an xHE-AAC stream is for: `GENERAL`, `NIGHT`, `NOISY`, `LIMITED`, `LOW_LEVEL` or `DIALOG`. See [MPEG-D DRC](#mpeg-d-drc-xhe-aac) |
 
 ### Errors
 
@@ -413,7 +416,7 @@ change it later. Set `struct_size` once; the library writes back the populated s
 | `max_output_bytes` | Lifetime PCM capacity, including implicit SBR/PS |
 | `channel_mask` | WAVE speaker mask; 0 for an unknown layout |
 | `flags` | `FAAD_STREAM_FORMAT_KNOWN`, `FAAD_STREAM_DRC_REF_LEVEL`, `FAAD_STREAM_SBR_HEADER` (HE-AAC that is still mono by then normally stays mono) |
-| `drc_ref_level` | Program reference level in dBFS (-23.0 for a stream written with libfaac `drc_ref_level` -23); valid only with `FAAD_STREAM_DRC_REF_LEVEL` |
+| `drc_ref_level` | Program reference level in dBFS (-23.0 for a stream written with libfaac `drc_ref_level` -23), or the loudness in LUFS that an xHE-AAC stream states; valid only with `FAAD_STREAM_DRC_REF_LEVEL` |
 
 The optional `frame_flags` output reports:
 
@@ -486,7 +489,8 @@ How a PCE is read:
 
 Some streams carry DRC metadata (`dynamic_range_info`) and a program reference
 level. DRC is off unless you set a field; it needs the `decoder-drc` build option
-(`FAAD_LIB_DRC`), otherwise the settings are accepted and ignored.
+(`FAAD_LIB_DRC`), or for xHE-AAC `decoder-unidrc` (`FAAD_LIB_UNIDRC`), otherwise the
+settings are accepted and ignored.
 
 - **`drc_cut`** and **`drc_boost`** scale how strongly the stream's gain control
   attenuates loud passages and boosts quiet ones. 0 disables each; 127 applies the
@@ -501,12 +505,27 @@ level. DRC is off unless you set a field; it needs the `decoder-drc` build optio
 - Per frame, `FAAD_FRAME_DRC_INFO` says DRC data was present and `FAAD_FRAME_DRC` says
   something was applied.
 - Boost, and a target above the reference level (a less negative value), can raise
-  peaks. Integer output gets a
-  soft limiter above about -1 dBFS; float output is left unclipped.
+  peaks. Integer output gets a soft limiter above about -1 dBFS; float output is left
+  unclipped.
 
 Without DRC settings, streams with `dynamic_range_info` but no reference level are not
 attenuated (legacy FAAD2 treated the missing level as 0 dBFS and played them 20 dB
 quiet).
+
+### MPEG-D DRC (xHE-AAC)
+
+uniDRC is another name for it. xHE-AAC streams can carry their loudness, a peak and any
+number of gain sets. The settings above apply, with these differences:
+
+- **Levels:** `drc_target_level` and `drc_ref_level` are loudness in LUFS.
+- **Gain set:** `drc_effect` names the purpose. If the stream has no set for it, the
+  nearest is used. `drc_cut` or `drc_boost` above 0 turns compression on.
+- **Peaks:** a gain set that would clip too far is skipped, and the level is raised
+  less if the program itself would. The limit is full scale for float output and 6 dB
+  above it for integer output, which has the soft limiter.
+- **Fades and ducking** in the stream apply whenever normalization or compression does.
+- **Ignored:** gain sets with several frequency bands or for a particular downmix,
+  equalizers, and loudness equalization.
 
 ## Comparing against other decoders
 

@@ -308,7 +308,7 @@ unsigned int SbrContextGetFullRateIdx(SBRContext *sCtx)
     return sCtx->fullSampleRateIdx;
 }
 
-#if FAAC_ENCODER_DRC
+#if FAAC_DRC_GAINS
 unsigned long SbrContextGetFullRate(SBRContext *sCtx, unsigned long defaultRate)
 {
     return (sCtx && sCtx->fullSampleRate) ? sCtx->fullSampleRate : defaultRate;

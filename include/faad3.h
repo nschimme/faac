@@ -103,13 +103,14 @@ enum faad_library_flag {
     FAAD_LIB_DRC = 1u << 3,         /* Dynamic range control support is compiled in */
     FAAD_LIB_DOWNMIX = 1u << 4,     /* downmix_mode is supported */
     FAAD_LIB_USAC = 1u << 5,        /* USAC (xHE-AAC) support is compiled in */
+    FAAD_LIB_UNIDRC = 1u << 6,      /* MPEG-D DRC (uniDrc) of xHE-AAC streams is compiled in */
     FAAD_LIB_FLAG_MAX = 0x7fffffff
 };
 
 /*
  * Library-global facts, independent of any decoder instance. These reflect
  * build-time options (max-channels, decoder-sbr, decoder-ps, decoder-dab, decoder-drc,
- * decoder-downmix) that the header alone cannot report, so they are queried at runtime. Set out_info->struct_size to
+ * decoder-downmix, decoder-unidrc) that the header alone cannot report, so they are queried at runtime. Set out_info->struct_size to
  * sizeof(faad_library_info) before the call; the struct grows only by
  * appending fields. struct_size reports bytes populated. version/copyright
  * are static and library-owned; do not free them.
@@ -165,6 +166,18 @@ enum faad_downmix_mode {
     FAAD_DOWNMIX_MAX        = 0x7fffffff
 };
 
+/* What xHE-AAC's DRC should be for; streams can carry a set of gains for each. The
+ * nearest one the stream has is used. */
+enum faad_drc_effect {
+    FAAD_DRC_EFFECT_GENERAL = 0,     /* general compression                  */
+    FAAD_DRC_EFFECT_NIGHT,           /* late at night, keeps loud parts down */
+    FAAD_DRC_EFFECT_NOISY,           /* noisy surroundings                   */
+    FAAD_DRC_EFFECT_LIMITED,         /* small loudspeakers                   */
+    FAAD_DRC_EFFECT_LOW_LEVEL,       /* playback at a low level              */
+    FAAD_DRC_EFFECT_DIALOG,          /* clearer dialog                       */
+    FAAD_DRC_EFFECT_MAX     = 0x7fffffff
+};
+
 /*
  * Decoder configuration, supplied once at initialization.
  *
@@ -180,6 +193,7 @@ typedef struct faad_config {
     uint8_t                 drc_cut;          /* attenuation scale, 0..127 */
     uint8_t                 drc_boost;        /* boost scale, 0..127 */
     float                   drc_target_level; /* 0.0 off, else -31.75..-10.0 dBFS, snapped to 0.25 dB */
+    enum faad_drc_effect    drc_effect;       /* xHE-AAC only */
 } faad_config;
 
 enum faad_stream_flag {
@@ -214,7 +228,8 @@ typedef struct faad_stream_info {
     uint32_t                max_output_bytes; /* Lifetime PCM capacity, including implicit SBR/PS */
     uint32_t                channel_mask;     /* WAVE speaker mask; 0 for unknown layout */
     uint32_t                flags;            /* FAAD_STREAM_* */
-    float                   drc_ref_level;    /* program reference level in dBFS (<= 0; the LUFS value faac wrote);
+    float                   drc_ref_level;    /* program reference level in dBFS (<= 0; the LUFS value faac wrote),
+                                               * or the loudness an xHE-AAC stream states in LUFS;
                                                * valid only when flags has FAAD_STREAM_DRC_REF_LEVEL */
 } faad_stream_info;
 
@@ -233,7 +248,7 @@ enum faad_frame_flag {
     FAAD_FRAME_CONCEALED      = 1u << 3, /* Replacement audio for corrupt core data */
     FAAD_FRAME_DEGRADED       = 1u << 4, /* Recovered audio, e.g. damaged SBR with intact core */
     FAAD_FRAME_DRC            = 1u << 5, /* Compression or normalization applied */
-    FAAD_FRAME_DRC_INFO       = 1u << 6, /* The frame carried dynamic_range_info, applied or not */
+    FAAD_FRAME_DRC_INFO       = 1u << 6, /* The frame carried DRC data, applied or not */
     FAAD_FRAME_FLAG_MAX       = 0x7fffffff
 };
 

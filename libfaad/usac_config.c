@@ -19,6 +19,7 @@
 #include "usac_core.h"
 
 #ifndef FAAD_DISABLE_USAC
+#define EXT_LOUDNESS 2 /* configuration extension type */
 
 bool usac_flag(BitReader *bs)
 {
@@ -152,7 +153,17 @@ static UsacStatus parse_parametric_stereo(BitReader *bs, UsacElement *el)
     return el->mps_bands && el->mps_decorr < 3 ? USAC_OK : USAC_ERR_DATA;
 }
 
-static void parse_extension(BitReader *bs, UsacElement *el)
+#ifndef FAAD_DISABLE_UNIDRC
+static void note_payload(BitReader bs, uint32_t bytes, UsacConfig *cfg, uint32_t *offset, uint32_t *bits)
+{
+    *offset = bits_get_consumed(&bs);
+    *bits = 8 * bytes;
+    for (; bytes && !bs.overread; bytes--)
+        cfg->metadata_check = (cfg->metadata_check ^ bits_get(&bs, 8)) * 16777619u + 1;
+}
+#endif
+
+static void parse_extension(BitReader *bs, UsacConfig *cfg, UsacElement *el)
 {
     uint32_t len;
 
@@ -161,6 +172,11 @@ static void parse_extension(BitReader *bs, UsacElement *el)
     if (usac_flag(bs))
         el->ext_default_len = usac_escaped(bs, 8, 16, 0) + 1;
     el->ext_fragmented = usac_flag(bs);
+#ifndef FAAD_DISABLE_UNIDRC
+    if (el->ext_type == USAC_EXT_DRC) note_payload(*bs, len, cfg, &cfg->drc_offset, &cfg->drc_bits);
+#else
+    (void)cfg;
+#endif
     bits_skip(bs, 8 * len);
 }
 
@@ -168,7 +184,7 @@ static UsacStatus parse_element(BitReader *bs, UsacConfig *cfg, UsacElement *el)
 {
     el->type = (uint8_t)bits_get(bs, 2);
     if (el->type == USAC_ELEM_EXT)
-        parse_extension(bs, el);
+        parse_extension(bs, cfg, el);
     if (el->type >= USAC_ELEM_LFE)
         return USAC_OK;
     if (usac_flag(bs)) /* time warping */
@@ -202,9 +218,20 @@ UsacStatus usac_config_parse(BitReader *bs, UsacConfig *cfg)
             return err;
     if (usac_flag(bs))
         for (n = usac_escaped(bs, 2, 4, 8) + 1; n && !bs->overread; n--) {
+#ifndef FAAD_DISABLE_UNIDRC
+            uint32_t type = escaped16(bs), bytes = escaped16(bs);
+            if (type == EXT_LOUDNESS)
+                note_payload(*bs, bytes, cfg, &cfg->loudness_offset, &cfg->loudness_bits);
+            bits_skip(bs, 8 * bytes);
+#else
             escaped16(bs);
             bits_skip(bs, 8 * escaped16(bs));
+#endif
         }
+#ifndef FAAD_DISABLE_UNIDRC
+    if (cfg->drc_bits) cfg->drc_offset = bits_get_consumed(bs) - cfg->drc_offset;
+    if (cfg->loudness_bits) cfg->loudness_offset = bits_get_consumed(bs) - cfg->loudness_offset;
+#endif
     return bs->overread ? USAC_ERR_DATA : USAC_OK;
 }
 

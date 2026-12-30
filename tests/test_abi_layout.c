@@ -72,7 +72,8 @@ BASELINE_IS(FAAR_RESAMPLER_INFO_BASELINE, 12);
 BASELINE_IS(FAAM_DEMUXER_CONFIG_BASELINE, 8);
 _Static_assert(offsetof(faac_params, sample_rate) == 4 && offsetof(faac_params, rate_control) == 56,
                "faac_params layout");
-_Static_assert(offsetof(faac_params, drc_profile) == 60, "faac_params DRC layout");
+_Static_assert(offsetof(faac_params, drc_profile) == 60 && offsetof(faac_params, sample_peak) == FAAC_PARAMS_BASELINE,
+               "faac_params DRC layout");
 /* drc_profile follows asc[14] at the next int alignment: offset 56, or 54 on m68k
  * where int is 2-byte aligned, so faac_encoder_info is the one struct whose tail
  * differs there. */
@@ -83,7 +84,8 @@ _Static_assert(offsetof(faac_encoder_info, asc) == 40 &&
                "faac_encoder_info appends after asc");
 BASELINE_IS(FAAC_ENCODER_INFO_BASELINE, ALIGN_UP_INT32(ASC_END) + 8);
 _Static_assert(offsetof(faad_config, downmix_mode) == 12, "faad_config layout");
-_Static_assert(offsetof(faad_config, drc_target_level) == 20, "faad_config DRC layout");
+_Static_assert(offsetof(faad_config, drc_target_level) == ALIGN_UP_INT32(18) &&
+               offsetof(faad_config, drc_effect) == ALIGN_UP_INT32(18) + 4, "faad_config DRC layout");
 
 /* Pointer-free structs align like a 32-bit integer (4 bytes, but only 2 on m68k), so
  * a caller's smaller struct is never mis-aligned. */

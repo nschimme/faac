@@ -251,11 +251,11 @@ def info_tags(out):
 
 
 def main():
-    global CHANNELS, MAX_CHANNELS, ENCODER_SBR, ENCODER_PS, ENCODER_USAC, ENCODER_DRC
+    global CHANNELS, MAX_CHANNELS, ENCODER_SBR, ENCODER_PS, ENCODER_USAC, ENCODER_DRC, ENCODER_UNIDRC
     MAX_CHANNELS = int(sys.argv[4])
     ENCODER_SBR = sys.argv[5] == "true"
     ENCODER_PS = sys.argv[6] == "true"
-    ENCODER_USAC, ENCODER_DRC = (a == "true" for a in sys.argv[7:9])
+    ENCODER_USAC, ENCODER_DRC, ENCODER_UNIDRC = (a == "true" for a in sys.argv[7:10])
     CHANNELS = min(2, MAX_CHANNELS)
     tools = Tools(*[os.path.abspath(p) for p in sys.argv[1:4]])
     with tempfile.TemporaryDirectory() as d:
@@ -338,7 +338,8 @@ def test_drc_warnings(t, d):
         check(r.returncode != 0 and b"-Dencoder-drc=true" in r.stderr, "AAC with --drc names the build option")
     if ENCODER_USAC:
         r = t.run(t.faac, ["--object-type", "usac", "--drc", "film", "-o", "drc_usac.m4a", "drc.wav"], d)
-        check(r.returncode == 0 and r.stderr.count(b"no effect with xHE-AAC") == 1, "xHE-AAC says once that --drc does nothing")
+        check(r.returncode == 0 and r.stderr.count(b"no effect with xHE-AAC") == (not ENCODER_UNIDRC),
+              "xHE-AAC says once when --drc does nothing")
         r = t.run(t.faac, ["--object-type", "usac", "-o", "nodrc_usac.m4a", "drc.wav"], d)
         check(r.returncode == 0 and b"--drc" not in r.stderr, "xHE-AAC without --drc does not warn")
 

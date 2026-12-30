@@ -108,6 +108,9 @@ extern const SBRHuffEntry ps_huff_opd_dt[PS_HUFF_OPD_DT_NSYMS];
 #if (MAX_CHANNELS < 2 || defined(FAAD_DISABLE_SBR)) && !defined(FAAD_DISABLE_PS)
 #define FAAD_DISABLE_PS /* parametric stereo needs SBR's QMF domain and two output channels */
 #endif
+#if defined(FAAD_DISABLE_USAC) && !defined(FAAD_DISABLE_UNIDRC)
+#define FAAD_DISABLE_UNIDRC /* only USAC streams carry it */
+#endif
 #define FRAME_LEN_LONG 1024
 #ifdef FAAD_DISABLE_SBR
 #define FRAME_SAMPLES_MAX 1024 /* no SBR doubling of the output rate */

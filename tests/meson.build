@@ -63,11 +63,11 @@ test('test_abi_layout',
         include_directories: ['../include']))
 
 if get_option('encoder-usac') and get_option('decoder-usac') and is_variable('libfaac_static') and is_variable('libfaad_static')
-    test('test_usac_round_trip',
-        executable('test_usac_round_trip', 'test_usac_round_trip.c',
-            c_args: ['-DFAAC_STATIC', '-DFAAD_STATIC'],
-            include_directories: ['../include'],
-            link_with: [libfaac_static, libfaad_static],
-            dependencies: [libm]),
-        timeout: 60)
+    test_usac_round_trip = executable('test_usac_round_trip', 'test_usac_round_trip.c',
+        c_args: ['-DFAAC_STATIC', '-DFAAD_STATIC'],
+        include_directories: ['../include'],
+        link_with: [libfaac_static, libfaad_static],
+        dependencies: [libm])
+    test('test_usac_round_trip', test_usac_round_trip, timeout: 60)
+    test('test_usac_round_trip_drc', test_usac_round_trip, args: ['drc'], timeout: 60)
 endif

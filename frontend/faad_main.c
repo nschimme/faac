@@ -50,6 +50,7 @@ enum {
     OPT_DRC_CUT,
     OPT_DRC_BOOST,
     OPT_DRC_TARGET,
+    OPT_DRC_EFFECT,
     HELP_IO,
     HELP_PROCESSING,
     HELP_INFO
@@ -75,10 +76,12 @@ static const help_t help_io[] = {
 };
 
 static const help_t help_processing[] = {
-    {"--drc-cut <percent>, --drc-boost <percent>", "Dynamic Range Control (DRC) strength, 0 to 100 percent (default: 0)",
-     "These are separate controls for attenuating loud passages and boosting quiet passages when the stream carries DRC metadata, such as one written by faac --drc. 100 applies the full encoded gain. Both default to zero, so DRC is off unless requested. Needs a decoder built with decoder-drc."},
+    {"--drc-effect <effect>", "Even out loud and quiet parts for a purpose: night, noisy, limited (small speaker), low-level, dialog or general (default: off)",
+     "Dynamic range control (DRC), for files that carry its data, such as from faac --drc. Needs a decoder built with decoder-drc, or decoder-unidrc for xHE-AAC."},
+    {"--drc-cut <percent>, --drc-boost <percent>", "Set the DRC strength for loud and for quiet parts, 0 to 100 percent (default: 0, or 100 with --drc-effect)",
+     "With only one of the two, the other is 0."},
     {"--drc-target-level <dB>", "Normalize to a level in dBFS, -31.75 to -10 (default: off)",
-     "Level normalization moves the stream's program reference level (faac --drc-ref-level) to this level, so -16 plays a stream written with a reference of -23 about 7 dB louder. It does nothing for a stream without a reference level. 0 leaves it off."},
+     "Turns the program up or down from its reference level, which faac --drc writes, to this level, so -16 plays a stream written with a reference of -23 about 7 dB louder. This does not compress. It does nothing for a stream without a reference level, and turns an xHE-AAC one up only as far as its peak allows. 0 leaves it off."},
     {"-d, --downmix [mode]",
      "Downmix audio (mono/1, stereo/2, 3.0/3, 4.0/4/quad, 5.0/5, 5.1/6, default: mono)",
      "Choose target output channels/layout. Without a mode, mono is selected. This affects decoded PCM, not ADTS extraction. Needs a decoder built with decoder-downmix."},
@@ -275,6 +278,7 @@ int main(int argc, char **argv)
 
     decode_options_t opts;
     init_decode_options(&opts);
+    bool effect_given = false, strength_given = false;
 
     char *allocated_outfile = NULL;
 
@@ -290,6 +294,7 @@ int main(int argc, char **argv)
         {"drc-cut", required_argument, 0, OPT_DRC_CUT},
         {"drc-boost", required_argument, 0, OPT_DRC_BOOST},
         {"drc-target-level", required_argument, 0, OPT_DRC_TARGET},
+        {"drc-effect", required_argument, 0, OPT_DRC_EFFECT},
         {"downmix", optional_argument, 0, 'd'},
         {"jump", required_argument, 0, 'j'},
         {"seek", required_argument, 0, 'j'},
@@ -323,6 +328,7 @@ int main(int argc, char **argv)
                 return 1;
             }
             uint8_t scale = (uint8_t)(percent * 127.0 / 100.0 + 0.5);
+            strength_given = true;
             if (opt == OPT_DRC_CUT) opts.drc_cut = scale;
             else opts.drc_boost = scale;
             break;
@@ -335,6 +341,22 @@ int main(int argc, char **argv)
                 return 1;
             }
             opts.drc_target = (float)level;
+            break;
+        }
+        case OPT_DRC_EFFECT: {
+            static const char *const names[] = {
+                [FAAD_DRC_EFFECT_GENERAL] = "general", [FAAD_DRC_EFFECT_NIGHT] = "night",
+                [FAAD_DRC_EFFECT_NOISY] = "noisy", [FAAD_DRC_EFFECT_LIMITED] = "limited",
+                [FAAD_DRC_EFFECT_LOW_LEVEL] = "low-level", [FAAD_DRC_EFFECT_DIALOG] = "dialog"
+            };
+            int n = sizeof(names) / sizeof(names[0]), i = 0;
+            while (i < n && strcmp(optarg, names[i])) i++;
+            if (i == n) {
+                fprintf(stderr, "Invalid --drc-effect '%s' (expected general, night, noisy, limited, low-level or dialog)\n", optarg);
+                return 1;
+            }
+            opts.drc_effect = (enum faad_drc_effect)i;
+            effect_given = true;
             break;
         }
         case 'o': opts.output_filename = optarg; break;
@@ -417,6 +439,8 @@ int main(int argc, char **argv)
         default: print_usage('?'); return 1;
         }
     }
+
+    if (effect_given && !strength_given) opts.drc_cut = opts.drc_boost = 127;
 
     if (optind < argc) {
         opts.input_filename = argv[optind];

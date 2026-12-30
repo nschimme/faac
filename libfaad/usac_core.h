@@ -22,6 +22,7 @@
 
 #define USAC_MAX_ELEMENTS 16
 #define USAC_EXT_PRE_ROLL 3
+#define USAC_EXT_DRC 4
 
 typedef enum { USAC_ELEM_SINGLE, USAC_ELEM_PAIR, USAC_ELEM_LFE, USAC_ELEM_EXT } UsacElemType;
 
@@ -52,6 +53,12 @@ typedef struct {
     uint8_t n_elements;
     uint8_t rate_index;     /* AAC rate index 0..11 of the band tables */
     UsacElement elem[USAC_MAX_ELEMENTS];
+#ifndef FAAD_DISABLE_UNIDRC
+    /* The payloads of the DRC element and of the loudness extension: how many bits before
+     * the end of the configuration they start, and their size. The check value tells
+     * configurations apart that differ in them. */
+    uint32_t drc_offset, drc_bits, loudness_offset, loudness_bits, metadata_check;
+#endif
 } UsacConfig;
 
 typedef enum { USAC_OK = 0, USAC_ERR_DATA = -1, USAC_ERR_UNSUPPORTED = -2 } UsacStatus;

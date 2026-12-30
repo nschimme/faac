@@ -57,7 +57,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     lib.struct_size = sizeof(lib);
     if (faad_get_library_info(&lib) != FAAD_OK || lib.struct_size < sizeof(lib))
         abort();
-    if (lib.flags & ~(FAAD_LIB_SBR | FAAD_LIB_PS | FAAD_LIB_DAB | FAAD_LIB_DRC | FAAD_LIB_DOWNMIX | FAAD_LIB_USAC))
+    if (lib.flags & ~(FAAD_LIB_SBR | FAAD_LIB_PS | FAAD_LIB_DAB | FAAD_LIB_DRC | FAAD_LIB_DOWNMIX | FAAD_LIB_USAC
+                      | FAAD_LIB_UNIDRC))
         abort();
 
     faad_config cfg;
@@ -84,6 +85,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     if (mode & 0x40) {
         if (size - pos < 3)
             return 0;
+        cfg.drc_effect = (enum faad_drc_effect)(data[pos] >> 7 | (data[pos + 1] >> 7) << 1 | (data[pos + 2] >> 7) << 2);
         cfg.drc_cut = data[pos++] & 0x7f;
         cfg.drc_boost = data[pos++] & 0x7f;
         { uint8_t code = data[pos++] & 0x7f; cfg.drc_target_level = code ? -0.25f * (float)code : 0.0f; }

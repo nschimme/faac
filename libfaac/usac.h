@@ -24,9 +24,9 @@
 #include "coder.h"
 #include "faac_internal.h"
 
-/* The largest configuration, Parametric Stereo at CBR, takes 116 bits, the
- * audio-specific header 19. */
-enum { USAC_CONFIG_BYTES = 15, USAC_ASC_BYTES = USAC_CONFIG_BYTES + 3 };
+/* The largest configuration, Parametric Stereo at CBR, takes 116 bits. A loudness
+ * with a peak adds 48 and gains 148. The audio-specific header has 19. */
+enum { USAC_CONFIG_BYTES = FAAC_ENCODER_UNIDRC ? 39 : 15, USAC_ASC_BYTES = USAC_CONFIG_BYTES + 3 };
 
 struct faacEncStruct;
 struct SBRInfo;
@@ -109,6 +109,9 @@ typedef struct UsacEncoder {
     bool idle;                      /* the frame codes no spectrum */
     bool rewrite;                   /* the frame was written before, too large */
 
+#if FAAC_ENCODER_UNIDRC
+    int8_t gain;                    /* sent last, in 0.25 dB */
+#endif
 
     int padding;                    /* bits of fill to write ahead of the audio */
     int spare;                      /* bits left in the last byte of the last write */

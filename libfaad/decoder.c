@@ -466,6 +466,9 @@ FAADAPI faad_status faad_get_library_info(faad_library_info *out_info)
 #ifndef FAAD_DISABLE_DOWNMIX
     info.flags |= FAAD_LIB_DOWNMIX;
 #endif
+#ifndef FAAD_DISABLE_UNIDRC
+    info.flags |= FAAD_LIB_UNIDRC;
+#endif
 #ifndef FAAD_DISABLE_USAC
     info.flags |= FAAD_LIB_USAC;
 #endif
@@ -522,7 +525,7 @@ static uint32_t channel_mask(const faad_decoder *dec, uint32_t channels)
     return channels <= 2 ? masks[channels] : faad_layout_mask(dec, channels);
 }
 
-#ifndef FAAD_DISABLE_DRC
+#if !defined(FAAD_DISABLE_DRC) || !defined(FAAD_DISABLE_UNIDRC)
 /* Bends what exceeds -1 dBFS so that it stays below full scale. */
 static inline float soft_limit(float sample)
 {
@@ -895,7 +898,7 @@ static faad_status resolve_config(const faad_config *cfg, faad_config *resolved)
     COPY_CONFIG_FIELD(stream_format);
     COPY_CONFIG_FIELD(output_format);
     COPY_CONFIG_FIELD(downmix_mode);
-#ifndef FAAD_DISABLE_DRC
+#if !defined(FAAD_DISABLE_DRC) || !defined(FAAD_DISABLE_UNIDRC)
     COPY_CONFIG_FIELD(drc_cut);
     COPY_CONFIG_FIELD(drc_boost);
     COPY_CONFIG_FIELD(drc_target_level);
@@ -904,6 +907,10 @@ static faad_status resolve_config(const faad_config *cfg, faad_config *resolved)
             && !(resolved->drc_target_level >= -31.75f && resolved->drc_target_level <= -10.0f)))
         return FAAD_ERR_INVALID_ARGUMENT;
     resolved->drc_target_level = roundf(4.0f * resolved->drc_target_level) / 4.0f;
+#endif
+#ifndef FAAD_DISABLE_UNIDRC
+    COPY_CONFIG_FIELD(drc_effect);
+    if ((uint32_t)resolved->drc_effect > FAAD_DRC_EFFECT_DIALOG) return FAAD_ERR_INVALID_ARGUMENT;
 #endif
 #undef COPY_CONFIG_FIELD
     return (resolved->stream_format == FAAD_STREAM_RAW || resolved->stream_format == FAAD_STREAM_ADTS)
@@ -1288,6 +1295,12 @@ FAADAPI faad_status faad_decoder_get_info(const faad_decoder *decoder, faad_stre
         info.sample_rate = decoder->sample_rate;
         info.frame_samples = decoder->frame_samples;
         info.decoder_delay = 0; /* container priming covers all of it */
+#ifndef FAAD_DISABLE_UNIDRC
+        if (decoder->usac->drc && decoder->usac->drc->loudness_known) {
+            info.drc_ref_level = decoder->usac->drc->loudness;
+            info.flags |= FAAD_STREAM_DRC_REF_LEVEL;
+        }
+#endif
     }
 #endif
     info.channel_mask = channel_mask(decoder, info.channels);
@@ -1964,6 +1977,13 @@ output:
 #ifndef FAAD_DISABLE_DRC
     if ((decoder->config.drc_target_level != 0.0f || decoder->drc.boost)
         && drc_output(decoder, src, num_chs, frame_samples, out_pcm)) goto output_done;
+#endif
+#ifndef FAAD_DISABLE_UNIDRC
+    if (decoder->usac && decoder->usac->drc && decoder->usac->drc->limit
+        && decoder->config.output_format != FAAD_OUTPUT_FLOAT)
+        for (uint32_t c = 0; c < num_chs; c++)
+            for (uint32_t i = 0; i < frame_samples; i++)
+                ((float *)src[c])[i] = 32768.0f * soft_limit(src[c][i] / 32768.0f);
 #endif
     if (decoder->config.output_format == FAAD_OUTPUT_16BIT) {
         int16_t * restrict out_int16 = (int16_t *)out_pcm;

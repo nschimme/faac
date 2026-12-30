@@ -80,6 +80,26 @@ def main():
                     shared * common + (1 - shared) * noise.uniform(-12000, 12000)))) for _ in range(channels))))
         target.write_bytes(header + drc() + chunks)
 
+    # USAC with gains: a tone that turns quiet and loud again, in every core mode
+    # and, for the reservoir, at a constant rate.
+    for name, rate_index, channels, rate, cbr, profile in (
+        ("usac-drc-ps", 8, 2, 16000, False, 5), ("usac-drc-sbr", 8, 1, 24000, True, 3),
+        ("usac-drc-core", 8, 2, 128000, True, 1), ("usac-drc-speech", 3, 1, 16000, True, 5),
+    ):
+        target = corpus / name
+        if target.exists():
+            continue
+        flags = (1 << 31) | (1 << 12) | ((2 if cbr else 0) << 17)
+        header = struct.pack(">IBBHHH", flags, rate_index, channels - 1, rate // 4, 0, 0)
+        chunks = bytearray()
+        for frame in range(24):
+            amp = 300 if 8 <= frame < 16 else 20000
+            chunks.extend(struct.pack(">H", 2048 * channels))
+            for i in range(2048):
+                sample = int(amp * math.sin(2 * math.pi * 997 * (frame * 2048 + i) / 48000))
+                chunks.extend(struct.pack("<h", sample) * channels)
+        target.write_bytes(header + drc(profile) + chunks)
+
     # Eight channels are the PCE layout: ADTS frames carry the PCE in the first
     # frame and the ASC carries it for raw streams.
     for name, stream_format in (("lc-8ch-adts", 1), ("lc-8ch-raw", 0)):

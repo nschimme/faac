@@ -1477,7 +1477,7 @@ static void try_speech(faacEncStruct *h, UsacSpeech *sp, bool brief, float energ
     track(&sp->lost, energy * fminf(trial->noise / (trial->source + 1.0f), 1.0f));
     float snr = 10.0f * log10f((sp->sent + 1.0f) / (sp->lost + 1.0f));
     sp->talking = sp->mixed || snr > 4.5f + 3.3f * (float)budget / FRAME_LEN - (sp->talking ? 1.0f : 0.0f);
-    if (sp->talking && sp->nextBits + USAC_SPEECH_FRAME_BITS <= limit) {
+    if (sp->talking && sp->nextBits + USAC_SPEECH_FRAME_BITS(h) <= limit) {
         sp->next = true;
         sp->state = *trial;
     }
@@ -1523,9 +1523,9 @@ void UsacSpeechPlan(faacEncStruct *h, CoderInfo *ci)
 
     int limit = AAC_MAX_BITS_PER_CH, budget = rc->frameBudget;
     if (rc->resMean) {
-        int fill = sp->now ? RateControlReservoirAfter(rc, sp->bits + USAC_SPEECH_FRAME_BITS) : rc->resFill;
+        int fill = sp->now ? RateControlReservoirAfter(rc, sp->bits + USAC_SPEECH_FRAME_BITS(h)) : rc->resFill;
         limit = rc->resMean + fill;
-        budget = rc->resMean + (sp->mixed ? fill / 8 - USAC_SPEECH_FRAME_BITS : fill / 16);
+        budget = rc->resMean + (sp->mixed ? fill / 8 - USAC_SPEECH_FRAME_BITS(h) : fill / 16);
     } else {
         budget += rc->balance / rc->amort;
     }

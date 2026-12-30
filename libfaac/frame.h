@@ -116,7 +116,7 @@ typedef struct faacEncStruct {
 
     RateControl rc;
 
-#if FAAC_ENCODER_DRC
+#if FAAC_DRC_GAINS
     DrcAnalyzer *drcAnalyzer;
     DRCInfo drcInfo;
 #endif

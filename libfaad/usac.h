@@ -19,6 +19,7 @@
 #include "usac_core.h"
 #include "usac_lpd.h"
 #include "usac_mps.h"
+#include "usac_drc.h"
 
 /* SBR and stereo state of an element. */
 typedef struct UsacSbr UsacSbr;
@@ -31,6 +32,9 @@ typedef struct UsacDecoder {
     UsacLpdState *lpd[MAX_CHANNELS]; /* from a channel's first speech frame on */
 #ifndef FAAD_DISABLE_SBR
     UsacSbr *sbr[MAX_CHANNELS];      /* by an element's first channel, when the output rate is higher */
+#endif
+#ifndef FAAD_DISABLE_UNIDRC
+    UsacDrc *drc;                    /* NULL without DRC and loudness data */
 #endif
     UsacCoreState elem[];   /* of the elements that are not extensions */
 } UsacDecoder;

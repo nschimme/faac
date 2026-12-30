@@ -198,13 +198,16 @@ static faac_status validate_params(const faac_params *p, uint64_t *bit_rate_per_
         case FAAC_SHORTCTL_NOLONG: break;
         default: return FAAC_ERR_INVALID_ARGUMENT;
     }
-    if (FAAC_ENCODER_DRC || p->object_type == FAAC_OBJ_XHE_AAC) {
+    const bool xhe = FAAC_ENCODER_USAC && p->object_type == FAAC_OBJ_XHE_AAC;
+    if (FAAC_ENCODER_DRC || xhe) {
         switch (p->drc_profile) {
             case FAAC_DRC_OFF: case FAAC_DRC_FILM: case FAAC_DRC_FILM_LIGHT:
             case FAAC_DRC_MUSIC: case FAAC_DRC_MUSIC_LIGHT: case FAAC_DRC_SPEECH: break;
             default: return FAAC_ERR_INVALID_ARGUMENT;
         }
-        if (p->drc_ref_level < -31.75f || p->drc_ref_level > 0.0f || isnan(p->drc_ref_level))
+        if (xhe && !(p->sample_peak >= -100.0f && p->sample_peak <= 19.0f))
+            return FAAC_ERR_INVALID_ARGUMENT;
+        if (!(p->drc_ref_level >= (xhe ? -57.75f : -31.75f) && p->drc_ref_level <= (xhe ? 6.0f : 0.0f)))
             return FAAC_ERR_INVALID_ARGUMENT;
     } else if (p->drc_profile != FAAC_DRC_OFF) {
         return FAAC_ERR_UNSUPPORTED;
@@ -338,10 +341,14 @@ FAACAPI faac_status faac_encoder_open(const faac_params *caller, faac_encoder **
     cfg->usePns        = (config->flags & FAAC_FLAG_PNS) ? 1 : 0;
     cfg->maxBitRate    = config->peak_bit_rate;
     cfg->rateControl   = rate_mode_to_core(config->rate_control);
-#if FAAC_ENCODER_DRC
+#if FAAC_DRC_GAINS
     /* Off where nothing gets written, which is what faac_encoder_get_info() then reports. */
-    cfg->drcProfile    = config->object_type != FAAC_OBJ_XHE_AAC ? (unsigned int)config->drc_profile : DRC_OFF;
+    cfg->drcProfile    = !FAAC_ENCODER_UNIDRC && config->object_type == FAAC_OBJ_XHE_AAC
+                             ? DRC_OFF : (unsigned int)config->drc_profile;
     cfg->drcRefLevel   = config->drc_ref_level;
+#if FAAC_ENCODER_UNIDRC
+    cfg->samplePeak    = config->sample_peak;
+#endif
 #endif
     /* WAVE order must become AAC element order; each entry names the input
      * channel that feeds that output slot. AAC input keeps the identity map
@@ -484,7 +491,7 @@ FAACAPI faac_status faac_encoder_get_info(const faac_encoder *encoder, faac_enco
     info.stream_format    = h->config.outputFormat == RAW_STREAM ? FAAC_STREAM_RAW :
         h->config.mpegVersion == MPEG2 ? FAAC_STREAM_ADTS_MPEG2 : FAAC_STREAM_ADTS;
     info.encoder_delay    = faacEncoderDelay(h);
-#if FAAC_ENCODER_DRC
+#if FAAC_DRC_GAINS
     info.drc_profile      = (enum faac_drc_profile)h->config.drcProfile;
     info.drc_ref_level    = h->config.drcRefLevel;
 #endif

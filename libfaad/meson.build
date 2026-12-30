@@ -21,6 +21,9 @@ faad_codec_dep = [codec_dep]
 if get_option('decoder-usac')
     faad_codec_dep += [codec_usac_dep, codec_usac_freq_dep]
     faad_src += files('usac.c', 'usac_ac_dec.c', 'usac_config.c', 'usac_core.c', 'usac_lpd.c', 'usac_lpd_parse.c')
+    if get_option('decoder-unidrc')
+        faad_src += files('usac_drc.c')
+    endif
     if get_option('decoder-sbr')
         faad_src += files('usac_mps_cues.c', 'usac_mps_synth.c', 'usac_predict.c', 'usac_sbr.c', 'usac_transpose.c')
     endif
@@ -44,6 +47,9 @@ if not get_option('decoder-dab')
 endif
 if not get_option('decoder-usac')
     faad_c_args += ['-DFAAD_DISABLE_USAC']
+endif
+if not get_option('decoder-unidrc')
+    faad_c_args += ['-DFAAD_DISABLE_UNIDRC']
 endif
 
 common_args = {

@@ -124,6 +124,9 @@ option('decoder-drc', type: 'boolean', value: true,
 option('decoder-downmix', type: 'boolean', value: true,
     description: 'Enable downmixing in libfaad, which also plays streams with more channels than max-channels')
 
+option('decoder-unidrc', type: 'boolean', value: true,
+    description: 'Enable MPEG-D DRC (uniDrc) for xHE-AAC in libfaad: loudness normalization and compression; needs decoder-usac')
+
 # The fuzz harnesses are always built and replay tests/fuzz/corpus as the
 # "fuzz" test suite. Name a libFuzzer-compatible engine here (for example
 # -fsanitize=fuzzer, or $LIB_FUZZING_ENGINE under OSS-Fuzz) to link it in place
@@ -136,6 +139,9 @@ option('fuzzing-engine',
 
 option('encoder-drc', type: 'boolean', value: true,
     description: 'Enable dynamic range control metadata for AAC in libfaac')
+
+option('encoder-unidrc', type: 'boolean', value: true,
+    description: 'Enable the compression gains of MPEG-D DRC (uniDrc) for USAC in libfaac; needs encoder-usac')
 
 # Test time limits are tuned for a current x86-64/arm64 machine. Emulated,
 # FPU-less and 1990s-era targets (m68k, hppa, alpha, sh4, GNU/Hurd VMs, ...)
