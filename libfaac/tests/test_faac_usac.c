@@ -865,7 +865,10 @@ static void test_speech_attack(void)
         if (at < SUB || at >= FRAME_LEN)
             continue;
         int kinds = u->speech->data[u->speech->slot][0] & 31;
-        FT_CHECK(kinds < 16 && !(kinds >> (at / QUARTER) & 1));
+        /* from 16 one block spans the first half, from 20 the second, at 24 both */
+        int quarter = at / QUARTER;
+        FT_CHECK(kinds < 16 || (quarter < 2 ? kinds >= 20 && kinds < 24 : kinds < 20));
+        FT_CHECK(!(kinds >> (kinds >= 16 ? quarter % 2 : quarter) & 1));
         starts++;
     }
     FT_CHECK(starts > 5);
