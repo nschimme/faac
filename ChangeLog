@@ -68,6 +68,8 @@ Unreleased
 	  This changes the sound above the crossover slightly
 	* faad decodes MP4 files that start as mono HE-AAC and turn stereo within
 	  the first 128 frames. It stopped with an error when writing WAV
+	* faad plays MP4 files that FFmpeg joined or looped in full. It cut off the
+	  end, or stopped with an error when one packet was longer
 	* faad plays mono HE-AAC radio from a pipe sooner. It waited 40 frames,
 	  about 2 seconds, in case the stream turned out to be stereo. libfaad
 	  reports the first SBR header as FAAD_STREAM_SBR_HEADER

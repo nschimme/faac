@@ -98,8 +98,7 @@ typedef struct {
     uint32_t samples_cap;
     uint64_t elst_media_time;
     uint64_t elst_segment_duration;
-    uint64_t media_duration; /* mdhd duration in track timescale units */
-    uint32_t max_duration;   /* longest sample duration of the loaded table */
+    uint64_t media_duration; /* in track timescale units: as decoded, or as mdhd says */
     bool has_elst;
 } faam_demuxer_track;
 
@@ -125,10 +124,6 @@ struct faam_demuxer {
     faam_gapless_info gapless;
     bool has_gapless;
     char major_brand[4]; /* ftyp major brand, all zero without an ftyp */
-
-    uint64_t elst_media_time;
-    uint64_t elst_segment_duration;
-    bool has_elst;
 
     uint32_t num_entries; /* ilst values collected in entries */
     faam_chapter *chapters;  /* heap, at most FAAM_MAX_CHAPTERS */

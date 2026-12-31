@@ -675,6 +675,21 @@ static void read_text_chapters(faam_demuxer *d, const uint8_t *buf, long moov_si
     }
 }
 
+/* Decoders emit whole packets, but muxers shorten the last one, or the one before
+ * it (FFmpeg's aac_at). Any other odd length is a join, already part of the edit. */
+static uint64_t decoded_duration(const faam_demuxer_track *tr, const uint8_t *stts, uint32_t n_stts)
+{
+    uint32_t regular = 0, most = 0;
+    for (uint32_t e = 0; e < n_stts; e++) {
+        uint32_t count = read_u32_be(stts + (size_t)e * 8);
+        if (count > most) { most = count; regular = read_u32_be(stts + (size_t)e * 8 + 4); }
+    }
+    uint64_t total = tr->info.total_duration;
+    for (uint32_t i = tr->total_frames, n = 0; i-- > 0 && n < 2; n++)
+        if (tr->samples[i].duration < regular) total += regular - tr->samples[i].duration;
+    return total;
+}
+
 static faam_status faam_parse_stream(struct faam_demuxer *d, const uint8_t *buf, long moov_size)
 {
     faam_trak_tables tables;
@@ -687,17 +702,6 @@ static faam_status faam_parse_stream(struct faam_demuxer *d, const uint8_t *buf,
     if (d->error) return d->error;
     read_text_chapters(d, buf, moov_size, chap_id, tb->chap_id != 0);
     if (d->error) return d->error;
-
-    /* Only the audio edit list carries priming; a video edit list (B-frame
-     * delay) must not be mistaken for it. */
-    for (uint32_t t = 0; t < d->num_tracks; t++) {
-        if (d->tracks[t].info.track_type == FAAM_TRACK_AUDIO && d->tracks[t].has_elst) {
-            d->elst_segment_duration = d->tracks[t].elst_segment_duration;
-            d->elst_media_time = d->tracks[t].elst_media_time;
-            d->has_elst = true;
-            break;
-        }
-    }
 
     for (uint32_t t = 0; t < d->num_tracks; t++) {
         faam_demuxer_track *tr = &d->tracks[t];
@@ -800,13 +804,14 @@ static faam_status faam_parse_stream(struct faam_demuxer *d, const uint8_t *buf,
                     tr->samples[sample_idx].is_keyframe = is_keyframe;
 
                     track_tot_duration += duration;
-                    if (duration > tr->max_duration) tr->max_duration = duration;
                     sample_offset_in_chunk += size;
                     sample_idx++;
                 }
             }
         }
         tr->info.total_duration = track_tot_duration;
+        if (tr->info.track_type == FAAM_TRACK_AUDIO && !d->fragmented && track_tot_duration)
+            tr->media_duration = decoded_duration(tr, tb->stts[t], tb->num_stts[t]);
     }
 
     return d->error;
@@ -958,16 +963,6 @@ static faam_status load_fragment(faam_demuxer *d)
 }
 #endif /* FAAM_MUXER_FRAGMENTED */
 
-/* Decoders emit whole packets, so padding is measured against the packet count
- * times the regular duration; mdhd can be short when a muxer shortens the last
- * packet or writes a wrong total. */
-static uint64_t track_decoded_duration(const faam_demuxer *d, const faam_demuxer_track *tr)
-{
-    if (d->fragmented || tr->info.track_type != FAAM_TRACK_AUDIO || !tr->max_duration)
-        return tr->media_duration;
-    return (uint64_t)tr->max_duration * tr->total_frames;
-}
-
 faam_status faam_demuxer_config_init(faam_demuxer_config *config, uint32_t caller_size)
 {
     if (!config || caller_size < FAAM_DEMUXER_CONFIG_BASELINE) return FAAM_ERR_INVALID_ARGUMENT;
@@ -1018,22 +1013,6 @@ faam_status faam_demuxer_open(const faam_demuxer_config *config, const faam_io *
             if (moov_got < 0) d->error = FAAM_ERR_IO_READ;
             else if (moov_got == (int32_t)size) {
                 faam_parse_stream(d, buf, (long)size);
-                /* Without iTunSMPB the edit list's media time is the priming. */
-                if (!d->has_gapless && d->has_elst && d->elst_media_time < 0xFFFFFFFFULL) {
-                    d->gapless.encoder_delay = (uint32_t)d->elst_media_time;
-                    /* ...and whatever media runs past the edit is padding. */
-                    for (uint32_t t = 0; t < d->num_tracks; t++) {
-                        const faam_track_info *ti = &d->tracks[t].info;
-                        if (ti->track_type != FAAM_TRACK_AUDIO || !ti->timescale || !d->movie_timescale) continue;
-                        uint64_t edit = d->elst_segment_duration * ti->timescale / d->movie_timescale;
-                        uint64_t used = d->elst_media_time + edit;
-                        uint64_t media = track_decoded_duration(d, &d->tracks[t]);
-                        if (edit && media > used)
-                            d->gapless.end_padding = (uint32_t)(media - used);
-                        d->gapless.total_samples = edit;
-                        break;
-                    }
-                }
 #if FAAM_MUXER_FRAGMENTED
                 d->frag_pos = pos + size;
                 if (d->fragmented && d->movie_timescale)
@@ -1151,7 +1130,7 @@ static faam_status track_gapless(const faam_demuxer *d, uint32_t track_id, faam_
         }
         uint64_t used = delay + edit;
         uint32_t padding = 0;
-        uint64_t media = track_decoded_duration(d, tr);
+        uint64_t media = tr->media_duration;
         if (edit && media > used) {
             padding = (uint32_t)(media - used);
         }

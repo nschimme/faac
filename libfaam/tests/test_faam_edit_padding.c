@@ -13,8 +13,8 @@
  * Lesser General Public License for more details.
  */
 
-/* Without iTunSMPB and with a shortened last packet in stts, priming + edit +
- * padding must still cover every decoded sample. */
+/* Without iTunSMPB, a packet shortened near the end still decodes whole, so the
+ * rest of it is padding. An odd length further in is a join, which is not. */
 #include <stdio.h>
 #include <string.h>
 #include "faam.h"
@@ -23,7 +23,7 @@
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "line %d: %s\n", __LINE__, #x); return 1; } } while (0)
 
-enum { PACKETS = 90, SHORT_PACKET = 88, PRIMING = 2112, EDIT = 88888,
+enum { PACKETS = 90, PRIMING = 2112, EDIT = 88888,
        MOVIE_TIMESCALE = 1000, SEGMENT = 2016, SCALED_EDIT = (SEGMENT * 44100 + MOVIE_TIMESCALE / 2) / MOVIE_TIMESCALE };
 
 static void put_be32(uint8_t *p, uint32_t v)
@@ -31,7 +31,8 @@ static void put_be32(uint8_t *p, uint32_t v)
     p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v;
 }
 
-int main(void)
+/* total: the length that priming, edit and padding have to add up to */
+static int check_padding(unsigned odd_packet, uint32_t odd_duration, uint32_t total)
 {
     mem_file f = {0};
     faam_io io = mem_file_io(&f);
@@ -47,7 +48,7 @@ int main(void)
     CHECK(faam_muxer_open(&cfg, &io, &m) == FAAM_OK);
     unsigned char frame[100] = {0};
     for (unsigned i = 0; i < PACKETS; i++)
-        CHECK(faam_muxer_write_frame(m, 1, frame, sizeof(frame), i == SHORT_PACKET ? 888 : 1024, 0, FAAM_FRAME_KEYFRAME) == FAAM_OK);
+        CHECK(faam_muxer_write_frame(m, 1, frame, sizeof(frame), i == odd_packet ? odd_duration : 1024, 0, FAAM_FRAME_KEYFRAME) == FAAM_OK);
     faam_gapless_info gapless = { sizeof(faam_gapless_info), PRIMING, 0, EDIT };
     CHECK(faam_muxer_update(m, &(faam_muxer_update_params){ .struct_size = sizeof(faam_muxer_update_params),
                             .flags = FAAM_UPDATE_GAPLESS, .gapless = &gapless }) == FAAM_OK);
@@ -79,8 +80,16 @@ int main(void)
     CHECK(faam_demuxer_get_track_gapless(d, info.track_id, &got) == FAAM_OK);
     CHECK(got.encoder_delay == PRIMING);
     CHECK(got.total_samples == SCALED_EDIT);
-    CHECK(got.end_padding == PACKETS * 1024 - PRIMING - SCALED_EDIT);
+    CHECK(got.end_padding == total - PRIMING - SCALED_EDIT);
     faam_demuxer_close(&d);
     free(f.buf);
     return 0;
+}
+
+int main(void)
+{
+    return check_padding(PACKETS - 1, 888, PACKETS * 1024)
+        || check_padding(PACKETS - 2, 888, PACKETS * 1024)  /* FFmpeg's aac_at */
+        || check_padding(40, 888, PACKETS * 1024 - 136)
+        || check_padding(40, 3072, PACKETS * 1024 + 2048);
 }
