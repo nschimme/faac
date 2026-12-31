@@ -1585,6 +1585,7 @@ FAADAPI faad_status faad_decode_frame(faad_decoder *decoder,
     if (!in_bytes) return FAAD_ERR_NEED_MORE_DATA;
     const uint32_t prior_channels = decoder->num_channels;
     const uint32_t prior_errors = decoder->consecutive_errors;
+    const uint32_t prior_core = decoder->core_channels; /* PS plays one as two */
 
     BitReader bs;
     bits_init(&bs, in_buf, in_bytes);
@@ -1911,6 +1912,9 @@ FAADAPI faad_status faad_decode_frame(faad_decoder *decoder,
         decoder->consecutive_errors = 0;
         decoder->num_channels = ch_idx;
         decoder->core_channels = ch_idx;
+        /* An added channel starts from silence, not from the end of an earlier one. */
+        if (!folded && ch_idx > prior_core)
+            memset(decoder->overlap + prior_core, 0, sizeof(decoder->overlap[0]) * (ch_idx - prior_core));
 #ifndef FAAD_DISABLE_SBR
         /* A concealed frame keeps the layout of the frame it repeats. */
         memcpy(decoder->elem_nch, elem_nch, sizeof(elem_nch));

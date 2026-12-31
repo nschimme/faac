@@ -475,6 +475,16 @@ static void test_channel_count_grows(void)
         &written, &flags) == FAAD_OK);
     assert(written == 4096 && !(flags & FAAD_FRAME_CONCEALED));
     for (uint32_t i = 0; i < written; i++) assert(((uint8_t *)pcm)[i] == 0);
+
+    /* Nor the end of the channel's last frame before the mono ones. */
+    dec->overlap[1][0] = dec->overlap[1][512] = 16384.0f;
+    for (uint32_t channels = 1; channels <= 2; channels++) {
+        len = make_silent_adts(packet, channels);
+        assert(faad_decode_frame(dec, packet, len, &used, pcm, info.max_output_bytes,
+            &written, &flags) == FAAD_OK);
+        assert(written == 2048 * channels);
+    }
+    for (uint32_t i = 0; i < written; i++) assert(((uint8_t *)pcm)[i] == 0);
     free(pcm);
     assert(faad_decoder_close(&dec) == FAAD_OK);
 }

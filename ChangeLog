@@ -21,6 +21,8 @@ Unreleased
 	  It did so for xHE-AAC only
 
 	[ Nils Schimmelmann ]
+	* libfaad no longer plays the end of an old channel when a stream goes from
+	  mono back to stereo
 	* faac and libfaac encode 5.1.2, with two top front speakers, to MP4.
 	  libfaad decodes it, where it refused such files
 	* libfaac writes the DRC data after the audio of a frame. The Ittiam
