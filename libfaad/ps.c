@@ -72,6 +72,15 @@ static void ps_copy_envelope(PSState *ps, int to, int from)
     memcpy(ps->opd_par[to], ps->opd_par[from], sizeof(ps->opd_par[0]));
 }
 
+/* A frame without envelopes: the last of count earlier ones for its whole length. */
+static void ps_hold_envelope(PSState *ps, int count, int num_qmf_slots)
+{
+    if (count > 1) ps_copy_envelope(ps, 0, count - 1);
+    ps->num_env = 1;
+    ps->border[0] = -1;
+    ps->border[1] = (int8_t)(num_qmf_slots - 1);
+}
+
 static void ps_clear_params(PSState *ps)
 {
     memset(ps->iid_par, 0, sizeof(ps->iid_par));
@@ -182,9 +191,7 @@ void ps_read_data(struct faad_decoder *dec, BitReader *bs, uint32_t bits_left)
          * parameters for its whole length, one whose last border stops
          * short repeats its last envelope up to slot 31. */
         if (ps->num_env == 0) {
-            if (ps->num_env_old > 1) ps_copy_envelope(ps, 0, ps->num_env_old - 1);
-            ps->num_env = 1;
-            ps->border[1] = (int8_t)(num_qmf_slots - 1);
+            ps_hold_envelope(ps, ps->num_env_old, num_qmf_slots);
         } else if (ps->border[ps->num_env] < num_qmf_slots - 1) {
             ps_copy_envelope(ps, ps->num_env, ps->num_env - 1);
             ps->num_env++;
@@ -608,6 +615,11 @@ void ps_frame_input(struct faad_decoder *dec, int n, float X[64][2])
 void ps_frame_begin(struct faad_decoder *dec, int top)
 {
     PSState *ps = dec->ps;
+    if (!dec->ps_present) {
+        /* no PS data in this frame */
+        ps->num_env_old = ps->num_env;
+        ps_hold_envelope(ps, ps->num_env_old, FRAME_IS_960(dec) ? 30 : 32);
+    }
     bool is34 = ps->is34;
     if (is34 != ps->is34_old) {
         memset(ps->peak_decay_nrg, 0, sizeof(ps->peak_decay_nrg));

@@ -232,6 +232,55 @@ static void test_phase_stops(bool is34, int band)
     free(dec);
 }
 
+/* A constant tone through one frame with env envelopes of equal length, or
+ * without PS data if env is 0. Notes the level of the left channel. */
+static void level_frame(struct faad_decoder *dec, int env, float level[PS_QMF_SLOTS])
+{
+    PSState *ps = dec->ps;
+    dec->ps_present = env > 0;
+    if (env) {
+        ps->num_env_old = ps->num_env;
+        ps->num_env = (uint8_t)env;
+        ps->border[0] = -1;
+        for (int e = 1; e <= env; e++) ps->border[e] = (int8_t)(e * PS_QMF_SLOTS / env - 1);
+    }
+    ps_frame_begin(dec, 64);
+    for (int n = 0; n < PS_QMF_SLOTS; n++) {
+        float X[64][2] = { { 0 } }, L[64][2], R[64][2];
+        X[5][0] = 1.0f;
+        ps_frame_input(dec, n, X);
+        ps_slot(dec, n, X, L, R);
+        level[n] = L[5][0];
+    }
+}
+
+/* Frames without PS data hold the last envelope, whatever the number of
+ * envelopes in the two frames before them. */
+static void test_missing_data_holds_envelope(int before)
+{
+    struct faad_decoder *dec = calloc(1, sizeof(*dec));
+    PSState *ps = calloc(1, sizeof(*ps));
+    assert(dec != NULL && ps != NULL);
+    dec->ps = ps;
+    ps->enable_iid = true;
+    ps->nr_iid_par = 20;
+    init_ps_tables();
+    float level[PS_QMF_SLOTS];
+    for (int i = 0; i < 3; i++) level_frame(dec, before, level);
+    assert(fabsf(level[0] - 1.0f) < 1e-3f && fabsf(level[PS_QMF_SLOTS - 1] - 1.0f) < 1e-3f);
+
+    memset(ps->iid_par[1], 7, sizeof(ps->iid_par[1])); /* the second envelope moves to one side */
+    level_frame(dec, 2, level);
+    float last = level[PS_QMF_SLOTS - 1];
+    assert(fabsf(last - 1.0f) > 0.1f);
+    for (int i = 0; i < 2; i++) {
+        level_frame(dec, 0, level);
+        for (int n = 0; n < PS_QMF_SLOTS; n++) assert(fabsf(level[n] - last) < 1e-3f);
+    }
+    free(ps);
+    free(dec);
+}
+
 int main(void)
 {
     test_layout(1, false);
@@ -241,5 +290,7 @@ int main(void)
     test_phase_stops(false, 5);
     test_phase_stops(true, 5);
     test_phase_stops(true, 1);
+    test_missing_data_holds_envelope(1);
+    test_missing_data_holds_envelope(2);
     return 0;
 }
