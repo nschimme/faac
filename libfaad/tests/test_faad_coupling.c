@@ -164,6 +164,59 @@ static void run(unsigned point, int pair, unsigned select, unsigned seq, unsigne
     if (!(pair && select == 3)) equal(pcm, expected, n, factor);
     CHECK(faad_decoder_close(&dec) == FAAD_OK); CHECK(faad_decoder_close(&control) == FAAD_OK);
 }
+/* A CPE with a common window and M/S in every band. */
+static void ms_channel(Bits *b, unsigned mid, unsigned side)
+{
+    put(b, 1, 3); put(b, 5, 4); put(b, 1, 1);
+    put(b, 0, 4); put(b, 2, 6); put(b, 0, 1); /* long window, two bands, no prediction */
+    put(b, 2, 2);                             /* M/S in all bands */
+    for (int c = 0; c < 2; c++) {
+        unsigned mask = c ? side : mid;
+        put(b, 140, 8);
+        for (unsigned s = 0; s < 2; s++) { put(b, (mask >> s) & 1, 4); put(b, 1, 5); }
+        for (unsigned s = 0; s < 2; s++) if (mask & (1u << s)) sf(b, 0);
+        put(b, 0, 3);                         /* no pulses, TNS or gain control */
+        for (unsigned s = 0; s < 2; s++) if (mask & (1u << s)) put(b, 16, 5);
+    }
+}
+/* A silent source leaves its targets as they are. Without a side signal both
+ * channels are the mid signal, also after the second pass over the targets. */
+static void uncoded_side(void)
+{
+    for (unsigned point = 0; point < 3; point++) {
+        Bits b = {{0},0}, ref = {{0},0};
+        ms_channel(&b, 3, 0);
+        cce(&b, 9, point, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0);
+        put(&b, 7, 3);
+        channel(&ref, 1, 3, 3, 0, 0, 0); put(&ref, 7, 3);
+        faad_decoder *dec = open_decoder(1, 0), *control = open_decoder(1, 0);
+        float pcm[16384], expected[16384];
+        for (unsigned f = 0; f < 3; f++) {
+            unsigned n = decode(dec, &b, pcm, 0);
+            CHECK(decode(control, &ref, expected, 0) == n);
+            equal(pcm, expected, n, 1);
+        }
+        CHECK(faad_decoder_close(&dec) == FAAD_OK); CHECK(faad_decoder_close(&control) == FAAD_OK);
+    }
+}
+/* A source that falls silent stops after the overlap of its last frame. */
+static void source_stops(void)
+{
+    Bits tone = {{0},0}, silent = {{0},0};
+    channel(&tone, 0, 0, 0, 0, 0, 0);
+    cce(&tone, 9, 2, 0, 0, 3, 0, 0, 0, 1, 0, 0, 0, 0); put(&tone, 7, 3);
+    channel(&silent, 0, 0, 0, 0, 0, 0);
+    cce(&silent, 9, 2, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0); put(&silent, 7, 3);
+    faad_decoder *dec = open_decoder(0, 0);
+    float pcm[16384], energy = 0;
+    unsigned n = decode(dec, &tone, pcm, 0);
+    for (unsigned i = 0; i < n; i++) energy += pcm[i] * pcm[i];
+    CHECK(energy > 0);
+    decode(dec, &silent, pcm, 0);
+    n = decode(dec, &silent, pcm, 0);
+    for (unsigned i = 0; i < n; i++) CHECK(pcm[i] == 0);
+    CHECK(faad_decoder_close(&dec) == FAAD_OK);
+}
 static void multiple_and_recovery(void)
 {
     Bits b = {{0},0}, ref = {{0},0}, silence = {{0},0};
@@ -286,6 +339,10 @@ int main(void)
 #ifndef FAAD_DISABLE_DAB
     for (unsigned point = 0; point < 3; point++) run(point, 0, 0, 0, 0, 1, 0, 1, 0, 0, 1);
 #endif
+#if MAX_CHANNELS >= 2
+    uncoded_side();
+#endif
+    source_stops();
     malformed(); multiple_and_recovery();
 #if MAX_CHANNELS >= 6
     surround();

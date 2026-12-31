@@ -60,6 +60,8 @@ faad_status decode_cce(BitReader *bs, struct faad_decoder *dec)
     bool sign = bits_get(bs, 1);
     float step = (float)(1u << bits_get(bs, 2)) / 8.0f;
     memset(&cc->ics, 0, sizeof(cc->ics));
+    /* only coded bands are written */
+    memset(cc->spec, 0, sizeof(cc->spec));
     faad_status st = decode_ics(bs, dec, &cc->ics, cc->spec, false);
     if (st != FAAD_OK) return st;
     unsigned bands = cc->ics.num_window_groups * cc->ics.max_sfb;
@@ -156,6 +158,8 @@ faad_status coupling_spectrum(struct faad_decoder *dec, CouplingTarget *targets,
         BitReader bs = target->bits;
         unsigned ch = target->ch, nch = target->type == ID_CPE ? 2 : 1;
         dec->pns_seed = target->seed;
+        /* The first pass left its result here, and only coded bands are written. */
+        for (unsigned c = 0; c < nch; c++) memset(dec->spec[ch + c], 0, sizeof(dec->spec[ch + c]));
         result = nch == 2 ? decode_cpe(&bs, dec, cpe, dec->spec + ch)
                           : decode_sce(&bs, dec, &cpe->ics[0], dec->spec[ch]);
         if (result != FAAD_OK) break;

@@ -11,6 +11,11 @@ Unreleased
 	  one and reported success
 	* faac no longer crashes with more than 32768 --tag options
 
+	[ Maxim Paymushkin ]
+	* libfaad plays AAC with coupling channels right where a channel has bands
+	  without data. Mid/side stereo there came out at double level on the left
+	  and silent on the right, and a coupling channel could not fall silent
+
 	[ Nils Schimmelmann ]
 	* faac and libfaac encode 5.1.2, with two top front speakers, to MP4.
 	  libfaad decodes it, where it refused such files
