@@ -17,6 +17,8 @@ Unreleased
 	  and silent on the right, and a coupling channel could not fall silent
 	* libfaad holds the stereo image of HE-AAC v2 over frames without Parametric
 	  Stereo data. It played the changes of the frame before once more
+	* libfaad follows a change of the SBR limiter bands within an HE-AAC stream.
+	  It did so for xHE-AAC only
 
 	[ Nils Schimmelmann ]
 	* faac and libfaac encode 5.1.2, with two top front speakers, to MP4.

@@ -806,14 +806,15 @@ static int sbr_read_extras(BitReader *bs, SBRElement *h)
 }
 
 /* Take over a parsed header. A change to anything the tables depend on
- * resets the element. */
+ * resets the element, except for the limiter bands: they change alone. */
 static bool sbr_set_header(SBRElement *el, const SBRElement *h, uint32_t sr, bool *reset)
 {
+    bool limiter = h->limiter_bands != el->limiter_bands;
     *reset = !el->header_present || h->start_freq != el->start_freq || h->stop_freq != el->stop_freq ||
              h->xover_band != el->xover_band || h->freq_scale != el->freq_scale ||
              h->alter_scale != el->alter_scale || h->noise_bands != el->noise_bands;
     *el = *h;
-    el->header_present = !*reset || sbr_build_tables(el, sr);
+    el->header_present = *reset ? sbr_build_tables(el, sr) : !limiter || sbr_build_limiter(el);
     return el->header_present;
 }
 
@@ -1885,10 +1886,7 @@ static faad_status sbr_usac_read(SBRElement *el, SBRChannel *ch, BitReader *bs,
             }
         }
         if (header || el->header_present) {
-            bool limiter = h.limiter_bands != el->limiter_bands;
             if (!sbr_set_header(el, &h, cfg->sample_rate, &reset)) return FAAD_ERR_DECODE_FAILED;
-            /* the limiter bands alone change without a reset */
-            if (limiter && !reset && !sbr_build_limiter(el)) return FAAD_ERR_DECODE_FAILED;
         }
     }
     if (!el->header_present) {

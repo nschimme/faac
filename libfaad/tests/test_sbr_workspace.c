@@ -270,6 +270,35 @@ static void test_sbr_frequency_tables(void)
     assert(!sbr_build_tables(&el, 192001));
 }
 
+/* A header that changes only the limiter bands rebuilds their table, without
+ * a reset. */
+static void test_limiter_bands_change(void)
+{
+    for (unsigned from = 0; from <= 3; from++)
+    for (unsigned to = 0; to <= 3; to++) {
+        SBRElement el = {0};
+        el.start_freq = 4;
+        el.stop_freq = 8;
+        el.freq_scale = 2;
+        el.alter_scale = 1;
+        el.noise_bands = 2;
+        el.limiter_bands = (uint8_t)from;
+        SBRElement expected = el;
+        expected.limiter_bands = (uint8_t)to;
+        assert(sbr_build_tables(&el, 48000) && sbr_build_tables(&expected, 48000));
+        if (!from != !to) assert(el.n_lim != expected.n_lim);
+        el.header_present = true;
+
+        SBRElement header = el;
+        header.limiter_bands = (uint8_t)to;
+        bool reset = true;
+        assert(sbr_set_header(&el, &header, 48000, &reset));
+        assert(!reset);
+        assert(el.n_lim == expected.n_lim);
+        assert(memcmp(el.f_lim, expected.f_lim, (size_t)el.n_lim + 1) == 0);
+    }
+}
+
 /* In a VARFIX grid, pointer 1 moves the noise border but marks no attack. */
 static void test_varfix_attack(void)
 {
@@ -352,6 +381,7 @@ int main(void)
     test_gain_smoothing();
     test_varfix_attack();
     test_sbr_frequency_tables();
+    test_limiter_bands_change();
     test_truncated_history();
     test_valid_header_reset_then_invalid_grid();
 #ifndef FAAD_DISABLE_PS
