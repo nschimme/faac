@@ -272,6 +272,8 @@ faad_status decode_spectral_data(BitReader *bs, ICSInfo *ics, float *spec)
 {
     int window_offset = 0;
     const uint16_t * restrict sfb_offsets = ics->sfb_offsets;
+    /* Bands without a codebook are not written below. */
+    memset(spec, 0, sizeof(float[FRAME_LEN_LONG]));
     int max_sfb = ics->max_sfb < ics->num_sfbs ? ics->max_sfb : ics->num_sfbs;
     if (max_sfb > MAX_SFB) max_sfb = MAX_SFB;
 
