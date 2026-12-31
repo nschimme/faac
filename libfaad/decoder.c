@@ -1727,6 +1727,9 @@ FAADAPI faad_status faad_decode_frame(faad_decoder *decoder,
                 if (!folded) elem_nch[elem_ch] = (uint8_t)nch;
 #endif
                 last_elem_ch = elem_ch;
+                /* Only the channels of the last frame are clear yet. */
+                for (uint32_t c = elem_ch; !folded && c < elem_ch + nch; c++)
+                    if (c >= active_chs) memset(decoder->spec[c], 0, sizeof(decoder->spec[c]));
 #if MAX_CHANNELS >= 3
                 if (!folded) coupling_targets[coupling_target_count++] = (CouplingTarget){
                     bs, decoder->pns_seed, (uint8_t)syntax_id, (uint8_t)bits_show(&bs, 4), (uint8_t)elem_ch };

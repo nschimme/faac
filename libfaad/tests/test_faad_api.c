@@ -450,6 +450,35 @@ static void test_channel_history_rotation(void)
     assert(faad_decoder_close(&dec) == FAAD_OK);
 }
 
+/* Without a channel configuration a frame can have more channels than the one
+ * before. What a damaged frame left in the new ones must not be heard. */
+static void test_channel_count_grows(void)
+{
+    faad_config cfg;
+    faad_config_init(&cfg, sizeof(cfg));
+    faad_decoder *dec;
+    assert(faad_decoder_open(&cfg, NULL, 0, &dec) == FAAD_OK);
+    faad_stream_info info = { .struct_size = sizeof(info) };
+    assert(faad_decoder_get_info(dec, &info) == FAAD_OK);
+    void *pcm = malloc(info.max_output_bytes);
+    assert(pcm);
+    uint8_t packet[15];
+    uint32_t len = make_silent_adts(packet, 1), used, written, flags;
+    assert(faad_decode_frame(dec, packet, len, &used, pcm, info.max_output_bytes,
+        &written, &flags) == FAAD_OK);
+    assert(written == 2048);
+
+    dec->spec[1][0] = 16384.0f;
+    len = make_silent_adts(packet, 2);
+    packet[3] &= 0x3f; /* channel configuration 0 */
+    assert(faad_decode_frame(dec, packet, len, &used, pcm, info.max_output_bytes,
+        &written, &flags) == FAAD_OK);
+    assert(written == 4096 && !(flags & FAAD_FRAME_CONCEALED));
+    for (uint32_t i = 0; i < written; i++) assert(((uint8_t *)pcm)[i] == 0);
+    free(pcm);
+    assert(faad_decoder_close(&dec) == FAAD_OK);
+}
+
 #ifndef FAAD_DISABLE_SBR
 /* SBR continues a channel only while the element that filled it does, so
  * the core decode notes each frame's element layout; a concealed frame
@@ -724,6 +753,7 @@ int main(void)
     test_layouts(); test_boundaries(); test_raw_init(); test_drc_config_validation(); test_endian_helpers(); test_short_sbr_fill(); test_degraded();
 #if MAX_CHANNELS >= 2
     test_channel_history_rotation();
+    test_channel_count_grows();
 #ifndef FAAD_DISABLE_SBR
     test_element_layout();
 #endif
