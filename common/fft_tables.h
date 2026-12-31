@@ -26,40 +26,68 @@
 #define M_PI_DOUBLE 3.14159265358979323846
 #endif
 
-/* Radix-4 twiddles of the longest transform's first stage, six floats per
- * butterfly (W^j, W^2j, W^3j as cos, -sin). Shorter transforms and later stages
- * need a subset of these angles, so they step through the same entries.
+/* Radix-4 twiddles of a first stage of n butterflies: n each of cos W^j,
+ * -sin W^j, then the same for W^2j and W^3j. One array per factor lets every
+ * compiler load consecutive butterflies as a vector; Clang does badly with a
+ * step between them. The common sizes have a table each. Other sizes and later
+ * stages need a subset of the longest one's angles and step through that.
  * Read-only once built, so every handle shares them. */
-#define TW_LONG 128 /* butterflies */
+#define TW_LONG  128 /* butterflies of 512 points */
+#define TW_SHORT 16  /* 64 points */
+#ifndef FAAD_DISABLE_DAB
+#define TW_DAB   8   /* 32 points */
+#else
+#define TW_DAB   0
+#endif
 
 #ifdef FAAC_CONST_TABLES
 
-/* The three factors of butterfly j of n */
-#define TWIDDLE(j, n) (fftfloat)CT_COSQ((double)(j) / (n)), (fftfloat)-CT_SINQ((double)(j) / (n))
-#define TWIDDLES(j, n) TWIDDLE(j, n), TWIDDLE(2 * (j), n), TWIDDLE(3 * (j), n)
-#define TWIDDLES_128(j) TWIDDLES(j, 128)
+/* TW_N is the number of butterflies where these expand. */
+#define TW_COS1(j) (fftfloat)CT_COSQ((double)(j) / TW_N)
+#define TW_SIN1(j) (fftfloat)-CT_SINQ((double)(j) / TW_N)
+#define TW_COS2(j) TW_COS1(2 * (j))
+#define TW_SIN2(j) TW_SIN1(2 * (j))
+#define TW_COS3(j) TW_COS1(3 * (j))
+#define TW_SIN3(j) TW_SIN1(3 * (j))
+#define TW_STAGE(rep) \
+    rep(TW_COS1, 0), rep(TW_SIN1, 0), rep(TW_COS2, 0), rep(TW_SIN2, 0), rep(TW_COS3, 0), rep(TW_SIN3, 0)
 
-static const fftfloat twiddles[6 * TW_LONG] = { CT_REP128(TWIDDLES_128, 0) };
+static const fftfloat twiddles[6 * (TW_LONG + TW_SHORT + TW_DAB)] = {
+#define TW_N TW_LONG
+    TW_STAGE(CT_REP128),
+#undef TW_N
+#define TW_N TW_SHORT
+    TW_STAGE(CT_REP16),
+#undef TW_N
+#ifndef FAAD_DISABLE_DAB
+#define TW_N TW_DAB
+    TW_STAGE(CT_REP8),
+#undef TW_N
+#endif
+};
 
 static void build_twiddles(void) {}
 
 #else
 
-static fftfloat twiddles[6 * TW_LONG];
+static fftfloat twiddles[6 * (TW_LONG + TW_SHORT + TW_DAB)];
 
 static void build_twiddles(void)
 {
     fftfloat *tw = twiddles;
-    int i, m;
+    int n, m, j;
 
-    /* W_n^(m*i) = exp(-2*pi*i*m/n) */
-    for (m = 1; m <= 3; m++, tw += 2)
+    for (n = TW_LONG; n; n = n == TW_LONG ? TW_SHORT : n == TW_SHORT ? TW_DAB : 0)
     {
-        for (i = 0; i < TW_LONG; i++)
+        for (m = 1; m <= 3; m++, tw += n)
         {
-            double theta = 2.0 * M_PI_DOUBLE * (double)(m * i) / (double)(4 * TW_LONG);
-            tw[6 * i] = (fftfloat)cos(theta);
-            tw[6 * i + 1] = (fftfloat)-sin(theta);
+            /* W^(m*j) = exp(-2*pi*i*m*j/4n) */
+            for (j = 0; j < n; j++, tw++)
+            {
+                double theta = 2.0 * M_PI_DOUBLE * (double)(m * j) / (double)(4 * n);
+                tw[0] = (fftfloat)cos(theta);
+                tw[n] = (fftfloat)-sin(theta);
+            }
         }
     }
 }

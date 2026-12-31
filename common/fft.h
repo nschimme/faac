@@ -37,12 +37,9 @@ typedef float fftfloat;
 /* Builds the process-wide twiddle tables; the caller runs it exactly once. */
 void fft_init(void);
 
-/* Complex FFT of x into y, natural order; x is used as scratch. logm is 5, 6 or 9. */
+/* Complex FFT of x into y, natural order; x is used as scratch. logm is 6, 9,
+ * 5 with DAB+, or any from 3 to 9 with USAC. */
 void fft(float * restrict x, float * restrict y, int logm);
-#ifndef FAAD_DISABLE_USAC
-/* The same for every logm from 3 to 9. */
-void fft_any(float * restrict x, float * restrict y, int logm);
-#endif
 #ifndef FAAD_DISABLE_DAB
 void fft60(float * restrict x, float * restrict y);
 void fft480(float * restrict x, float * restrict y);

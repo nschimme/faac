@@ -57,9 +57,11 @@ int main(void)
     fft_init();
 #ifndef FAAD_DISABLE_USAC
     for (int logm = 3; logm <= 9; logm++)
-        failed |= check("fft_any", 1 << logm, NULL, fft_any, logm);
+        failed |= check("fft", 1 << logm, NULL, fft, logm);
 #endif
+#ifndef FAAD_DISABLE_DAB
     failed |= check("fft", 32, NULL, fft, 5);
+#endif
     failed |= check("fft", 64, NULL, fft, 6);
     failed |= check("fft", 512, NULL, fft, 9);
 #ifndef FAAD_DISABLE_DAB

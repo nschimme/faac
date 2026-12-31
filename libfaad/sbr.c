@@ -183,7 +183,7 @@ static void qmf_analysis_narrow(SBRChannel *ch, const float *in, float out0[32][
             z[i]        = a * c + b * d;
             z[size + i] = b * c - a * d;
         }
-        fft_any(z, w, na == 24 ? 4 : 5);
+        fft(z, w, na == 24 ? 4 : 5);
         for (int i = 128 - size; i > 0; i -= size)
             memcpy(w + i, w + (i < 64 ? 0 : size), sizeof(float) * (size_t)size);
         qmf_analysis_separate(w, part[0], part[1]);

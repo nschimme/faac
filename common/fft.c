@@ -50,17 +50,16 @@ static void radix4_first_stage(
     float * restrict dr,
     float * restrict di,
     int n16,
-    int step)
+    const fftfloat * restrict tw)
 {
     const int n4 = 4 * n16;
-    const fftfloat *tw = twiddles;
     int j;
 
-    for (j = 0; j < n4; j++, tw += step)
+    for (j = 0; j < n4; j++)
     {
-        const float c1 = tw[0],     s1 = tw[1];
-        const float c2 = tw[2], s2 = tw[3];
-        const float c3 = tw[4], s3 = tw[5];
+        const float c1 = tw[j],          s1 = tw[j + n4];
+        const float c2 = tw[j + 2 * n4], s2 = tw[j + 3 * n4];
+        const float c3 = tw[j + 4 * n4], s3 = tw[j + 5 * n4];
         float * restrict o = dr + 4 * j;
         float * restrict p = di + 4 * j;
 
@@ -86,7 +85,7 @@ static void radix4_first_stage(
     }
 }
 
-/* B butterflies sharing one twiddle: element c of each of the four input
+/* B butterflies sharing one twiddle of the longest table: element c of each of the four input
  * quarters to element c of each of the four output runs. A restrict pointer
  * per output run tells the vectorizer the runs can't overlap. */
 static inline void radix4_butterflies(
@@ -98,9 +97,9 @@ static inline void radix4_butterflies(
     int B,
     const fftfloat * restrict tw)
 {
-    const float c1 = tw[0], s1 = tw[1];
-    const float c2 = tw[2], s2 = tw[3];
-    const float c3 = tw[4], s3 = tw[5];
+    const float c1 = tw[0],           s1 = tw[TW_LONG];
+    const float c2 = tw[2 * TW_LONG], s2 = tw[3 * TW_LONG];
+    const float c3 = tw[4 * TW_LONG], s3 = tw[5 * TW_LONG];
     int c;
 
     for (c = 0; c < B; c++)
@@ -173,13 +172,28 @@ void fft(float * restrict x, float * restrict y, int logm)
 {
     int n = 1 << logm;
     int n4 = n >> 2;
-    int step = 6 * (TW_LONG / n4); /* between the twiddles of two butterflies */
+    int step = TW_LONG / n4; /* between the twiddles of two butterflies */
     float *src = y, *dst = x;
     int B4;
 
-    /* Stages ping-pong x -> y -> x ...; both sizes take an odd number of
-     * them, so the result lands in y. */
-    radix4_first_stage(x, x + n, y, y + n, n4 >> 2, step);
+#ifndef FAAD_DISABLE_USAC
+    /* xHE-AAC needs more sizes, which have no table of their own */
+    if (n4 != TW_LONG && n4 != TW_SHORT && n4 != TW_DAB)
+    {
+        int j;
+        for (j = 0; j < n4; j++)
+        {
+            float *o = y + 4 * j, *p = o + n;
+            radix4_butterflies(x + j, x + n + j, n4, o, p, o + 1, p + 1,
+                               o + 2, p + 2, o + 3, p + 3, 1, twiddles + j * step);
+        }
+    }
+    else
+#endif
+        radix4_first_stage(x, x + n, y, y + n, n4 >> 2,
+                           twiddles + 6 * (n4 == TW_LONG ? 0 : n4 == TW_SHORT ? TW_LONG : TW_LONG + TW_SHORT));
+
+    /* The stages ping-pong x -> y -> x ... */
     for (B4 = 1; 4 * B4 <= n4; B4 *= 4)
     {
         float *t;
@@ -189,44 +203,17 @@ void fft(float * restrict x, float * restrict y, int logm)
     /* Odd logm stops at 4*B4 = n/2 sub-transforms of length 2, whose two
      * elements sit n/2 apart: one radix-2 stage pairs them. */
     if (4 * B4 < n)
-        radix2_stage(x, x + n, x + n / 2, x + n + n / 2,
-                     y, y + n, y + n / 2, y + n + n / 2, 4 * B4);
-}
-
-#ifndef FAAD_DISABLE_USAC
-/* The sizes that fft() does not take: 8 points are too few for its first
- * stage, and the others may end in x. */
-void fft_any(float * restrict x, float * restrict y, int logm)
-{
-    int n = 1 << logm;
-    int n4 = n >> 2;
-    int step = 6 * (TW_LONG / n4);
-    float *src = y, *dst = x;
-    int B4;
-
-    if (n4 >= 4)
-        radix4_first_stage(x, x + n, y, y + n, n4 >> 2, step);
-    else
-        for (int j = 0; j < n4; j++) {
-            float *o = y + 4 * j, *p = o + n;
-            radix4_butterflies(x + j, x + n + j, n4, o, p, o + 1, p + 1,
-                               o + 2, p + 2, o + 3, p + 3, 1, twiddles + j * step);
-        }
-    for (B4 = 1; 4 * B4 <= n4; B4 *= 4)
     {
-        float *t;
-        radix4_stage(src, src + n, dst, dst + n, n4, B4, step);
-        t = src; src = dst; dst = t;
-    }
-    if (4 * B4 < n) {
         radix2_stage(src, src + n, src + n / 2, src + n + n / 2,
                      dst, dst + n, dst + n / 2, dst + n + n / 2, 4 * B4);
         src = dst;
     }
+#ifndef FAAD_DISABLE_USAC
+    /* 5, 6 and 9 take an odd number of stages and end in y, some others in x */
     if (src != y)
         memcpy(y, src, 2 * (size_t)n * sizeof(*y));
-}
 #endif
+}
 
 #ifndef FAAD_DISABLE_DAB
 static inline void dft3(float r0, float i0, float r1, float i1, float r2, float i2,

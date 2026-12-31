@@ -72,7 +72,7 @@ Unreleased
 	* Loud attacks in 7.1 at a very high VBR quality no longer end the encode
 	  with an error
 	* The lookup tables of libfaad take 9 KB less static RAM, and those of
-	  libfaac 2 KB less
+	  libfaac 1 KB less
 	* The build option const-tables stores the lookup tables of libfaac and
 	  libfaad as constant data, for microcontrollers with little RAM. libfaad
 	  then takes 32 to 60 KB less static RAM and 18 to 38 KB more flash,

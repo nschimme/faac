@@ -24,7 +24,6 @@
 #define COMMON_CAT(prefix, name) COMMON_CAT_IMPL(prefix, name)
 
 #define fft COMMON_CAT(COMMON_PREFIX, fft)
-#define fft_any COMMON_CAT(COMMON_PREFIX, fft_any)
 #define fft_init COMMON_CAT(COMMON_PREFIX, fft_init)
 #define num_sfbs_1024 COMMON_CAT(COMMON_PREFIX, num_sfbs_1024)
 #define num_sfbs_128 COMMON_CAT(COMMON_PREFIX, num_sfbs_128)

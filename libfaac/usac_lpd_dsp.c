@@ -255,8 +255,8 @@ static void fft256(const float *turn, float *x, float *y)
         b[n] = re * c + im * s;
         b[HALF + n] = im * c - re * s;
     }
-    fft_any(a, t, 7);
-    fft_any(b, x, 7);
+    fft(a, t, 7);
+    fft(b, x, 7);
     for (int k = 0; k < HALF; k++) {
         y[2 * k] = t[k];
         y[2 * k + 1] = x[k];
@@ -280,7 +280,7 @@ void SpeechTransform(const float *turn, float *x, int len)
     if (len == 512)
         fft256(turn, in, out);
     else
-        fft_any(in, out, len == 256 ? 7 : 6);
+        fft(in, out, len == 256 ? 7 : 6);
     for (int k = 0; k < half; k++) {
         int at = (4 * k + 1) * step;
         float c = turn[at], s = turn[TURN - at], re = out[k], im = out[half + k];

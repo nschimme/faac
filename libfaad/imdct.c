@@ -182,7 +182,7 @@ void imdct_cosine(const float * restrict in, float * restrict buf, int M)
         usac_rotate(&r);
     }
     for (int i = 0; i < runs; i++)
-        fft_any(buf + 2 * m * i, w + 2 * m * i, logm);
+        fft(buf + 2 * m * i, w + 2 * m * i, logm);
 
     r = first;
     for (int k = 0; k < K; k++) {
