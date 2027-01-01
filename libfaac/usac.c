@@ -51,8 +51,9 @@
 #define USAC_FEW_GROUPS_BITRATE 12000
 #define USAC_SBR_MAX_QUANTQUAL  75
 #define USAC_SBR_MIN_SAMPLE_RATE 32000
-/* Above this rate speech frames have no use for the bits. */
+/* Above 32 kbit/s speech frames only pay in mixed CBR, up to 40 kbit/s. */
 #define USAC_SPEECH_MAX_BITRATE 32000
+#define USAC_SPEECH_MIXED_MAX_BITRATE 40000
 
 /* Between these rates a pair whose quality rate control has to press below
  * the first level gets a lower crossover, until it is back above the second.
@@ -117,9 +118,10 @@ int UsacInit(faacEncStruct *h)
     if (!h->usac)
         return -1;
     memset(h->usac, 0, size);
-    if (h->numChannels == 1 && !sbr && cfg->bitRate && cfg->bitRate <= USAC_SPEECH_MAX_BITRATE && h->sampleRate >= USAC_SPEECH_MIN_RATE
+    bool mixed = h->sampleRate > USAC_SPEECH_PULSE_RATE;
+    unsigned long speechMax = mixed && cfg->rateControl == RATE_CBR ? USAC_SPEECH_MIXED_MAX_BITRATE : USAC_SPEECH_MAX_BITRATE;
+    if (h->numChannels == 1 && !sbr && cfg->bitRate && cfg->bitRate <= speechMax && h->sampleRate >= USAC_SPEECH_MIN_RATE
         && h->sampleRate <= USAC_SPEECH_MAX_RATE) {
-        bool mixed = h->sampleRate > USAC_SPEECH_PULSE_RATE;
         UsacSpeech *speech = h->usac->speech = (UsacSpeech *)AllocMemory(sizeof(UsacSpeech));
         if (!speech)
             return -1;

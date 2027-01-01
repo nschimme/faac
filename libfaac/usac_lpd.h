@@ -113,9 +113,13 @@ typedef struct UsacSpeech {
     bool talking;                       /* the last active frame became one */
     bool before, now, next;             /* kinds of the frames around */
     bool mixed;                         /* transform blocks next to pulses */
+    bool started;                       /* level history initialized after leading silence */
     int shift;                          /* what the rate adds to the shortest lag */
-    float loudest, quietest, level;     /* of the source, in dB */
+    int frames, active, voiced;         /* frames since onset, active frames, voiced frames */
+    float loudest, level;               /* of the source, in dB */
     float swing;                        /* smoothed change of level between frames */
+    float pause;                        /* smoothed share of frames far below peak */
+    float lagMean, lagVar;              /* smoothed mean and variance of pitch lag */
     float sent, lost;                   /* smoothed energies of source and error */
     UsacSpeechState state;              /* after the last frame decided on */
     bool plain;                         /* nothing corrects this frame after a transform block */

@@ -649,10 +649,11 @@ typedef struct {
     float loudness, sample_peak;    /* 0: the default */
 } Mode;
 
-static void encode_checked(const Mode *m, const int16_t *pcm, uint32_t frames, bool rewrite)
+static int encode_checked(const Mode *m, const int16_t *pcm, uint32_t frames, bool rewrite)
 {
     if (m->channels > MAX_CHANNELS)
-        return;
+        return 0;
+    int speech_frames = 0;
     static uint8_t out[FRAME_BYTES * 2];
     faac_params par;
     faac_encoder *enc = NULL;
@@ -716,6 +717,8 @@ static void encode_checked(const Mode *m, const int16_t *pcm, uint32_t frames, b
             continue;
         int last = p.gain;
         check_frame(&p, h, out, got);
+        if (h->usac->speech && h->usac->speech->now)
+            speech_frames++;
         /* a reservoir makes the encoder itself write some again, smaller */
         if (rewrite && m->rc != FAAC_RC_CBR && h->usac->frame % 7 < 2)
             check_rewrite(h, &rc, quality, last, out, got);
@@ -726,6 +729,7 @@ static void encode_checked(const Mode *m, const int16_t *pcm, uint32_t frames, b
         fprintf(stderr, "%d Hz, %d channels, %d kbit/s, frame %u\n", m->rate, m->channels, m->kbps, h->usac->frame - 1);
     FT_REQUIRE(!ft_failures);
     FT_REQUIRE(faac_encoder_close(&enc) == FAAC_OK);
+    return speech_frames;
 }
 
 /* Bytes for 40 frames of noise, once the encoder has settled. */
@@ -840,7 +844,8 @@ static void test_speech_attack(void)
     static int16_t pcm[FRAME_LEN];
     faac_params par;
     faac_encoder *enc = NULL;
-    uint32_t rng = 5, got = 0;
+    uint32_t got = 0;
+    double phase = 0.0, y = 0.0;
     int starts = 0;
 
     FT_REQUIRE(faac_params_init(&par, sizeof(par)) == FAAC_OK);
@@ -854,8 +859,17 @@ static void test_speech_attack(void)
     const UsacEncoder *u = ((faacEncStruct *)enc)->usac;
     for (int frame = 0; frame < FRAMES; frame++) {
         for (int k = 0; k < FRAME_LEN; k++) {
-            int level = (frame * FRAME_LEN + k) % PERIOD < LOUD ? 8000 : 10;
-            pcm[k] = (int16_t)((int)(ft_rand(&rng) % (uint32_t)(2 * level + 1)) - level);
+            int pos = (frame * FRAME_LEN + k) % PERIOD;
+            double t = (double)(frame * FRAME_LEN + k) / 24000.0;
+            double pulse = pos == 0 ? 1.0 : 0.0;
+            phase += (130.0 + 30.0 * sin(2.0 * 3.14159265 * 0.8 * t)) / 24000.0;
+            if (phase >= 1.0) {
+                phase -= 1.0;
+                pulse = 1.0;
+            }
+            y = 0.65 * y + pulse;
+            float amp = pos < LOUD ? (pos < FRAME_LEN || (pos / FRAME_LEN) % 2 == 0 ? 8000.0f : 1200.0f) : 10.0f;
+            pcm[k] = (int16_t)lrintf(amp * (float)y);
         }
         FT_REQUIRE(faac_encoder_encode(enc, pcm, FRAME_LEN, out, sizeof(out), &got) == FAAC_OK);
         if (!got || !u->speech->now)
@@ -864,11 +878,86 @@ static void test_speech_attack(void)
         int from = (int)(u->frame - 1) * FRAME_LEN - FRAME_LEN / 2, at = PERIOD - 1 - (from + PERIOD - 1) % PERIOD;
         if (at < SUB || at >= FRAME_LEN)
             continue;
-        int kinds = u->speech->data[u->speech->slot][0] & 31;
-        FT_CHECK(kinds < 16 && !(kinds >> (at / QUARTER) & 1));
+        int kinds = u->speech->data[u->speech->slot][0] & 31, q = at / QUARTER;
+        int is_block = kinds < 16 ? (kinds >> q & 1)
+            : kinds < 20 ? (q < 2 ? 1 : (kinds - 16) >> (q - 2) & 1)
+            : kinds < 24 ? (q < 2 ? (kinds - 20) >> q & 1 : 1) : 1;
+        FT_CHECK(!is_block);
         starts++;
     }
     FT_CHECK(starts > 5);
+    FT_REQUIRE(faac_encoder_close(&enc) == FAAC_OK);
+}
+
+static void fill_voiced_speech(int16_t *pcm, int frames)
+{
+    double phase = 0.0, y = 0.0;
+    for (int frame = 0; frame < frames; frame++) {
+        int active = (frame % 8) < 5;
+        for (int k = 0; k < FRAME_LEN; k++) {
+            double t = (double)(frame * FRAME_LEN + k) / 24000.0;
+            double pulse = 0.0;
+            phase += (130.0 + 30.0 * sin(2.0 * 3.14159265 * 0.8 * t)) / 24000.0;
+            if (phase >= 1.0) {
+                phase -= 1.0;
+                pulse = 1.0;
+            }
+            y = 0.65 * y + pulse;
+            float env = 0.15f + 0.85f * fabsf(sinf(3.14159265f * (float)t / 0.22f));
+            pcm[frame * FRAME_LEN + k] = active ? (int16_t)lrintf(8000.0f * env * (float)y) : 0;
+        }
+    }
+}
+
+/* Wide-ranging tonal music with pauses does not trigger speech frames, while a
+ * moving-pitch voiced pulse train with pauses does. */
+static void test_speech_music_guard(void)
+{
+    enum { FRAMES = 160 };
+    static uint8_t out[FRAME_BYTES];
+    static int16_t pcm[FRAME_LEN];
+    faac_params par;
+    faac_encoder *enc = NULL;
+    uint32_t got = 0;
+    int speech_frames = 0;
+
+    FT_REQUIRE(faac_params_init(&par, sizeof(par)) == FAAC_OK);
+    par.sample_rate = 24000;
+    par.channels = 1;
+    par.object_type = FAAC_OBJ_XHE_AAC;
+    par.bit_rate = 28000;
+    par.rate_control = FAAC_RC_CBR;
+    par.stream_format = FAAC_STREAM_RAW;
+    par.input_format = FAAC_INPUT_16BIT;
+    FT_REQUIRE(faac_encoder_open(&par, &enc) == FAAC_OK);
+    const UsacEncoder *u = ((faacEncStruct *)enc)->usac;
+    for (int frame = 0; frame < FRAMES; frame++) {
+        int active = (frame % 8) < 5;
+        float freq = (frame / 8) & 1 ? 110.0f : 440.0f;
+        for (int k = 0; k < FRAME_LEN; k++) {
+            float t = (float)(frame * FRAME_LEN + k) / 24000.0f;
+            pcm[k] = active ? (int16_t)lrintf(12000.0f * sinf(2.0f * 3.14159265f * freq * t)) : 0;
+        }
+        FT_REQUIRE(faac_encoder_encode(enc, pcm, FRAME_LEN, out, sizeof(out), &got) == FAAC_OK);
+        if (got && u->speech->now)
+            speech_frames++;
+    }
+    FT_CHECK_INT(speech_frames, 0);
+    FT_REQUIRE(faac_encoder_close(&enc) == FAAC_OK);
+
+    speech_frames = 0;
+    int16_t *voiced = calloc(FRAMES * FRAME_LEN, sizeof(*voiced));
+    FT_REQUIRE(voiced);
+    fill_voiced_speech(voiced, FRAMES);
+    FT_REQUIRE(faac_encoder_open(&par, &enc) == FAAC_OK);
+    u = ((faacEncStruct *)enc)->usac;
+    for (int frame = 0; frame < FRAMES; frame++) {
+        FT_REQUIRE(faac_encoder_encode(enc, voiced + frame * FRAME_LEN, FRAME_LEN, out, sizeof(out), &got) == FAAC_OK);
+        if (got && u->speech->now)
+            speech_frames++;
+    }
+    free(voiced);
+    FT_CHECK(speech_frames > 10);
     FT_REQUIRE(faac_encoder_close(&enc) == FAAC_OK);
 }
 
@@ -1244,6 +1333,7 @@ int main(void)
     test_dither();
     test_speech_attack();
     test_speech_onset();
+    test_speech_music_guard();
 #if FAAC_ENCODER_SBR
     test_attack_grid();
 #endif
@@ -1344,6 +1434,46 @@ int main(void)
         FT_REQUIRE(faac_encoder_open(&par, &enc) == FAAC_OK);
         FT_CHECK_INT(IsSBR(((faacEncStruct *)enc)->config.aacObjectType), FAAC_ENCODER_SBR && !(i & 1));
         FT_REQUIRE(faac_encoder_close(&enc) == FAAC_OK);
+    }
+
+    /* Speech frames stop at 32 kbit/s, except mixed CBR up to 40 kbit/s. */
+    static const struct { int rate, channels, kbps; enum faac_rate_control rc; int quality; bool want; } speech_limits[] = {
+        {16000, 1, 32, FAAC_RC_ABR, 0, true},  {16000, 1, 32, FAAC_RC_CBR, 0, true},
+        {16000, 1, 34, FAAC_RC_CBR, 0, false},
+        {22050, 1, 32, FAAC_RC_ABR, 0, true},  {22050, 1, 34, FAAC_RC_ABR, 0, false},
+        {22050, 1, 40, FAAC_RC_CBR, 0, true},  {22050, 1, 42, FAAC_RC_CBR, 0, false},
+        {24000, 1, 32, FAAC_RC_ABR, 0, true},  {24000, 1, 34, FAAC_RC_ABR, 0, false},
+        {24000, 1, 40, FAAC_RC_CBR, 0, true},  {24000, 1, 42, FAAC_RC_CBR, 0, false},
+        {32000, 1, 32, FAAC_RC_CBR, 0, false}, {24000, 2, 32, FAAC_RC_CBR, 0, false},
+        {24000, 1, 0, FAAC_RC_VBR, 60, false},
+    };
+    for (size_t i = 0; i < sizeof(speech_limits) / sizeof(speech_limits[0]); i++) {
+        faac_params par;
+        faac_encoder *enc = NULL;
+        if (speech_limits[i].channels > MAX_CHANNELS)
+            continue;
+        FT_REQUIRE(faac_params_init(&par, sizeof(par)) == FAAC_OK);
+        par.sample_rate = (uint32_t)speech_limits[i].rate;
+        par.channels = (uint32_t)speech_limits[i].channels;
+        par.object_type = FAAC_OBJ_XHE_AAC;
+        par.rate_control = speech_limits[i].rc;
+        if (speech_limits[i].rc == FAAC_RC_VBR)
+            par.quality = (uint32_t)speech_limits[i].quality;
+        else
+            par.bit_rate = 1000u * (uint32_t)speech_limits[i].kbps;
+        par.stream_format = FAAC_STREAM_RAW;
+        par.input_format = FAAC_INPUT_16BIT;
+        FT_REQUIRE(faac_encoder_open(&par, &enc) == FAAC_OK);
+        FT_CHECK_INT(((faacEncStruct *)enc)->usac->speech != NULL, speech_limits[i].want);
+        FT_REQUIRE(faac_encoder_close(&enc) == FAAC_OK);
+    }
+    {
+        enum { SPEECH_FRAMES = 96 * FRAME_LEN };
+        int16_t *speech = calloc(SPEECH_FRAMES, sizeof(*speech));
+        FT_REQUIRE(speech);
+        fill_voiced_speech(speech, 96);
+        FT_CHECK(encode_checked(&(Mode){24000, 1, 40, FAAC_RC_CBR, 0, FAAC_DRC_OFF, 0, 0}, speech, SPEECH_FRAMES, false) > 10);
+        free(speech);
     }
 
     /* What the format has no room for is refused, and more than stereo, which players refuse. */
