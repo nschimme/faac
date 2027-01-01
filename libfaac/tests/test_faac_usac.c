@@ -840,7 +840,8 @@ static void test_speech_attack(void)
     static int16_t pcm[FRAME_LEN];
     faac_params par;
     faac_encoder *enc = NULL;
-    uint32_t rng = 5, got = 0;
+    uint32_t got = 0;
+    double phase = 0.0, y = 0.0;
     int starts = 0;
 
     FT_REQUIRE(faac_params_init(&par, sizeof(par)) == FAAC_OK);
@@ -854,8 +855,17 @@ static void test_speech_attack(void)
     const UsacEncoder *u = ((faacEncStruct *)enc)->usac;
     for (int frame = 0; frame < FRAMES; frame++) {
         for (int k = 0; k < FRAME_LEN; k++) {
-            int level = (frame * FRAME_LEN + k) % PERIOD < LOUD ? 8000 : 10;
-            pcm[k] = (int16_t)((int)(ft_rand(&rng) % (uint32_t)(2 * level + 1)) - level);
+            int pos = (frame * FRAME_LEN + k) % PERIOD;
+            double t = (double)(frame * FRAME_LEN + k) / 24000.0;
+            double pulse = pos == 0 ? 1.0 : 0.0;
+            phase += (130.0 + 30.0 * sin(2.0 * 3.14159265 * 0.8 * t)) / 24000.0;
+            if (phase >= 1.0) {
+                phase -= 1.0;
+                pulse = 1.0;
+            }
+            y = 0.65 * y + pulse;
+            float amp = pos < LOUD ? (pos < FRAME_LEN || (pos / FRAME_LEN) % 2 == 0 ? 8000.0f : 1200.0f) : 10.0f;
+            pcm[k] = (int16_t)lrintf(amp * (float)y);
         }
         FT_REQUIRE(faac_encoder_encode(enc, pcm, FRAME_LEN, out, sizeof(out), &got) == FAAC_OK);
         if (!got || !u->speech->now)
@@ -864,11 +874,76 @@ static void test_speech_attack(void)
         int from = (int)(u->frame - 1) * FRAME_LEN - FRAME_LEN / 2, at = PERIOD - 1 - (from + PERIOD - 1) % PERIOD;
         if (at < SUB || at >= FRAME_LEN)
             continue;
-        int kinds = u->speech->data[u->speech->slot][0] & 31;
-        FT_CHECK(kinds < 16 && !(kinds >> (at / QUARTER) & 1));
+        int kinds = u->speech->data[u->speech->slot][0] & 31, q = at / QUARTER;
+        int is_block = kinds < 16 ? (kinds >> q & 1)
+            : kinds < 20 ? (q < 2 ? 1 : (kinds - 16) >> (q - 2) & 1)
+            : kinds < 24 ? (q < 2 ? (kinds - 20) >> q & 1 : 1) : 1;
+        FT_CHECK(!is_block);
         starts++;
     }
     FT_CHECK(starts > 5);
+    FT_REQUIRE(faac_encoder_close(&enc) == FAAC_OK);
+}
+
+/* Wide-ranging tonal music with pauses does not trigger speech frames, while a
+ * moving-pitch voiced pulse train with pauses does. */
+static void test_speech_music_guard(void)
+{
+    enum { FRAMES = 160 };
+    static uint8_t out[FRAME_BYTES];
+    static int16_t pcm[FRAME_LEN];
+    faac_params par;
+    faac_encoder *enc = NULL;
+    uint32_t got = 0;
+    int speech_frames = 0;
+
+    FT_REQUIRE(faac_params_init(&par, sizeof(par)) == FAAC_OK);
+    par.sample_rate = 24000;
+    par.channels = 1;
+    par.object_type = FAAC_OBJ_XHE_AAC;
+    par.bit_rate = 28000;
+    par.rate_control = FAAC_RC_CBR;
+    par.stream_format = FAAC_STREAM_RAW;
+    par.input_format = FAAC_INPUT_16BIT;
+    FT_REQUIRE(faac_encoder_open(&par, &enc) == FAAC_OK);
+    const UsacEncoder *u = ((faacEncStruct *)enc)->usac;
+    for (int frame = 0; frame < FRAMES; frame++) {
+        int active = (frame % 8) < 5;
+        float freq = (frame / 8) & 1 ? 110.0f : 440.0f;
+        for (int k = 0; k < FRAME_LEN; k++) {
+            float t = (float)(frame * FRAME_LEN + k) / 24000.0f;
+            pcm[k] = active ? (int16_t)lrintf(12000.0f * sinf(2.0f * 3.14159265f * freq * t)) : 0;
+        }
+        FT_REQUIRE(faac_encoder_encode(enc, pcm, FRAME_LEN, out, sizeof(out), &got) == FAAC_OK);
+        if (got && u->speech->now)
+            speech_frames++;
+    }
+    FT_CHECK_INT(speech_frames, 0);
+    FT_REQUIRE(faac_encoder_close(&enc) == FAAC_OK);
+
+    speech_frames = 0;
+    double phase = 0.0, y = 0.0;
+    FT_REQUIRE(faac_encoder_open(&par, &enc) == FAAC_OK);
+    u = ((faacEncStruct *)enc)->usac;
+    for (int frame = 0; frame < FRAMES; frame++) {
+        int active = (frame % 8) < 5;
+        for (int k = 0; k < FRAME_LEN; k++) {
+            double t = (double)(frame * FRAME_LEN + k) / 24000.0;
+            double pulse = 0.0;
+            phase += (130.0 + 30.0 * sin(2.0 * 3.14159265 * 0.8 * t)) / 24000.0;
+            if (phase >= 1.0) {
+                phase -= 1.0;
+                pulse = 1.0;
+            }
+            y = 0.65 * y + pulse;
+            float env = 0.15f + 0.85f * fabsf(sinf(3.14159265f * (float)t / 0.22f));
+            pcm[k] = active ? (int16_t)lrintf(8000.0f * env * (float)y) : 0;
+        }
+        FT_REQUIRE(faac_encoder_encode(enc, pcm, FRAME_LEN, out, sizeof(out), &got) == FAAC_OK);
+        if (got && u->speech->now)
+            speech_frames++;
+    }
+    FT_CHECK(speech_frames > 10);
     FT_REQUIRE(faac_encoder_close(&enc) == FAAC_OK);
 }
 
@@ -1244,6 +1319,7 @@ int main(void)
     test_dither();
     test_speech_attack();
     test_speech_onset();
+    test_speech_music_guard();
 #if FAAC_ENCODER_SBR
     test_attack_grid();
 #endif

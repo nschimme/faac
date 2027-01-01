@@ -1505,11 +1505,54 @@ static void try_speech(faacEncStruct *h, UsacSpeech *sp, bool brief, float energ
     }
 }
 
+/* Running mean over the first cap samples, then exponential smoothing. */
+static void track_n(float *mean, float value, int n, int cap)
+{
+    *mean += (value - *mean) / (float)min(n, cap);
+}
+
+/* Tracks mean and variance of the dominant pitch lag on a 4x-decimated frame. */
+static void update_pitch_cv(UsacSpeech *sp, const float *current, const float *ahead, int sampleRate)
+{
+    enum { DEC_LEN = 256, MAX_LAG = 128 };
+    _Static_assert(DEC_LEN == QUARTER && BEFORE == 4 * (DEC_LEN / 2) && FRAME_LEN == 4 * DEC_LEN,
+                   "4x decimation splits at BEFORE");
+    float dec[DEC_LEN], mean = 0.0f;
+    const float *src[2] = { current + BEFORE, ahead };
+    int lagLo = max(2, sampleRate / 1600), lagHi = min(MAX_LAG, sampleRate / 240), bestLag = 0;
+
+    for (int k = 0; k < DEC_LEN; k++) {
+        const float *s = src[k >= DEC_LEN / 2] + 4 * (k & (DEC_LEN / 2 - 1));
+        mean += dec[k] = 0.25f * (s[0] + s[1] + s[2] + s[3]);
+    }
+    mean *= 1.0f / (float)DEC_LEN;
+    for (int k = 0; k < DEC_LEN; k++)
+        dec[k] -= mean;
+    float energy = SpeechDot(dec, dec, QUARTER);
+    if (energy <= 1e-3f)
+        return;
+    float best = 0.35f * energy;
+    for (int lag = lagLo; lag <= lagHi; lag++) {
+        float cc = SpeechDot(dec, dec + lag, DEC_LEN - lag);
+        if (cc > best) {
+            best = cc;
+            bestLag = lag;
+        }
+    }
+    if (bestLag) {
+        float lag = (float)bestLag, dm = lag - sp->lagMean;
+        sp->voiced++;
+        track_n(&sp->lagMean, lag, sp->voiced, 16);
+        if (sp->voiced > 1)
+            track_n(&sp->lagVar, dm * (lag - sp->lagMean), sp->voiced, 16);
+    }
+}
+
 void UsacSpeechPlan(faacEncStruct *h, CoderInfo *ci)
 {
     /* Normal frames make better use of a larger budget than speech frames do. An
      * average bitrate keeps one up on what pauses save; a reservoir only lends. */
-    enum { MAX_PULSE_BUDGET = 2000, MAX_MIXED_BUDGET = 2300, MAX_SAVED_BUDGET = 1700 };
+    enum { MAX_PULSE_BUDGET = 2000, MAX_MIXED_BUDGET = 2300, MAX_SAVED_BUDGET = 1700, MIN_VOICED = 4 };
     /* a filter that a half does without adds its bits */
     _Static_assert(MAX_MIXED_BUDGET + 8 * 48 <= 8 * USAC_SPEECH_HALF_BYTES, "half frames must fit");
     UsacSpeech *sp = h->usac->speech;
@@ -1541,8 +1584,6 @@ void UsacSpeechPlan(faacEncStruct *h, CoderInfo *ci)
 
     float energy = SpeechDot(current + BEFORE, current + BEFORE, FRAME_LEN - BEFORE) + SpeechDot(ahead, ahead, BEFORE);
     float level = 10.0f * log10f(energy / FRAME_LEN + 1e-3f);
-    sp->loudest = fmaxf(sp->loudest - 0.1f, level);
-    sp->quietest = fmaxf(fminf(sp->quietest + 0.15f, level), sp->loudest - 50.0f);
 
     int limit = AAC_MAX_BITS_PER_CH, budget = rc->frameBudget;
     if (rc->resMean) {
@@ -1555,18 +1596,44 @@ void UsacSpeechPlan(faacEncStruct *h, CoderInfo *ci)
     if (h->config.maxBitRate)
         limit = min(limit, (int)((unsigned long long)h->config.maxBitRate * FRAME_LEN / h->sampleRate));
 
-    /* Pauses cost a normal frame next to nothing. But if speech sets in right
-     * after one, the overlap of the two would spread it into the pause. */
-    float onset = 10.0f * log10f(SpeechDot(ahead + BEFORE, ahead + BEFORE, SLOPE) / SLOPE + 1e-3f);
-    float loud = onset > level + 15.0f ? onset : level;
-    if (sp->mixed ? loud > max(0.0f, sp->loudest - 50.0f) : loud > max(20.0f, sp->loudest - 30.0f)) {
-        track(&sp->swing, fminf(fabsf(level - sp->level), 15.0f));
-        bool likely = sp->swing > (sp->talking ? 4.0f : 4.5f) && budget < MAX_PULSE_BUDGET;
-        /* Blocks match music as well as speech, so their error tells nothing.
-         * But little music has pauses as deep, and a level that changes as much. */
+    /* Mixed mode (22.05/24 kHz) uses leading-silence warmup, pause share, and
+     * pitch-lag stability; 16 kHz pulse mode keeps the lighter level/SNR gate. */
+    if (sp->mixed && !sp->started) {
+        if (level > 20.0f) {
+            sp->started = true;
+            sp->frames = sp->active = 1;
+            sp->loudest = level;
+            sp->swing = 4.5f;
+        }
+    } else {
+        sp->loudest = fmaxf(sp->loudest - 0.1f, level);
+        /* Pauses cost a normal frame next to nothing. But if speech sets in right
+         * after one, the overlap of the two would spread it into the pause. */
+        float onset = 10.0f * log10f(SpeechDot(ahead + BEFORE, ahead + BEFORE, SLOPE) / SLOPE + 1e-3f);
+        float loud = onset > level + 15.0f ? onset : level;
+        bool active = sp->mixed ? loud > max(0.0f, sp->loudest - 50.0f) : loud > max(20.0f, sp->loudest - 30.0f);
+        float delta = fminf(fabsf(level - sp->level), 15.0f);
+        bool likely = false;
+
         if (sp->mixed) {
-            sp->talking = sp->swing > (sp->talking ? 3.5f : 5.5f) && sp->loudest - sp->quietest > (sp->talking ? 40.0f : 45.0f);
-            likely = sp->talking && budget < (rc->resMean ? MAX_MIXED_BUDGET : MAX_SAVED_BUDGET);
+            track_n(&sp->pause, level < sp->loudest - 20.0f ? 1.0f : 0.0f, ++sp->frames, 32);
+            if (level > fmaxf(20.0f, sp->loudest - 30.0f))
+                update_pitch_cv(sp, current, ahead, h->sampleRate);
+            if (active)
+                track_n(&sp->swing, delta, ++sp->active, 16);
+            bool pauseOk = sp->active >= (int)(h->sampleRate / (2 * FRAME_LEN))
+                && sp->pause > (sp->talking ? 0.06f : 0.10f);
+            float lim = 0.35f * sp->lagMean;
+            bool pitchOk = sp->talking || (sp->voiced >= MIN_VOICED && sp->lagVar < lim * lim);
+            if (!pauseOk || !pitchOk) {
+                sp->talking = false;
+            } else if (active) {
+                sp->talking = sp->swing > (sp->talking ? 3.5f : 5.5f);
+                likely = sp->talking && budget < (rc->resMean ? MAX_MIXED_BUDGET : MAX_SAVED_BUDGET);
+            }
+        } else if (active) {
+            track(&sp->swing, delta);
+            likely = sp->swing > (sp->talking ? 4.0f : 4.5f) && budget < MAX_PULSE_BUDGET;
         }
         if (likely)
             try_speech(h, sp, brief, energy, budget, limit);
