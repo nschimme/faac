@@ -267,20 +267,33 @@ static int check_drc(const Mode *modes, size_t count, uint32_t max_channels)
     return dec_lib.flags & FAAD_LIB_UNIDRC || ft_failures ? ft_done() : 77;
 }
 
-/* Hiss that jumps up by 46 dB: what comes before must not get much louder. */
+/* A voiced pulse train with moving pitch and pauses jumping up by 46 dB:
+ * what comes before must not get much louder (measured after warmup). */
 static void check_attacks(int rate, uint32_t bits)
 {
     size_t n = (size_t)rate * SECONDS, period = (size_t)rate / 3 + 37, ms = (size_t)rate / 1000, at = 0;
     float *pcm = calloc(n, sizeof(*pcm));
-    double y = 0.0, best = 0.0, before = 1e-9, source = 1e-9;
-    uint32_t rng = 7;
+    double phase = 0.0, y[2][2] = {{0}}, best = 0.0, before = 1e-9, source = 1e-9;
     Result r;
 
     FT_REQUIRE(pcm);
     for (size_t i = 0; i < n; i++) {
-        double x = ((double)(ft_rand(&rng) % 2001) - 1000.0) / 20000.0;
-        y = 0.9 * y + x;
-        pcm[i] = (float)(y * (i % period < period / 2 ? 0.005 : 1.0));
+        size_t pos = i % period;
+        double t = (double)i / rate, x = 0.0, v = 0.0;
+        phase += (110.0 + 30.0 * sin(5.0 * t)) / rate;
+        if (phase >= 1.0) {
+            phase -= 1.0;
+            x = 1.0;
+        }
+        for (int k = 0; k < 2; k++) {
+            double f = k ? 1500.0 + 600.0 * sin(7.0 * t) : 500.0 + 200.0 * sin(9.0 * t);
+            double rp = 0.97, w = 2.0 * M_PI * f / rate;
+            double out = x + 2.0 * rp * cos(w) * y[k][0] - rp * rp * y[k][1];
+            y[k][1] = y[k][0];
+            y[k][0] = out;
+            v += out;
+        }
+        pcm[i] = (float)(0.08 * v * (pos < period / 2 ? 0.005 : 1.0));
     }
     FT_REQUIRE(run(pcm, rate, 1, FAAC_RC_CBR, bits, FAAC_DRC_OFF, false, &r));
     for (size_t delay = 0; delay <= 4096; delay += 64) {
@@ -292,11 +305,14 @@ static void check_attacks(int rate, uint32_t bits)
             at = delay;
         }
     }
-    for (size_t jump = period / 2; jump + at < r.samples && jump < n; jump += period)
+    for (size_t jump = period / 2; jump + at < r.samples && jump < n; jump += period) {
+        if (jump < (size_t)rate)
+            continue;
         for (size_t i = jump - 6 * ms; i < jump - ms; i++) {
             before += r.pcm[i + at] * r.pcm[i + at];
             source += pcm[i] * pcm[i];
         }
+    }
     fprintf(stderr, "%.1f dB too loud before attacks\n", 10.0 * log10(before / source));
     FT_CHECK(before < 20.0 * source);
     free(r.pcm);
