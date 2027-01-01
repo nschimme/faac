@@ -1,3 +1,30 @@
+Unreleased
+
+	[ Augus ]
+	* Remove unused imports from the tests
+
+	[ Nils Schimmelmann ]
+	* xHE-AAC files from faac play at the first press of play on macOS and iOS,
+	  where they stopped at 0:00, and seeking works there and in Chrome. Files
+	  made with 3.2 have to be encoded again, as remuxing does not fix seeking
+	* xHE-AAC keeps the right channel when the left is silent or much quieter.
+	  It went silent after about a second, or lost quality
+	* Fragmented MP4 files from libfaam, and from faam to a pipe, play in VLC,
+	  which played nothing of them
+	* HE-AAC gains from bitrates of 112 kbit/s and more in stereo. Its core
+	  stopped at 8 kHz before and now codes up to 11.6 kHz, in ABR and CBR
+	* Stereo xHE-AAC near 96 kbit/s keeps more detail in tonal sounds and a
+	  clearer stereo image, in ABR and CBR
+	* xHE-AAC sounds better at the lowest bitrates, about 6 kbit/s in mono and
+	  12 kbit/s in stereo, and no longer overruns them. faac --rate auto now
+	  codes at 32 kHz there
+	* AAC-LC keeps attacks sharper that are wide in the stereo image, in VBR
+	  and at 128 to 160 kbit/s in stereo
+	* AAC-LC at 128 kbit/s in stereo codes more of the treble instead of replacing
+	  it with noise, which could ring, in ABR and CBR
+	* HE-AAC and xHE-AAC blur sounds less that are panned far to one side, above
+	  48 kbit/s in stereo
+
 3.2 (Dec 31, 2026)
 
 	[ norvad0000 ]

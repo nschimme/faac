@@ -55,6 +55,11 @@
 /* HE-v1's gate for -q, which has no bitrate: long windows lose at -q 30
  * (the 24 kbps stereo rung) and win at -q 50 (32 kbps); this is the midpoint. */
 #define HE_SHORT_ONLY_QUANTQUAL 40
+/* Between these rates (bps per channel) LC codes more of the treble instead of
+ * replacing it with noise, which can ring there. Below them it lacks the bits,
+ * and from the upper one on they do more good elsewhere. */
+#define PNS_MID_RATE_MIN 64000
+#define PNS_MID_RATE_MAX 72000
 
 /* Top of the bandwidth curve: widening past it loses at every reachable rate,
  * the band above holds ~0.006% of program energy and sits at the edge of
@@ -364,7 +369,10 @@ int faacEncApplyConfig(faacEncStruct* hEncoder)
             outputRate *= 2;
         hEncoder->aacquantCfg.pnslevel = !config->usePns ? 0 :
             (outputRate <= 16000 && hEncoder->numChannels == 1)
-                ? PNSLEVEL_NARROWBAND_MONO : PNSLEVEL_DEFAULT;
+                ? PNSLEVEL_NARROWBAND_MONO :
+            (!IsSBR(hEncoder->config.aacObjectType)
+             && config->bitRate >= PNS_MID_RATE_MIN && config->bitRate < PNS_MID_RATE_MAX)
+                ? PNSLEVEL_MID_RATE : PNSLEVEL_DEFAULT;
     }
     /* set quantization quality */
     hEncoder->aacquantCfg.quality = config->quantqual;
