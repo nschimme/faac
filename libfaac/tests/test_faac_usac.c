@@ -920,6 +920,7 @@ static const Mode modes[] = {
     {48000, 2, 32, FAAC_RC_CBR, 0, FAAC_DRC_OFF, 0, 0},  {48000, 2, 16, FAAC_RC_CBR, 0, FAAC_DRC_OFF, 0, 0},
     {16000, 1, 16, FAAC_RC_CBR, 0, FAAC_DRC_OFF, 0, 0},  {16000, 1, 28, FAAC_RC_CBR, 0, FAAC_DRC_OFF, 0, 0},
     {32000, 2, 80, FAAC_RC_CBR, 0, FAAC_DRC_OFF, 0, 0},  {24000, 2, 32, FAAC_RC_ABR, 0, FAAC_DRC_OFF, 0, 0},
+    {48000, 1, 6, FAAC_RC_ABR, 0, FAAC_DRC_OFF, 0, 0},
 };
 
 static void test_signal(const int16_t *pcm, uint32_t frames)

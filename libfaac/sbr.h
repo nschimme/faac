@@ -132,6 +132,9 @@ struct BitStream;
  * start. */
 #define SBR_USAC_LOW_START_HZ           6500
 #define SBR_USAC_LOW_START_BPS          28000u
+/* Below this rate of all channels, two envelopes and the coarsest bands leave
+ * more bits for the core, which is a single one there with parametric stereo. */
+#define SBR_USAC_LEAN_BITS_PER_SAMPLE   0.3f
 /* Where a core out of bits stops instead. */
 #define SBR_USAC_STARVED_START_HZ       4400
 /* For a few clear tones, which a copy of lower ones would put out of tune and

@@ -199,6 +199,7 @@ void SbrUpdate(SBRInfo *sbr, unsigned long bitRate)
         : rate_per_ch >= SBR_HIGH_XOVER_BPS);
     sbr->bs_start_freq = (sbr->rich && !high_xover)
                          ? SBR_START_FREQ_RICH : SBR_START_FREQ_DEFAULT;
+    bool lean = false;
     /* In one region a start as low as a starved core's would lose the top. */
     bool twoRegion = sampleRate >= SBR_TWO_REGION_MIN_RATE && sampleRate <= SBR_TWO_REGION_MAX_RATE;
 #if FAAC_ENCODER_USAC
@@ -208,7 +209,8 @@ void SbrUpdate(SBRInfo *sbr, unsigned long bitRate)
             startHz = SBR_USAC_STARVED_START_HZ;
             twoRegion = true;
         }
-        sbr->numEnvFixFix = 4;
+        lean = sbr->rateLimited && (float)bitRate < SBR_USAC_LEAN_BITS_PER_SAMPLE * (float)min(sampleRate, SBR_TWO_REGION_MAX_RATE);
+        sbr->numEnvFixFix = lean ? 2 : 4;
         if (sbr->sparse)
             startHz = SBR_USAC_SPARSE_START_HZ;
         if ((sbr->sparse && sbr->bs_start_freq < SBR_START_FREQ_DEFAULT)
@@ -220,7 +222,7 @@ void SbrUpdate(SBRInfo *sbr, unsigned long bitRate)
 #endif
     /* Log-spaced envelope bands, fewer per octave while bits are scarce:
      * what they save, rate control hands to the core. */
-    sbr->bs_freq_scale = (rate_per_ch >= SBR_FREQ_SCALE_COARSE_BPS) ? 3 : 2;
+    sbr->bs_freq_scale = (lean || rate_per_ch >= SBR_FREQ_SCALE_COARSE_BPS) ? 3 : 2;
     sbr->bs_alter_scale = 0; /* only warps a two-region table; see build_freq_table */
     sbr->kx = compute_kx(sampleRate, sbr->bs_start_freq);
 
