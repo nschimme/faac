@@ -23,29 +23,36 @@
 
 enum { FRAME = 2 * FRAME_LEN };
 
-/* CBR, or VBR at a high quality if bitrate is 0 */
-static faac_encoder *open_stereo(enum faac_object_type obj, uint32_t bitrate)
+/* CBR, or VBR at the given quality if bitrate is 0 */
+static faac_encoder *open_encoder(enum faac_object_type obj, uint32_t channels,
+                                  uint32_t bitrate, uint32_t quality)
 {
     faac_params par;
     faac_encoder *enc = NULL;
 
     FT_REQUIRE(faac_params_init(&par, sizeof(par)) == FAAC_OK);
     par.sample_rate = 48000;
-    par.channels = 2;
+    par.channels = channels;
     par.object_type = obj;
     par.rate_control = bitrate ? FAAC_RC_CBR : FAAC_RC_VBR;
     par.bit_rate = bitrate;
-    par.quality = bitrate ? 0 : 300;
+    par.quality = bitrate ? 0 : quality;
     par.stream_format = FAAC_STREAM_RAW;
     par.input_format = FAAC_INPUT_16BIT;
     FT_REQUIRE(faac_encoder_open(&par, &enc) == FAAC_OK);
     return enc;
 }
 
-static void check_config(enum faac_object_type obj, uint32_t bitrate,
-                         int want_start_freq, bool want_cpl_guard)
+static faac_encoder *open_stereo(enum faac_object_type obj, uint32_t bitrate)
 {
-    faac_encoder *enc = open_stereo(obj, bitrate);
+    return open_encoder(obj, 2, bitrate, 300);
+}
+
+static void check_config_ex(enum faac_object_type obj, uint32_t channels,
+                            uint32_t bitrate, uint32_t quality,
+                            int want_start_freq, bool want_cpl_guard)
+{
+    faac_encoder *enc = open_encoder(obj, channels, bitrate, quality);
     const SBRContext *ctx = ((faacEncStruct *)enc)->sbrContext;
     FT_REQUIRE(ctx != NULL);
     const SBRInfo *sbr = ctx->sbrInfo;
@@ -54,6 +61,12 @@ static void check_config(enum faac_object_type obj, uint32_t bitrate,
         FT_CHECK_INT(sbr->bs_start_freq, want_start_freq);
     FT_CHECK_INT(sbr->cplGuard ? 1 : 0, want_cpl_guard ? 1 : 0);
     FT_REQUIRE(faac_encoder_close(&enc) == FAAC_OK);
+}
+
+static void check_config(enum faac_object_type obj, uint32_t bitrate,
+                         int want_start_freq, bool want_cpl_guard)
+{
+    check_config_ex(obj, 2, bitrate, 300, want_start_freq, want_cpl_guard);
 }
 
 static void test_crossover_and_guard_thresholds(void)
@@ -66,8 +79,13 @@ static void test_crossover_and_guard_thresholds(void)
     check_config(FAAC_OBJ_HE_AAC_V1, 128000, SBR_START_FREQ_DEFAULT, true);
     check_config(FAAC_OBJ_HE_AAC_V1, 0,      SBR_START_FREQ_RICH,    true);
 #if FAAC_ENCODER_USAC
-    check_config(FAAC_OBJ_XHE_AAC, 48000, -1, false);
-    check_config(FAAC_OBJ_XHE_AAC, 64000, -1, true);
+    check_config(FAAC_OBJ_XHE_AAC, 48000, -1,                     false);
+    check_config(FAAC_OBJ_XHE_AAC, 64000, SBR_START_FREQ_RICH,    true);
+    check_config(FAAC_OBJ_XHE_AAC, 96000, SBR_START_FREQ_DEFAULT, true);
+    /* Quality 75 keeps SBR on in USAC VBR while its nominal rate (48k/ch)
+     * sits above the stereo ABR/CBR threshold. */
+    check_config_ex(FAAC_OBJ_XHE_AAC, 2, 0,     75, SBR_START_FREQ_RICH, true);
+    check_config_ex(FAAC_OBJ_XHE_AAC, 1, 48000, 0,  SBR_START_FREQ_RICH, true);
 #endif
 }
 

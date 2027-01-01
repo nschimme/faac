@@ -121,6 +121,10 @@ struct BitStream;
 /* From this per-channel rate the core of HE-AAC codes 8 to 11.6 kHz better
  * than SBR, so the crossover is at SBR_START_FREQ_DEFAULT. */
 #define SBR_HIGH_XOVER_BPS              56000u
+/* From this many bits per sample and channel (up to SBR_TWO_REGION_MAX_RATE)
+ * a stereo USAC core codes 8 to 11.6 kHz better than SBR, so ABR and CBR
+ * move the crossover to SBR_START_FREQ_DEFAULT. */
+#define SBR_USAC_HIGH_XOVER_BITS_PER_SAMPLE 0.95f
 #define SBR_START_FREQ_DEFAULT          15
 #define SBR_START_FREQ_RICH             12
 /* USAC frames carry several envelopes at every rate, enough for SBR to start

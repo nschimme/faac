@@ -190,9 +190,14 @@ void SbrUpdate(SBRInfo *sbr, unsigned long bitRate)
      * core is bit-starved: parametric reconstruction below 10 kHz is audible
      * and generally inferior to that core. A rich core can afford SBR from
      * about 8 kHz (SBR_RICH_BPS), until it has the bits to code that region
-     * better than SBR does (SBR_HIGH_XOVER_BPS). In VBR a wider core only
-     * spends more bits. */
-    sbr->bs_start_freq = (sbr->rich && (SbrIsUsac(sbr) || !sbr->rateLimited || rate_per_ch < SBR_HIGH_XOVER_BPS))
+     * better than SBR does (SBR_HIGH_XOVER_BPS for HE-AAC, or
+     * SBR_USAC_HIGH_XOVER_BITS_PER_SAMPLE in stereo USAC). In VBR a wider
+     * core only spends more bits. */
+    bool high_xover = sbr->rateLimited && (SbrIsUsac(sbr)
+        ? sbr->numChannels >= 2
+          && (float)rate_per_ch >= SBR_USAC_HIGH_XOVER_BITS_PER_SAMPLE * (float)min(sampleRate, SBR_TWO_REGION_MAX_RATE)
+        : rate_per_ch >= SBR_HIGH_XOVER_BPS);
+    sbr->bs_start_freq = (sbr->rich && !high_xover)
                          ? SBR_START_FREQ_RICH : SBR_START_FREQ_DEFAULT;
     /* In one region a start as low as a starved core's would lose the top. */
     bool twoRegion = sampleRate >= SBR_TWO_REGION_MIN_RATE && sampleRate <= SBR_TWO_REGION_MAX_RATE;
@@ -206,7 +211,8 @@ void SbrUpdate(SBRInfo *sbr, unsigned long bitRate)
         sbr->numEnvFixFix = 4;
         if (sbr->sparse)
             startHz = SBR_USAC_SPARSE_START_HZ;
-        if (sbr->sparse || (rate_per_ch < SBR_USAC_LOW_START_BPS && sampleRate <= SBR_TWO_REGION_MAX_RATE))
+        if ((sbr->sparse && sbr->bs_start_freq < SBR_START_FREQ_DEFAULT)
+            || (rate_per_ch < SBR_USAC_LOW_START_BPS && sampleRate <= SBR_TWO_REGION_MAX_RATE))
             for (sbr->bs_start_freq = 0; sbr->bs_start_freq < 15
                  && compute_kx(sampleRate, sbr->bs_start_freq) * sampleRate < startHz * 2 * SBR_QMF_BANDS_64;)
                 sbr->bs_start_freq++;
