@@ -731,7 +731,11 @@ int run_encoding_session_ext(const encode_options_t *opts,
            6: the core gets more bits per sample than the band above 16 kHz is
            worth. */
         const uint32_t he_48k_bps = 5000;
-        if (raw_sample_rate > 48000)
+        /* Longer frames leave xHE-AAC more bits for each, which gains on most
+           clips through 12 kbps in all, mono or stereo, not at 16. */
+        if (params.object_type == FAAC_OBJ_XHE_AAC && raw_sample_rate > 32000 && params.bit_rate <= 12000)
+            target_rate = 32000;
+        else if (raw_sample_rate > 48000)
             target_rate = (raw_sample_rate % 44100 == 0) ? 44100 : 48000;
         /* USAC runs at the input rate; opening it only to learn that costs memory. */
         else if (raw_sample_rate > 32000 && params.object_type != FAAC_OBJ_XHE_AAC &&

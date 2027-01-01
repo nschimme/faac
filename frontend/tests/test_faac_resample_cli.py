@@ -11,11 +11,11 @@
 # but WITHOUT ANY WARRANTY; without even the implied warranty of
 # MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
 # Lesser General Public License for more details.
-"""Check FAAC's resampling policy: High quality above 48 kHz, and low-rate stereo HE-AAC.
+"""Check FAAC's resampling policy: High quality above 48 kHz, and low rates of HE-AAC and xHE-AAC.
 
-Usage: test_faac_resample_cli.py <faac> <faad> <true|false>
+Usage: test_faac_resample_cli.py <faac> <faad> <true|false> <true|false>
 
-The last argument says whether the build can code stereo HE-AAC.
+The last arguments say whether the build can code stereo HE-AAC and xHE-AAC.
 """
 
 import math
@@ -30,7 +30,7 @@ import harness
 
 
 faac, faad = map(os.path.abspath, sys.argv[1:3])
-he_stereo = sys.argv[3] == "true"
+he_stereo, usac = (arg == "true" for arg in sys.argv[3:5])
 cases = ((64000, 48000), (88200, 44100), (96000, 48000))
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -78,8 +78,14 @@ with tempfile.TemporaryDirectory() as tmp:
                     f"{wav.getframerate()} Hz, {wav.getnchannels()} channels"
                 )
 
+    # Stereo HE-AAC drops to 32 kHz through 5 kbps per channel, xHE-AAC through 12 kbps
+    # in all. Both keep 48 kHz above.
+    profiles = []
     if he_stereo:
-        # Stereo HE-AAC drops to 32 kHz through 5 kbps per channel and keeps 48 kHz above.
+        profiles += [("he-v1", "HE-AAC v1", 8, 32000), ("he-v1", "HE-AAC v1", 12, 48000)]
+    if usac:
+        profiles += [("xhe-aac", "xHE-AAC", 12, 32000), ("xhe-aac", "xHE-AAC", 16, 48000)]
+    if profiles:
         source = os.path.join(tmp, "input-stereo-48000.wav")
         with wave.open(source, "wb") as wav:
             wav.setnchannels(2)
@@ -90,23 +96,23 @@ with tempfile.TemporaryDirectory() as tmp:
                             int(9000 * math.sin(2 * math.pi * 660 * i / 48000)))
                 for i in range(48000)
             ))
-        for bitrate, output_rate in ((8, 32000), (12, 48000)):
-            encoded = os.path.join(tmp, f"he-{bitrate}.aac")
-            decoded = os.path.join(tmp, f"he-{bitrate}.wav")
+        for object_type, name, bitrate, output_rate in profiles:
+            encoded = os.path.join(tmp, f"{object_type}-{bitrate}.m4a")
+            decoded = os.path.join(tmp, f"{object_type}-{bitrate}.wav")
             result = subprocess.run(
-                [faac, "--rate", "auto", "--object-type", "he-v1", "-b", str(bitrate),
-                 "-a", "--overwrite", "-o", encoded, source],
+                [faac, "--rate", "auto", "--object-type", object_type, "-b", str(bitrate),
+                 "--overwrite", "-o", encoded, source],
                 capture_output=True,
                 text=True,
             )
             output = result.stdout + result.stderr
             if result.returncode:
                 print(output, file=sys.stderr)
-                raise SystemExit(f"FAAC failed unexpectedly at {bitrate} kbps")
+                raise SystemExit(f"FAAC failed unexpectedly with {object_type} at {bitrate} kbps")
             if ("Resampling input: 48000 Hz -> 32000 Hz" in output) != (output_rate == 32000):
-                raise SystemExit(f"unexpected resampling report at {bitrate} kbps: {output}")
-            if "Object type: HE-AAC v1" not in output:
-                raise SystemExit(f"profile changed at {bitrate} kbps: {output}")
+                raise SystemExit(f"unexpected resampling report with {object_type} at {bitrate} kbps: {output}")
+            if f"Object type: {name}" not in output:
+                raise SystemExit(f"profile changed with {object_type} at {bitrate} kbps: {output}")
             decoded_result = subprocess.run(
                 [faad, "--quiet", "--overwrite", "-o", decoded, encoded],
                 capture_output=True,
@@ -114,14 +120,14 @@ with tempfile.TemporaryDirectory() as tmp:
             )
             if decoded_result.returncode:
                 print(decoded_result.stderr, file=sys.stderr)
-                raise SystemExit(f"FAAD could not decode the {bitrate} kbps stream")
+                raise SystemExit(f"FAAD could not decode the {object_type} {bitrate} kbps stream")
             with wave.open(decoded, "rb") as wav:
                 if (wav.getframerate(), wav.getnchannels()) != (output_rate, 2):
                     raise SystemExit(
-                        f"unexpected decoded format at {bitrate} kbps: "
+                        f"unexpected decoded format with {object_type} at {bitrate} kbps: "
                         f"{wav.getframerate()} Hz, {wav.getnchannels()} channels"
                     )
 
 print("Resampling above 48 kHz uses FAAR High and decodes at the selected rate")
-if he_stereo:
-    print("Low-rate stereo HE-AAC decodes at 32 kHz and keeps 48 kHz above 5 kbps per channel")
+if profiles:
+    print("Low-rate stereo HE-AAC and xHE-AAC decode at 32 kHz and keep 48 kHz above their limits")
