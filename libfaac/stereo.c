@@ -43,6 +43,11 @@
  * that test the extra M/S bands lose quality. */
 #define MS_BIAS_BITRATE  64000
 #define MS_BIAS          1.5f
+/* Least correlation for intensity stereo in short windows of AAC-LC. A looser
+ * one lets wide bands switch in and out of it between groups, and the side
+ * loses its attacks; they take M/S or L/R instead. Only for VBR and from
+ * MS_BIAS_BITRATE: at lower fixed rates the side channel starves the block. */
+#define SHORT_IS_MIN_THR 0.92f
 /* Starved rates (bps per channel) from which long windows take real M/S
  * instead of intensity stereo; below them the side channel's bits cost more
  * quality than the image gains. Between the HE tiers only the low band takes
@@ -108,6 +113,9 @@ void StereoConfigure(StereoConfig *cfg, JointMode mode, int sampleRate, unsigned
         cfg->msEnd[w] = ms;
         cfg->isStart[w] = is;
     }
+    if (mode == JOINT_MIXED && !sbr &&
+        (!bitRatePerCh || bitRatePerCh >= MS_BIAS_BITRATE))
+        cfg->msEnd[1] = sfbn[1];
 }
 
 /* Accumulate channel energies and cross-correlation for a scale factor band.
@@ -213,19 +221,6 @@ static inline void process_cpe(CoderInfo * restrict cl, CoderInfo * restrict cr,
         if (ed < 0) ed = 0;
         if (etot <= 0) continue;
 
-        if (sfb < ms_end) {
-            /* es and ed are 4x the mid and side energies. */
-            if (es * ed < ms_test_factor * el * er) {
-                apply_ms_full(sl0, sr0, start, len, wstart, wend);
-                element->msInfo.flags[band] |= BAND_MS;
-                cl->msEl[band] = el;
-                cr->msEl[band] = er;
-#ifdef FAAC_STATS
-                g_faacStats.msBands += 2;
-#endif
-            }
-            continue;
-        }
         if (sfb >= is_start && both) {
             /* The threshold (sqrt(L)+sqrt(R))^2 is expanded to L+R+2*sqrt(L*R)
              * to save a square root. */
@@ -255,7 +250,18 @@ static inline void process_cpe(CoderInfo * restrict cl, CoderInfo * restrict cr,
 #endif
                 float dom = (hcb == HCB_INTENSITY) ? es : ed;
                 apply_is(sl0, sr0, start, len, wstart, wend, hcb == HCB_INTENSITY, sqrtf(etot / dom));
+                continue;
             }
+        }
+        /* Where M/S reaches past is_start, it takes what intensity stereo left. */
+        if (sfb < ms_end && es * ed < ms_test_factor * el * er) {
+            apply_ms_full(sl0, sr0, start, len, wstart, wend);
+            element->msInfo.flags[band] |= BAND_MS;
+            cl->msEl[band] = el;
+            cr->msEl[band] = er;
+#ifdef FAAC_STATS
+            g_faacStats.msBands += 2;
+#endif
         }
     }
     cl->refTotal[g] = tl;
@@ -311,11 +317,14 @@ void AACstereo(CoderInfo *coder, AACElement *elements, int numElements, float *s
         coder[lch].msPeer = coder[rch].msEl;
         coder[rch].msPeer = coder[lch].msEl;
 
+        float win_inv_isthr = (shortwin && cfg->msEnd[1] > cfg->isStart[1] &&
+                               SHORT_IS_MIN_THR > inv_isthr)
+                            ? SHORT_IS_MIN_THR : inv_isthr;
         int start = 0, sfcnt = 0;
         for (int g = 0; g < coder[lch].groups.n; g++) {
             int end = start + coder[lch].groups.len[g];
             process_cpe(coder+lch, coder+rch, elem, s[lch], s[rch],
-                        &sfcnt, g, start, end, inv_isthr, is_start, ms_end, cfg->msTestFactor);
+                        &sfcnt, g, start, end, win_inv_isthr, is_start, ms_end, cfg->msTestFactor);
             start = end;
         }
         /* Mid and side levels would skew each channel's allocation; keep the

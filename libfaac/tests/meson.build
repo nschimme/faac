@@ -8,6 +8,13 @@ if is_variable('libfaac_static')
                 dependencies: [libm]))
     endforeach
 
+    test('test_unit_faac_stereo',
+        executable('test_faac_stereo', 'test_faac_stereo.c',
+            include_directories: ['..', '../..', '../../include', '../../common'],
+            c_args: common_args['c_args'] + ['-DFAAC_STATIC'],
+            link_with: libfaac_static,
+            dependencies: [libm]))
+
     test('test_unit_faac_stereo_noise',
         executable('test_faac_stereo_noise', 'test_faac_stereo_noise.c',
             include_directories: ['..', '../..', '../../include', '../../common'],
