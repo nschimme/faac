@@ -1552,7 +1552,7 @@ void UsacSpeechPlan(faacEncStruct *h, CoderInfo *ci)
 {
     /* Normal frames make better use of a larger budget than speech frames do. An
      * average bitrate keeps one up on what pauses save; a reservoir only lends. */
-    enum { MAX_PULSE_BUDGET = 2000, MAX_MIXED_BUDGET = 2300, MAX_SAVED_BUDGET = 1700, MIN_VOICED = 4 };
+    enum { MAX_PULSE_BUDGET = 2000, MAX_MIXED_BUDGET = 2050, MAX_SAVED_BUDGET = 1700, MIN_VOICED = 4 };
     /* a filter that a half does without adds its bits */
     _Static_assert(MAX_MIXED_BUDGET + 8 * 48 <= 8 * USAC_SPEECH_HALF_BYTES, "half frames must fit");
     UsacSpeech *sp = h->usac->speech;
