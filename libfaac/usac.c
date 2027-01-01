@@ -35,8 +35,9 @@
 
 /* With more bits per sample and channel than this, a core that codes the full
  * band beats SBR. At 32 kHz that is sooner, as SBR's core has frames of 64 ms.
+ * In stereo SBR still scores a little higher up to 1.2, but smears attacks more.
  * Rates above 48 kHz follow the limit of 48 kHz. */
-#define USAC_SBR_MAX_BITS_PER_SAMPLE 1.05f
+#define USAC_SBR_MAX_BITS_PER_SAMPLE 1.10f
 #define USAC_SBR_MAX_BITS_MONO  1.1f
 #define USAC_SBR_MAX_BITS_AT_32KHZ 0.95f
 #define USAC_SBR_MEASURED_RATE  48000

@@ -1326,7 +1326,7 @@ int main(void)
 
     /* SBR gives way at so many bits per sample. */
     static const struct { int rate, channels, below, above; } limits[] = {
-        {48000, 2, 100, 102}, {44100, 2, 92, 93}, {32000, 2, 60, 62}, {48000, 1, 52, 54}, {32000, 1, 30, 31}, {96000, 2, 100, 102},
+        {48000, 2, 105, 106}, {44100, 2, 97, 98}, {32000, 2, 60, 62}, {48000, 1, 52, 54}, {32000, 1, 30, 31}, {96000, 2, 105, 106},
         {44100, 1, 48, 49},
     };
     for (size_t i = 0; i < 2 * sizeof(limits) / sizeof(limits[0]); i++) {
