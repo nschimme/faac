@@ -163,9 +163,13 @@ Open with `object_type = FAAC_OBJ_XHE_AAC`; AUTO never picks it.
 - **Input:** mono or stereo, at a standard sample rate from 8000 Hz.
 - **ASC:** read it with `faac_encoder_asc()`. Many do not fit `info.asc`.
 - **SBR and Parametric Stereo:** used at low bitrates with `encoder-sbr` and input of
-  at least 32000 Hz. `encoder-ps` is not needed.
+  at least 32000 Hz. `encoder-ps` is not needed. Input at 22050 or 24000 Hz gets SBR
+  up to 0.375 bits per sample and channel: 9 kbit/s in mono and 18 in stereo at
+  24000 Hz.
+- **Lowest bitrates:** up to 12 kbit/s in all, input at 32000 Hz sounds better than at
+  44100 or 48000. libfaac does not resample; `faac --rate auto` does.
 - **Speech mode:** chosen per frame for mono input of 16000 to 24000 Hz at up to
-  32 kbit/s. FFmpeg 9.1 does not decode it.
+  32 kbit/s, where SBR is not in use. FFmpeg 9.1 does not decode it.
 - **One sound in both channels:** at up to 32 kbit/s it is coded as one signal at two
   levels, which drops a delay between them. `stereo_mode` `MS` avoids that.
 - **DRC:** a `drc_profile` writes MPEG-D DRC (uniDRC) gains, the loudness and the peak.

@@ -40,6 +40,10 @@
 #define USAC_SBR_MAX_BITS_MONO  1.1f
 #define USAC_SBR_MAX_BITS_AT_32KHZ 0.95f
 #define USAC_SBR_MEASURED_RATE  48000
+/* Below 32 kHz SBR only pays at the lowest rates, where it also beats speech
+ * frames. Parametric stereo adds nothing to it. */
+#define USAC_SBR_MAX_BITS_BELOW_32KHZ 0.375f
+#define USAC_SBR_MIN_RATE_LOW   22050
 /* Above this rate (bits/s per channel) parametric stereo costs more quality
  * than the bits it frees return. */
 #define USAC_PS_MAX_BITRATE     10500
@@ -100,12 +104,13 @@ int UsacInit(faacEncStruct *h)
 {
     faacEncConfiguration *cfg = &h->config;
     float bitsPerSample = (float)cfg->bitRate / (float)min(h->sampleRate, USAC_SBR_MEASURED_RATE);
-    float maxBits = h->sampleRate <= 32000 ? USAC_SBR_MAX_BITS_AT_32KHZ
+    bool low = h->sampleRate < USAC_SBR_MIN_SAMPLE_RATE;
+    float maxBits = low ? USAC_SBR_MAX_BITS_BELOW_32KHZ : h->sampleRate <= 32000 ? USAC_SBR_MAX_BITS_AT_32KHZ
         : h->numChannels == 1 ? USAC_SBR_MAX_BITS_MONO : USAC_SBR_MAX_BITS_PER_SAMPLE;
-    bool sbr = FAAC_ENCODER_SBR && h->sampleRate >= USAC_SBR_MIN_SAMPLE_RATE
+    bool sbr = FAAC_ENCODER_SBR && (!low || (cfg->bitRate && h->sampleRate >= USAC_SBR_MIN_RATE_LOW))
         && (cfg->bitRate ? bitsPerSample <= maxBits
                          : cfg->quantqual <= USAC_SBR_MAX_QUANTQUAL);
-    bool ps = FAAC_PARAMETRIC && sbr && h->numChannels == 2 && cfg->bitRate && cfg->bitRate <= USAC_PS_MAX_BITRATE;
+    bool ps = FAAC_PARAMETRIC && sbr && !low && h->numChannels == 2 && cfg->bitRate && cfg->bitRate <= USAC_PS_MAX_BITRATE;
 
     size_t size = sizeof(*h->usac) + (ps ? 1 : h->numChannels) * sizeof(h->usac->row[0]);
     h->usac = (UsacEncoder *)AllocMemory(size);

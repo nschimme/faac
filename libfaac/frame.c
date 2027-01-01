@@ -244,14 +244,15 @@ int faacEncApplyConfig(faacEncStruct* hEncoder)
 #endif
     }
 
-#if FAAC_ENCODER_USAC
-    if (hEncoder->config.aacObjectType == USAC && UsacInit(hEncoder) != 0)
-        return -1;
-#endif
-
     if (IsSBR(hEncoder->config.aacObjectType)
         && hEncoder->sampleRate < HE_MIN_SAMPLE_RATE)
         return 0;
+
+#if FAAC_ENCODER_USAC
+    /* Settles its own limits for SBR. */
+    if (hEncoder->config.aacObjectType == USAC && UsacInit(hEncoder) != 0)
+        return -1;
+#endif
 
     /* HE-AAC: encode the core as AAC-LC; SBR rebuilds the top octave. The core
      * runs dual-rate at Fs/2; the original rate is kept for SBR and the ASC.
