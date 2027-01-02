@@ -105,6 +105,16 @@ static bool esds_decoder_specific_info(const uint8_t *p, uint32_t n,
     return true;
 }
 
+/* True when a box of the given type starts at pos and fits in [pos, end). Sample entries pack
+ * their child boxes at offsets a version formula does not always predict; the esds scan uses
+ * this to recognise the box it is looking for. */
+static bool box_at(const uint8_t *buf, long pos, long end, uint32_t type)
+{
+    if (pos < 0 || pos + 8 > end) return false;
+    uint64_t size = read_u32_be(buf + pos);
+    return size >= 8 && size <= (uint64_t)(end - pos) && read_u32_be(buf + pos + 4) == type;
+}
+
 static const char *own_string(faam_demuxer *d, const uint8_t *text, uint32_t len) {
     if (!text) return NULL;
     if (len > UINT32_MAX - sizeof(faam_owned_string) - 1) {
@@ -409,8 +419,13 @@ static void parse_boxes_recursive(const uint8_t *buf, long offset, long end, str
                 d->tracks[current_trak_idx].info.sample_rate = read_u32_be(buf + payload_offset + 24) >> 16;
                 /* QuickTime sound entries v1/v2 carry extra fields before the child boxes. */
                 uint16_t qt_version = read_u16_be(buf + payload_offset + 8);
-                parse_children(buf, payload_offset + 28 + (qt_version == 1 ? 16 : qt_version == 2 ? 36 : 0),
-                                      payload_end, d, current_trak_idx, tb, depth + 1);
+                long children = payload_offset + 28 + (qt_version == 1 ? 16 : qt_version == 2 ? 36 : 0);
+                /* ffmpeg's .mov muxer writes entries whose child boxes sit past any version
+                 * formula; fall back to the esds wherever it is after the fixed fields. */
+                if (!box_at(buf, children, payload_end, FAAM_FOURCC('e', 's', 'd', 's')))
+                    for (long q = payload_offset + 28; q + 8 <= payload_end; q++)
+                        if (box_at(buf, q, payload_end, FAAM_FOURCC('e', 's', 'd', 's'))) { children = q; break; }
+                parse_children(buf, children, payload_end, d, current_trak_idx, tb, depth + 1);
             }
 #if FAAM_MUXER_VIDEO
         } else if ((box == FAAM_FOURCC('a', 'v', 'c', '1') || box == FAAM_FOURCC('a', 'v', 'c', '3') ||
