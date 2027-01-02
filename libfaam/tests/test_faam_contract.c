@@ -2316,26 +2316,29 @@ static void test_usac_sync_samples(void) {
 
 /* ffmpeg's .mov muxer writes QuickTime-style sound entries that push the esds past the offsets
  * the version formulas predict; the demuxer finds it by scanning. The cases: esds at the v0 and
- * v1 formula offsets (no scan) and past the v1 and v2 formulas (scan). */
+ * v1 formula offsets (no scan), past the v1 and v2 formulas (scan), and an entry with no esds
+ * the scan must not mistake for another box. */
 static void test_mp4a_esds_scan(void) {
     static const uint8_t asc[2] = { 0x12, 0x08 };
-    struct { uint16_t version; long esds_at; } cases[] = {
-        { 0, 28 }, { 1, 44 }, { 1, 60 }, { 2, 88 },
+    struct { uint16_t version; long esds_at; bool no_esds; } cases[] = {
+        { 0, 28, false }, { 1, 44, false }, { 1, 60, false }, { 2, 88, false }, { 1, 44, true },
     };
     for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
         long esds_at = cases[c].esds_at;
         uint32_t entry_size = (uint32_t)(8 + esds_at + 36);
         uint8_t entry[8 + 88 + 36];
         memset(entry, 0, sizeof(entry));
-        /* esds box: version/flags, ES descriptor, decoder config (AAC), decoder specific info */
-        uint8_t *e = entry + 8 + esds_at;
-        put32(e, 36);
-        memcpy(e + 4, "esds", 4);
-        uint8_t *p = e + 8;
-        put32(p, 0); p += 4;
-        *p++ = 0x03; *p++ = 0x16; p[0] = 0; p[1] = 1; p[2] = 0; p += 3; /* the length covers the nested descriptors */
-        *p++ = 0x04; *p++ = 17; p[0] = 0x40; memset(p + 1, 0, 12); p += 13; /* len covers the nested DSI */
-        *p++ = 0x05; *p++ = 2; memcpy(p, asc, 2);
+        if (!cases[c].no_esds) {
+            /* esds box: version/flags, ES descriptor, decoder config (AAC), decoder specific info */
+            uint8_t *e = entry + 8 + esds_at;
+            put32(e, 36);
+            memcpy(e + 4, "esds", 4);
+            uint8_t *p = e + 8;
+            put32(p, 0); p += 4;
+            *p++ = 0x03; *p++ = 0x16; p[0] = 0; p[1] = 1; p[2] = 0; p += 3; /* the length covers the nested descriptors */
+            *p++ = 0x04; *p++ = 17; p[0] = 0x40; memset(p + 1, 0, 12); p += 13; /* len covers the nested DSI */
+            *p++ = 0x05; *p++ = 2; memcpy(p, asc, 2);
+        }
         /* the entry's fixed fields */
         entry[8 + 8] = (uint8_t)(cases[c].version >> 8);
         entry[8 + 9] = (uint8_t)cases[c].version;
@@ -2364,7 +2367,11 @@ static void test_mp4a_esds_scan(void) {
         CHECK(d->tracks[0].info.codec_id == FAAM_CODEC_AAC);
         CHECK(d->tracks[0].info.channels == 2);
         CHECK(d->tracks[0].info.sample_rate == 44100);
-        CHECK(d->tracks[0].codec_data_len == 2 && !memcmp(d->tracks[0].codec_data, asc, 2));
+        if (cases[c].no_esds) {
+            CHECK(d->tracks[0].codec_data_len == 0);
+        } else {
+            CHECK(d->tracks[0].codec_data_len == 2 && !memcmp(d->tracks[0].codec_data, asc, 2));
+        }
         faam_demuxer_close(d);
     }
 }

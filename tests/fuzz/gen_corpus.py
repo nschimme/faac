@@ -171,6 +171,19 @@ aac0 = aac.replace(tkhd, box(b'tkhd', words(0, 0, 0, 0), bytes(68)))
 put('faad_mp4', 'ossfuzz_594166942', box(b'moov', aac0, aac0))
 put('faad_mp4', 'ossfuzz_594166942_mixed', box(b'moov', aac0, aac))
 
+# ffmpeg's .mov muxer writes v1 sound entries whose frma and esds sit past any
+# version formula; the demuxer scans the entry for the esds.
+qt_payload = bytearray(28)
+qt_payload[8:10] = b'\x00\x01'
+qt_payload[16:18] = b'\x00\x02'
+qt_payload[24:28] = (44100 << 16).to_bytes(4, 'big')
+qt_payload += bytes(24) + box(b'frma', b'mp4a') + bytes(8) + esds
+qt_moov = box(b'moov', box(b'trak', tkhd, box(b'mdia', box(b'minf', box(
+    b'stbl', box(b'stsd', words(0, 1),
+                 (8 + len(qt_payload)).to_bytes(4, 'big') + b'mp4a' + bytes(qt_payload)))))))
+put('faam_demux', 'qt_mov_mp4a_scan', qt_moov)
+put('faad_mp4', 'qt_mov_mp4a_scan', qt_moov)
+
 # OSS-Fuzz 591884486: an mvex ahead of eight audio traks, so a chapter edit
 # puts its text trak first.
 soun = [box(b'trak', box(b'tkhd', words(0, 0, 0, i), bytes(68)),
