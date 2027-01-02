@@ -63,5 +63,33 @@ int main(void)
     CHECK(f.len == ref.len && !memcmp(f.buf, ref.buf, f.len));
     free(ref.buf);
     free(f.buf);
+
+    /* So is a 32-bit index entry that the edit would push past 4 GiB; one that just fits moves. */
+    faam_chapter ch = { sizeof(faam_chapter), 0, "Chapter" };
+    uint32_t grown = 0;
+    for (int round = 0; round < 3; round++) {
+        build(&f, 1);
+        size_t entry = find_box(&f, "tfra", find_box(&f, "mfra", 0, f.len) + 8, f.len) + 28;
+        uint32_t val = round == 0 ? mem_be32(f.buf + entry) : UINT32_MAX - grown + (round == 1);
+        f.pos = entry;
+        uint8_t b[4] = { (uint8_t)(val >> 24), (uint8_t)(val >> 16), (uint8_t)(val >> 8), (uint8_t)val };
+        mem_put(&f, b, 4);
+        ref = f;
+        ref.buf = (uint8_t *)malloc(f.len);
+        memcpy(ref.buf, f.buf, f.len);
+        io = mem_file_io(&f);
+        if (round == 1) {
+            CHECK(faam_update_chapters_stream(&io, &ch, 1, 0) == (TEST_HAVE_CHAPTERS ? FAAM_ERR_UNSUPPORTED : FAAM_ERR_NOT_BUILT));
+            CHECK(f.len == ref.len && !memcmp(f.buf, ref.buf, f.len));
+            CHECK(test_set_tags(&io, title, NULL, 0) == FAAM_ERR_UNSUPPORTED);
+            CHECK(f.len == ref.len && !memcmp(f.buf, ref.buf, f.len));
+        } else {
+            CHECK(test_set_tags(&io, title, NULL, 0) == FAAM_OK);
+            grown = (uint32_t)(f.len - ref.len);
+            CHECK(mem_be32(f.buf + entry + grown) == val + grown);
+        }
+        free(ref.buf);
+        free(f.buf);
+    }
     return 0;
 }

@@ -144,7 +144,7 @@ static void w_close(wbuf *w, uint32_t at) { write_u32_be(w->p + at, w->n - at); 
 
 uint8_t *faam_chapter_trak_build(const faam_chapter *chapters, uint32_t count, uint32_t track_id,
                                  uint32_t movie_ts, uint64_t movie_dur, uint64_t creation,
-                                 uint64_t chunk_offset, bool frag, uint32_t *len)
+                                 uint64_t chunk_offset, uint32_t later, bool frag, uint32_t *len)
 {
     uint8_t *buf = (uint8_t *)AllocMemory(1024 + (size_t)count * 16);
     if (!buf) return NULL;
@@ -157,7 +157,7 @@ uint8_t *faam_chapter_trak_build(const faam_chapter *chapters, uint32_t count, u
     uint64_t media_dur = frag ? 0 : last_start + last_dur;
     if (frag) movie_dur = 0;
     bool wide = movie_dur > UINT32_MAX || media_dur > UINT32_MAX || creation > UINT32_MAX;
-    bool co64 = !frag && chunk_offset > UINT32_MAX;
+    bool co64 = !frag && chunk_offset > UINT32_MAX - later;
     uint32_t ver = wide ? 1U << 24 : 0;
 
     uint32_t trak = w_open(&w, "trak");
@@ -669,7 +669,8 @@ static faam_status install_trak(const faam_io *io, const faam_atom_ref *moov, co
     return faam_atom_insert(io, at, trak, len, ancestors, 1, moov, mdat, file_size);
 }
 
-static faam_status write_trak(const faam_io *io, const faam_chapter *chapters, uint32_t count, uint32_t track_id)
+static faam_status write_trak(const faam_io *io, const faam_chapter *chapters, uint32_t count, uint32_t track_id,
+                              uint32_t later)
 {
     faam_atom_ref moov, mdat;
     uint64_t file_size;
@@ -699,7 +700,7 @@ static faam_status write_trak(const faam_io *io, const faam_chapter *chapters, u
     uint32_t len;
     for (;;) {
         trak = faam_chapter_trak_build(chapters, count, track_id, loc.movie_ts, loc.movie_dur, 0,
-                                       file_size - slen + shift, false, &len);
+                                       file_size - slen + shift, later, false, &len);
         if (!trak) return FAAM_ERR_NO_MEMORY;
         uint64_t need = len > old_size ? len - old_size : 0;
         if (need == shift) break;
@@ -729,14 +730,13 @@ static faam_status reserve_track_id(const faam_io *io, uint32_t track_id)
 }
 
 /* Everything that can reject the file is checked before the first write, so a container the
- * edit cannot extend is left as it was. */
+ * edit cannot extend is left as it was. *chpl_grow is what write_chpl() will add to moov. */
 static faam_status preflight(const faam_io *io, const faam_atom_ref *moov, bool offsets_move,
-                             uint64_t file_size, const chap_loc *loc)
+                             uint64_t file_size, const chap_loc *loc,
+                             const faam_chapter *chapters, uint32_t count, uint32_t *chpl_grow)
 {
-    faam_status st = faam_atom_offsets_check(io, moov, offsets_move, file_size);
-    if (st != FAAM_OK) return st;
     faam_atom_ref udta, chpl = { 0, 0 };
-    st = find_in(io, moov, "udta", &udta);
+    faam_status st = find_in(io, moov, "udta", &udta);
     if (st == FAAM_OK && udta.size) st = find_in(io, &udta, "chpl", &chpl);
     if (st != FAAM_OK) return st;
     bool ok = true;
@@ -754,7 +754,25 @@ static faam_status preflight(const faam_io *io, const faam_atom_ref *moov, bool 
             ok = mdia.size || faam_atom_children_fill(io, loc->owner.offset + 8, loc->owner.offset + loc->owner.size);
         }
     }
-    return ok ? FAAM_OK : FAAM_ERR_BAD_CONTAINER;
+    if (!ok) return FAAM_ERR_BAD_CONTAINER;
+
+    /* The edits grow moov one after the other, so the offsets need room for their sum. A co64 and
+     * a trex are counted even if the file turns out not to need them. */
+    uint32_t len;
+    uint8_t *buf = faam_chapter_chpl_build(chapters, count, &len);
+    if (!buf) return FAAM_ERR_NO_MEMORY;
+    FreeMemory(buf);
+    *chpl_grow = chpl.size ? (len > chpl.size ? len - (uint32_t)chpl.size : 0) : len + (udta.size ? 0 : 8);
+    buf = faam_chapter_trak_build(chapters, count, 0, loc->movie_ts, loc->movie_dur, 0, UINT64_MAX, 0,
+                                  loc->fragmented, &len);
+    if (!buf) return FAAM_ERR_NO_MEMORY;
+    FreeMemory(buf);
+    uint32_t grow = *chpl_grow + (len > loc->ctrak.size ? len - (uint32_t)loc->ctrak.size : 0);
+    if (!loc->has_chap) grow += loc->tref.size ? 12 : 20;
+    if (loc->fragmented) grow += 32;
+    /* Progressive files get their trak replaced before anything else moves it. */
+    return faam_atom_offsets_check(io, moov, offsets_move, file_size, moov->offset,
+                                   loc->fragmented ? 0 : loc->ctrak.offset, grow);
 }
 
 #if FAAM_MUXER_FRAGMENTED
@@ -774,20 +792,22 @@ static faam_status update_fragmented(const faam_io *io, const faam_chapter *chap
 {
     faam_atom_ref moov, mdat, mvex;
     uint64_t file_size;
+    uint32_t chpl_grow;
     chap_loc loc;
     faam_status st = scan_and_locate(io, &moov, &mdat, &file_size, &loc);
     if (st != FAAM_OK) return st;
     if (!loc.owner.size || !loc.movie_ts) return FAAM_ERR_BAD_CONTAINER;
     if (!loc.has_chap && loc.max_id >= UINT32_MAX - 1) return FAAM_ERR_UNSUPPORTED;
     uint32_t track_id = loc.has_chap ? loc.chap_id : loc.max_id + 1;
-    if ((st = preflight(io, &moov, mdat.size > 0 && mdat.offset >= moov.offset, file_size, &loc)) != FAAM_OK) return st;
+    if ((st = preflight(io, &moov, mdat.size > 0 && mdat.offset >= moov.offset, file_size, &loc,
+                        chapters, count, &chpl_grow)) != FAAM_OK) return st;
     if ((st = reject_open_end(io, &mdat, file_size)) != FAAM_OK) return st;
     if ((st = find_in(io, &moov, "mvex", &mvex)) != FAAM_OK) return st;
     if (!faam_atom_children_fill(io, mvex.offset + 8, mvex.offset + mvex.size)) return FAAM_ERR_BAD_CONTAINER;
 
     if ((st = write_chpl(io, chapters, count)) != FAAM_OK) return st;
     uint32_t len;
-    uint8_t *trak = faam_chapter_trak_build(chapters, count, track_id, loc.movie_ts, 0, 0, 0, true, &len);
+    uint8_t *trak = faam_chapter_trak_build(chapters, count, track_id, loc.movie_ts, 0, 0, 0, 0, true, &len);
     if (!trak) return FAAM_ERR_NO_MEMORY;
     if ((st = scan_and_locate(io, &moov, &mdat, &file_size, &loc)) == FAAM_OK)
         st = install_trak(io, &moov, &mdat, file_size, &loc, trak, len);
@@ -841,10 +861,11 @@ faam_status faam_update_chapters_stream(const faam_io *caller_io, const faam_cha
     /* write_trak() appends the chapter samples behind moov whatever the layout, so the offset
      * tables are walked here; the file's own mdat position would skip the walk when mdat comes
      * first and reject the file only after the first write. */
-    if ((st = preflight(io, &moov, true, file_size, &loc)) != FAAM_OK) return st;
+    uint32_t chpl_grow;
+    if ((st = preflight(io, &moov, true, file_size, &loc, chapters, count, &chpl_grow)) != FAAM_OK) return st;
 
     if ((st = ensure_tref(io, track_id)) != FAAM_OK) return st;
     if ((st = reserve_track_id(io, track_id)) != FAAM_OK) return st;
-    if ((st = write_trak(io, chapters, count, track_id)) != FAAM_OK) return st;
+    if ((st = write_trak(io, chapters, count, track_id, chpl_grow)) != FAAM_OK) return st;
     return write_chpl(io, chapters, count);
 }

@@ -349,12 +349,14 @@ int faam_atom_find_child(const faam_io *io, uint64_t range_start, uint64_t range
  * trak/mdia/minf/stbl boxes and adds the delta to every stco/co64 chunk
  * offset, since those are absolute file offsets into mdat.
  */
-/* Whether growing moov could move every offset that names media: BAD_CONTAINER when a chunk
- * table or fragment index cannot be followed. Callers that write before they resize ask first,
- * so a refused edit leaves the file as it was. offsets_move is whether media data sits behind moov
- * or will be put there; only then do chunk tables need walking. */
+/* Whether growing moov by `grow` bytes could move every offset that names media: BAD_CONTAINER
+ * when a chunk table or fragment index cannot be followed, UNSUPPORTED when a 32-bit offset would
+ * pass 4 GiB. Callers that write before they resize ask first, with the sum of their edits, so a
+ * refused edit leaves the file as it was. offsets_move is whether media data sits behind moov
+ * or will be put there; only then do chunk tables need walking. Chunk offsets below `from` stay
+ * put, and those in the trak at `skip` (0 for none) may pass it, as the edit replaces that trak. */
 faam_status faam_atom_offsets_check(const faam_io *io, const faam_atom_ref *moov, bool offsets_move,
-                                    uint64_t file_size);
+                                    uint64_t file_size, uint64_t from, uint64_t skip, uint32_t grow);
 
 /* faam_atom_resize() for a new atom, which replaces nothing. A separate entry point, so the
  * compiler does not clone the resize for that constant. */
@@ -385,10 +387,11 @@ uint8_t *faam_chapter_chpl_build(const faam_chapter *chapters, uint32_t count, u
 uint32_t faam_chapter_samples_len(const faam_chapter *chapters, uint32_t count);
 void faam_chapter_samples_fill(const faam_chapter *chapters, uint32_t count, uint8_t *out);
 /* The chapter trak for samples stored contiguously at chunk_offset. movie_dur is in movie_ts
- * ticks; creation is the already-1904-based time stamp. */
+ * ticks; creation is the already-1904-based time stamp. `later` is how far the samples will still
+ * be pushed back once the trak is written, so that its chunk offset has room for that. */
 uint8_t *faam_chapter_trak_build(const faam_chapter *chapters, uint32_t count, uint32_t track_id,
                                  uint32_t movie_ts, uint64_t movie_dur, uint64_t creation,
-                                 uint64_t chunk_offset, bool frag, uint32_t *len);
+                                 uint64_t chunk_offset, uint32_t later, bool frag, uint32_t *len);
 #if FAAM_MUXER_FRAGMENTED
 /* A fragmented file's chapter samples as one moof + mdat in the track's ms timescale. The last
  * chapter's length is unknown until finalize, so last_dur_off says where the caller patches it. */
