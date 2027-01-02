@@ -1336,6 +1336,10 @@ static UsacSpeechState *code_mixed(UsacSpeech *sp, const float *x, float (*set)[
         past = 0.5f * (past + f->energy[i]);
     }
 
+    bool any = false;
+    for (int i = 0; i < QUARTERS; i++)
+        any = any || attack[i];
+
     for (int h = 0; h < 2; h++) {
         /* the filter in the middle of a half is not sent for one block */
         int saved = h ? setEnd[3] - setEnd[1] : setEnd[1] - setEnd[2];
@@ -1346,7 +1350,11 @@ static UsacSpeechState *code_mixed(UsacSpeech *sp, const float *x, float (*set)[
         for (int k = 0; k < 3; k++) {
             bool both = k == 2;
             int q = 2 * h + k % 2;
-            if (both && (!(kind[q] + kind[q + 1]) || attack[q] || attack[q + 1]))
+            /* A long block over both quarters spreads an attack over its whole
+             * length, so where speech frames are taken by default, none is
+             * taken while any quarter has one. */
+            if (both && (!(kind[q] + kind[q + 1])
+                         || (sp->wide ? any : attack[q] || attack[q + 1])))
                 break;
             Attempt *pulses = spare[0], *block = spare[both ? 0 : 1];
             if (!both && attack[q]) {
@@ -1484,7 +1492,7 @@ static void track(float *mean, float value)
 /* Tries the next frame as speech. Music comes out worse for it though its
  * waveform may be matched better, so the choice looks for what is typical of
  * speech: a level that keeps changing and loud parts that are well predicted. */
-static void try_speech(faacEncStruct *h, UsacSpeech *sp, bool brief, float energy, int budget, int limit)
+static void try_speech(faacEncStruct *h, UsacSpeech *sp, bool brief, float energy, int budget, int limit, bool steady)
 {
     UsacSpeechState *trial = &sp->attempt[0].st;
     BitStream bs;
@@ -1498,8 +1506,25 @@ static void try_speech(faacEncStruct *h, UsacSpeech *sp, bool brief, float energ
     track(&sp->sent, energy);
     track(&sp->lost, energy * fminf(trial->noise / (trial->source + 1.0f), 1.0f));
     float snr = 10.0f * log10f((sp->sent + 1.0f) / (sp->lost + 1.0f));
+    sp->sn1 += (snr - sp->sn1) * (1.0f / 64.0f);
+    sp->sn2 += (snr * snr - sp->sn2) * (1.0f / 64.0f);
     sp->talking = sp->mixed || snr > 4.5f + 3.3f * (float)budget / FRAME_LEN - (sp->talking ? 1.0f : 0.0f);
-    if (sp->talking && sp->nextBits + USAC_SPEECH_FRAME_BITS(h) <= limit) {
+    /* Where speech frames are the default, music's give less than normal
+     * frames. Steady richness, a low snr, or a flat level with a flat snr
+     * mark music; enough of it over seconds keeps the frames normal. An
+     * attack coming soon is no music's mark, since the long window would
+     * spread it over the quiet before it. */
+    float zcvar = fmaxf(0.0f, sp->zc2 - sp->zc1 * sp->zc1);
+    float lvvar = fmaxf(0.0f, sp->lv2 - sp->lv1 * sp->lv1);
+    float snvar = fmaxf(0.0f, sp->sn2 - sp->sn1 * sp->sn1);
+    sp->mscore += ((zcvar < 1500.0f || zcvar > 40000.0f || snr < 7.0f
+                    || (snvar < 0.5f && sp->zc1 < 100.0f && lvvar > 150.0f)
+                    ? 1.0f : 0.0f) - sp->mscore) * (1.0f / 64.0f);
+    if (sp->mscore > 0.7f)
+        sp->musical = true;
+    if (sp->talking && !(sp->mixed && sp->wide && steady && sp->musical
+                         && h->usac->frame >= 64)
+        && sp->nextBits + USAC_SPEECH_FRAME_BITS(h) <= limit) {
         sp->next = true;
         sp->state = *trial;
     }
@@ -1525,6 +1550,7 @@ void UsacSpeechPlan(faacEncStruct *h, CoderInfo *ci)
     sp->slot = !sp->slot;
     sp->next = sp->plain = false;
     sp->independent = (h->usac->frame + 1) % USAC_INDEPENDENT_PERIOD == 0;
+    sp->wide = rc->frameBudget >= 1000;
 
     if (sp->before && !sp->now && sp->state.block) {
         /* The last block's window would have to know of the short ones. */
@@ -1543,6 +1569,24 @@ void UsacSpeechPlan(faacEncStruct *h, CoderInfo *ci)
     float level = 10.0f * log10f(energy / FRAME_LEN + 1e-3f);
     sp->loudest = fmaxf(sp->loudest - 0.1f, level);
     sp->quietest = fmaxf(fminf(sp->quietest + 0.15f, level), sp->loudest - 50.0f);
+
+    /* The music marks cost a pass over the frame; only the rates that
+     * take speech frames by default need them. */
+    if (sp->mixed && sp->wide) {
+        int zc = 0;
+        {
+            const float *p = current + BEFORE;
+            float prev = p[0];
+            for (int i = 0; i < FRAME_LEN; i++) {
+                zc += (p[i] < 0.0f) != (prev < 0.0f);
+                prev = p[i];
+            }
+        }
+        sp->zc1 += (zc - sp->zc1) * (1.0f / 64.0f);
+        sp->zc2 += (zc * (float)zc - sp->zc2) * (1.0f / 64.0f);
+        sp->lv1 += (level - sp->lv1) * (1.0f / 64.0f);
+        sp->lv2 += (level * level - sp->lv2) * (1.0f / 64.0f);
+    }
 
     int limit = AAC_MAX_BITS_PER_CH, budget = rc->frameBudget;
     if (rc->resMean) {
@@ -1567,9 +1611,19 @@ void UsacSpeechPlan(faacEncStruct *h, CoderInfo *ci)
         if (sp->mixed) {
             sp->talking = sp->swing > (sp->talking ? 3.5f : 5.5f) && sp->loudest - sp->quietest > (sp->talking ? 40.0f : 45.0f);
             likely = sp->talking && budget < (rc->resMean ? MAX_MIXED_BUDGET : MAX_SAVED_BUDGET);
+            /* Speech frames gain on speech at every rate above this one; the
+             * frames that lose are music's, which a veto takes away later. */
+            if (rc->frameBudget >= 1000) {
+                sp->talking = true;
+                likely = budget < (rc->resMean ? MAX_MIXED_BUDGET : MAX_SAVED_BUDGET);
+            }
         }
-        if (likely)
-            try_speech(h, sp, brief, energy, budget, limit);
+        bool steady = onset <= level + 15.0f && level - sp->level < 15.0f;
+        /* A clip that latched as music takes no speech frames; the trial
+         * that would earn one is skipped, since its frame is not coded. */
+        if (likely && !(sp->mixed && sp->wide && steady && sp->musical
+                        && h->usac->frame >= 64))
+            try_speech(h, sp, brief, energy, budget, limit, steady);
     }
     sp->level = level;
 

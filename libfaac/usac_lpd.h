@@ -119,6 +119,12 @@ typedef struct UsacSpeech {
     float sent, lost;                   /* smoothed energies of source and error */
     UsacSpeechState state;              /* after the last frame decided on */
     bool plain;                         /* nothing corrects this frame after a transform block */
+    bool wide;                          /* speech frames are taken by default at this rate */
+    float zc1, zc2;                     /* means of zero crossings and their squares */
+    float lv1, lv2;                     /* means of levels and their squares */
+    float sn1, sn2;                     /* means of trial snrs and their squares */
+    float mscore;                       /* smoothed share of frames that look like music */
+    bool musical;                       /* the last seconds read as music */
     bool independent;                   /* the next frame has to be */
     int bits, nextBits, aliasBits;
     int slot;                           /* of data[]: this frame's; the other one is the next frame's */
