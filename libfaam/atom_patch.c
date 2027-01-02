@@ -171,12 +171,11 @@ static bool shift_chunk_offsets(const faam_io *io, uint64_t box_offset, uint64_t
  * refuses deeper nests instead of skipping them: a skipped subtree could hold an stco that then
  * stays unshifted. Iterating over a fixed stack keeps a crafted nest from exhausting the C stack.
  * Depth counts from moov's children as 0, unlike the demuxer's MAX_BOX_DEPTH.
- * The trak at `skip` (0 for none) is about to be replaced, so its offsets do not count for *highest. */
+ * The box at `skip` (0 for none) is about to be replaced, so its subtree is skipped entirely. */
 #define MAX_PATCH_DEPTH 8
 static bool fixup_chunk_offsets(const faam_io *io, uint64_t start, uint64_t end,
                                 int64_t delta, uint64_t from, uint64_t skip, uint32_t *highest) {
-    uint64_t limit[MAX_PATCH_DEPTH], skip_end = 0;
-    uint32_t ignored = 0;
+    uint64_t limit[MAX_PATCH_DEPTH];
     unsigned depth = 0;
     uint64_t pos = start;
     for (;;) {
@@ -194,11 +193,10 @@ static bool fixup_chunk_offsets(const faam_io *io, uint64_t start, uint64_t end,
             size < (wide ? 16u : 8u) || size > end - pos) return false;
         uint32_t header_size = wide ? 16u : 8u;
 
-        if (pos == skip) skip_end = pos + size;
+        if (pos == skip) { pos += size; continue; }
 
         if (memcmp(type, "stco", 4) == 0) {
-            if (!shift_chunk_offsets(io, pos, size, header_size, 4, delta, from,
-                                     highest && pos < skip_end ? &ignored : highest)) return false;
+            if (!shift_chunk_offsets(io, pos, size, header_size, 4, delta, from, highest)) return false;
         } else if (memcmp(type, "co64", 4) == 0) {
             if (!shift_chunk_offsets(io, pos, size, header_size, 8, delta, from, highest)) return false;
         } else if (is_offset_table_container(type)) {

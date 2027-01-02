@@ -354,7 +354,7 @@ int faam_atom_find_child(const faam_io *io, uint64_t range_start, uint64_t range
  * pass 4 GiB. Callers that write before they resize ask first, with the sum of their edits, so a
  * refused edit leaves the file as it was. offsets_move is whether media data sits behind moov
  * or will be put there; only then do chunk tables need walking. Chunk offsets below `from` stay
- * put, and those in the trak at `skip` (0 for none) may pass it, as the edit replaces that trak. */
+ * put, and the box at `skip` (0 for none) is skipped whole, as the edit replaces it. */
 faam_status faam_atom_offsets_check(const faam_io *io, const faam_atom_ref *moov, bool offsets_move,
                                     uint64_t file_size, uint64_t from, uint64_t skip, uint32_t grow);
 
