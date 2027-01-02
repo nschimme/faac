@@ -474,6 +474,7 @@ A chapter edit that cannot be applied leaves the file untouched:
 | Status | Cause |
 |---|---|
 | `FAAM_ERR_BAD_CONTAINER` | a chunk table or fragment index that cannot be followed |
+| `FAAM_ERR_UNSUPPORTED` | a 32-bit chunk offset (`stco`) or fragment index entry (`tfra`) that the larger `moov` would push past 4 GiB; tag edits refuse this too |
 | `FAAM_ERR_UNSUPPORTED` | `tref/chap` names track 0, its own track, or a track whose handler is not `text` or `sbtl` |
 | `FAAM_ERR_UNSUPPORTED` | `tref/chap` names more than one chapter track |
 | `FAAM_ERR_UNSUPPORTED` | a track has no usable `tkhd` track ID |

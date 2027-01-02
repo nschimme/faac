@@ -1292,7 +1292,7 @@ static void write_moov(faam_muxer *m, bool frag)
     if (text_chapters) {
         uint32_t len;
         uint8_t *trak = faam_chapter_trak_build(m->cfg.chapters, m->cfg.num_chapters, chap_id, movie_timescale,
-                                                max_movie_dur, now, m->chap_offset + m->faststart_shift, frag, &len);
+                                                max_movie_dur, now, m->chap_offset + m->faststart_shift, 0, frag, &len);
         if (trak) put_data(m, trak, len); else if (!m->error) m->error = FAAM_ERR_NO_MEMORY;
         FreeMemory(trak);
     }

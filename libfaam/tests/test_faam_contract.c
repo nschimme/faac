@@ -1383,6 +1383,121 @@ static void test_chunk_offset_wrap(void) {
     free(f.buf);
 }
 
+/* A stco entry has no room past 4 GiB. An edit that would move one there is refused before the
+ * first write; one that still fits goes through. */
+static void test_chunk_offset_32bit_limit(void) {
+    faam_chapter ch[2] = { { sizeof(faam_chapter), 0, "One" }, { sizeof(faam_chapter), 300, "Two" } };
+    for (unsigned tags = 0; tags < 2; tags++) {
+        if (!tags && !TEST_HAVE_CHAPTERS) continue;
+        mux_opts o = { .frames = 40, .ticks = 1024 };
+        uint32_t grown = 0;
+        for (int round = 0; round < 3; round++) {
+            memfile f = {0};
+            mux_file(&f, &o);
+            make_faststart(&f);
+            long entry = find_tag(&f, "stco", 0) + 12;
+            uint32_t moov = be32(f.buf + find_tag(&f, "moov", 0) - 4);
+            /* The first round measures the edit. The chapter check allows 4 bytes for a co64. */
+            uint32_t val = round == 0 ? be32(f.buf + entry) : UINT32_MAX - grown + (round == 1 ? 1 : tags ? 0 : -4);
+            put32(f.buf + entry, val);
+            uint8_t *before = (uint8_t *)malloc(f.len);
+            CHECK(before);
+            memcpy(before, f.buf, f.len);
+            size_t len = f.len;
+            faam_io io = mem_io(&f);
+            f.pos = 0;
+            faam_status st = tags ? test_set_tags(&io, "A title", NULL, 0) : faam_update_chapters_stream(&io, ch, 2, 0);
+            if (round == 1) {
+                CHECK(st == FAAM_ERR_UNSUPPORTED);
+                CHECK(f.len == len && !memcmp(f.buf, before, len));
+            } else {
+                CHECK(st == FAAM_OK);
+                if (round == 0) grown = be32(f.buf + find_tag(&f, "moov", 0) - 4) - moov;
+                CHECK(grown > 0 && be32(f.buf + find_tag(&f, "stco", 0) + 12) == val + grown);
+            }
+            free(before);
+            free(f.buf);
+        }
+    }
+}
+
+/* A file whose mdat, all but its first bytes, is a hole that is not stored. */
+typedef struct {
+    memfile f;
+    uint64_t at, size, pos;
+} holefile;
+
+static int32_t hole_io(holefile *h, void *out, const void *in, uint32_t n) {
+    uint64_t end = h->at + h->size;
+    bool inside = h->pos >= h->at && h->pos < end;
+    if (h->pos < end) {
+        uint64_t left = (inside ? end : h->at) - h->pos;
+        if (n > left) n = (uint32_t)left;
+    }
+    int32_t done = (int32_t)n;
+    if (inside) {
+        CHECK(!in);
+        memset(out, 0, n);
+    } else {
+        h->f.pos = (size_t)(h->pos < h->at ? h->pos : h->pos - h->size);
+        done = in ? mem_write(&h->f, in, n) : mem_read(&h->f, out, n);
+    }
+    if (done > 0) h->pos += (uint32_t)done;
+    return done;
+}
+static int32_t hole_read(void *u, void *out, uint32_t n) { return hole_io((holefile *)u, out, NULL, n); }
+static int32_t hole_write(void *u, const void *in, uint32_t n) { return hole_io((holefile *)u, NULL, in, n); }
+static bool hole_seek(void *u, uint64_t pos) { ((holefile *)u)->pos = pos; return true; }
+static uint64_t hole_tell(void *u) { return ((holefile *)u)->pos; }
+
+/* The last track is the chapter track; its chunk must be the text samples. */
+static void check_hole_chapters(const holefile *h, const char *first) {
+    long trak = -1;
+    for (long i = find_tag(&h->f, "trak", 0); i >= 0; i = find_tag(&h->f, "trak", i + 4)) trak = i;
+    long stco = find_tag(&h->f, "stco", trak), co64 = find_tag(&h->f, "co64", trak);
+    CHECK(stco > 0 || co64 > 0);
+    uint64_t at = co64 > 0 ? be64(h->f.buf + co64 + 12) : be32(h->f.buf + stco + 12);
+    CHECK(at > h->at + h->size);
+    at -= h->size;
+    size_t n = strlen(first);
+    CHECK(at + 2 + n <= h->f.len && h->f.buf[at + 1] == n && !memcmp(h->f.buf + at + 2, first, n));
+}
+
+/* With the moov behind nearly 4 GiB of audio, the audio stays put and only the chapter text moves.
+ * Adding and replacing chapters works on both sides of the limit, and a tag edit either keeps the
+ * chapters or is refused. */
+static void test_chapters_around_4gib(void) {
+    if (!TEST_HAVE_CHAPTERS) return;
+    faam_chapter ch[2] = { { sizeof(faam_chapter), 0, "One" }, { sizeof(faam_chapter), 300, "Two" } };
+    faam_chapter longer[2] = { { sizeof(faam_chapter), 0, "A longer first title" }, { sizeof(faam_chapter), 300, "Two" } };
+    memfile src = {0};
+    mux_opts o = { .frames = 40, .ticks = 1024 };
+    mux_file(&src, &o);
+    long mdat = find_tag(&src, "mdat", 0);
+    uint32_t mdat_len = be32(src.buf + mdat - 4), stco = be32(src.buf + find_tag(&src, "stco", 0) + 12);
+    unsigned refused = 0, kept = 0;
+    for (uint32_t back = 0; back < 2000; back++) {
+        holefile h = { .at = (uint64_t)mdat - 4 + mdat_len };
+        h.size = (uint64_t)UINT32_MAX - back - src.len;
+        mem_write(&h.f, src.buf, (uint32_t)src.len);
+        put32(h.f.buf + mdat - 4, (uint32_t)(mdat_len + h.size));
+        faam_io io = { .struct_size = sizeof(io), .user_data = &h, .read = hole_read, .write = hole_write,
+                       .seek = hole_seek, .tell = hole_tell };
+        CHECK(faam_update_chapters_stream(&io, ch, 2, 0) == FAAM_OK);
+        check_hole_chapters(&h, "One");
+        CHECK(faam_update_chapters_stream(&io, longer, 2, 0) == FAAM_OK);
+        check_hole_chapters(&h, longer[0].title);
+        faam_status st = test_set_tags(&io, "A title", NULL, 0);
+        CHECK(st == FAAM_OK || st == FAAM_ERR_UNSUPPORTED);
+        if (st == FAAM_OK) kept++; else refused++;
+        check_hole_chapters(&h, longer[0].title);
+        CHECK(be32(h.f.buf + find_tag(&h.f, "stco", 0) + 12) == stco);
+        free(h.f.buf);
+    }
+    CHECK(refused && kept);
+    free(src.buf);
+}
+
 /* Two traks may claim one ID. Reading must advance the track whose frame was located, or the
  * walk repeats that frame forever. */
 static void test_duplicate_track_id(void) {
@@ -2341,6 +2456,8 @@ int main(void) {
     test_mdta_unsupported();
     test_oversized_child_box();
     test_chunk_offset_wrap();
+    test_chunk_offset_32bit_limit();
+    test_chapters_around_4gib();
 #if FAAM_MUXER_FRAGMENTED
     test_fragment_offset_wrap();
 #endif
